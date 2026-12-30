@@ -91,6 +91,8 @@ type Job struct {
 	LeaseExpiresAt    sql.NullInt64
 	WakeSent          bool
 	Host              string
+	Account           string
+	WaitReason        string
 	AttachmentsDir    string
 	Checks            []string
 	CheckStatus       string
@@ -195,6 +197,15 @@ func migrateStore(db *sql.DB) error {
 			value INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS usage_readings (
+			account TEXT NOT NULL,
+			harness TEXT NOT NULL,
+			window_name TEXT NOT NULL,
+			remaining_fraction REAL NOT NULL,
+			reset_at INTEGER NOT NULL DEFAULT 0,
+			read_at INTEGER NOT NULL,
+			PRIMARY KEY (account, window_name)
+		)`,
 		`CREATE TABLE IF NOT EXISTS sessions (
 			id TEXT PRIMARY KEY,
 			namespace TEXT NOT NULL DEFAULT 'default',
@@ -253,6 +264,8 @@ func migrateStore(db *sql.DB) error {
 			lease_expires_at INTEGER,
 			wake_sent INTEGER NOT NULL DEFAULT 0,
 			host TEXT NOT NULL DEFAULT '',
+			account TEXT NOT NULL DEFAULT '',
+			wait_reason TEXT NOT NULL DEFAULT '',
 			attachments_dir TEXT NOT NULL DEFAULT '',
 			checks_json TEXT NOT NULL DEFAULT '[]',
 			check_status TEXT NOT NULL DEFAULT 'unchecked',
@@ -327,6 +340,8 @@ func ensureJobColumns(db *sql.DB) error {
 		ddl  string
 	}{
 		{"host", `ALTER TABLE jobs ADD COLUMN host TEXT NOT NULL DEFAULT ''`},
+		{"account", `ALTER TABLE jobs ADD COLUMN account TEXT NOT NULL DEFAULT ''`},
+		{"wait_reason", `ALTER TABLE jobs ADD COLUMN wait_reason TEXT NOT NULL DEFAULT ''`},
 		{"attachments_dir", `ALTER TABLE jobs ADD COLUMN attachments_dir TEXT NOT NULL DEFAULT ''`},
 		{"checks_json", `ALTER TABLE jobs ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]'`},
 		{"check_status", `ALTER TABLE jobs ADD COLUMN check_status TEXT NOT NULL DEFAULT 'unchecked'`},
@@ -477,6 +492,8 @@ type AddJobParams struct {
 	Command           []string
 	Cwd               string
 	Host              string
+	Account           string
+	WaitReason        string
 	AttachmentsDir    string
 	Checks            []string
 	Idempotent        bool
@@ -586,7 +603,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 		&j.ID, &j.Namespace, &j.Capability, &cmdJSON, &j.Cwd, &j.Status,
 		&j.ExitCode, &j.Result, &idemp, &j.ParentSessionID, &j.SessionID, &j.Tier,
 		&j.Depth, &warn, &j.PID, &j.PGID, &j.ProcStartTime, &j.LeaseExpiresAt,
-		&wake, &j.Host, &j.AttachmentsDir, &checksJSON, &j.CheckStatus, &resultsJSON,
+		&wake, &j.Host, &j.Account, &j.WaitReason, &j.AttachmentsDir, &checksJSON, &j.CheckStatus, &resultsJSON,
 		&j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
 	)
 	if err != nil {
@@ -617,7 +634,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 const jobColumns = `id, namespace, capability, command_json, cwd, status,
 	exit_code, result, idempotent, parent_session_id, session_id, tier,
 	depth, warn_depth_exceeded, pid, pgid, proc_start_time, lease_expires_at,
-	wake_sent, host, attachments_dir, checks_json, check_status, check_results_json,
+	wake_sent, host, account, wait_reason, attachments_dir, checks_json, check_status, check_results_json,
 	created_at, started_at, finished_at, updated_at`
 
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
@@ -759,7 +776,7 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		SELECT j.id, j.namespace, j.capability, j.command_json, j.cwd, j.status,
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,
 		       j.depth, j.warn_depth_exceeded, j.pid, j.pgid, j.proc_start_time, j.lease_expires_at,
-		       j.wake_sent, j.host, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
+		       j.wake_sent, j.host, j.account, j.wait_reason, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
 		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability

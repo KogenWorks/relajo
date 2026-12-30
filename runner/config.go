@@ -18,6 +18,7 @@ const (
 	DefaultWorkerTools        = "Bash,Read,Edit,Write"
 	DefaultWorkerSystemPrompt = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
 	DefaultSpoolBytes         = 1024 * 1024
+	DefaultMinRemaining       = 0.2
 )
 
 func ValidateEffort(effort string) (string, error) {
@@ -48,6 +49,12 @@ type HostConfig struct {
 	Capabilities []string
 }
 
+type AccountConfig struct {
+	Name    string
+	Harness string
+	Home    string
+}
+
 type Config struct {
 	Path             string
 	DB               string
@@ -55,8 +62,12 @@ type Config struct {
 	WarnDepth        int
 	WarmAfterMinutes int
 	SpoolBytes       int64
+	MinRemaining     float64
+	HasMinRemaining  bool
+	Prefer           []string
 	Tiers            map[string]Tier
 	Hosts            map[string]HostConfig
+	Accounts         map[string]AccountConfig
 }
 
 func DefaultConfigPath() (string, error) {
@@ -89,8 +100,10 @@ func LoadConfig(path string) (Config, error) {
 		WarnDepth:        DefaultWarnDepth,
 		WarmAfterMinutes: DefaultWarmAfterMinutes,
 		SpoolBytes:       DefaultSpoolBytes,
+		MinRemaining:     DefaultMinRemaining,
 		Tiers:            map[string]Tier{},
 		Hosts:            map[string]HostConfig{},
+		Accounts:         map[string]AccountConfig{},
 	}
 	if path == "" {
 		p, err := DefaultConfigPath()
@@ -141,6 +154,17 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				h := cfg.Hosts[hostName]
 				h.Name = hostName
 				cfg.Hosts[hostName] = h
+			} else if strings.HasPrefix(section, "accounts.") {
+				acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
+				if acctName == "" {
+					return cfg, fmt.Errorf("%s:%d: empty account name", cfg.Path, lineNum)
+				}
+				if cfg.Accounts == nil {
+					cfg.Accounts = map[string]AccountConfig{}
+				}
+				a := cfg.Accounts[acctName]
+				a.Name = acctName
+				cfg.Accounts[acctName] = a
 			}
 			continue
 		}
@@ -185,6 +209,22 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					return cfg, fmt.Errorf("%s:%d: spool_bytes must be positive, got %d", cfg.Path, lineNum, n)
 				}
 				cfg.SpoolBytes = n
+			case "min_remaining":
+				v, err := strconv.ParseFloat(val, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: min_remaining: %w", cfg.Path, lineNum, err)
+				}
+				if v < 0 || v > 1 {
+					return cfg, fmt.Errorf("%s:%d: min_remaining must be between 0 and 1, got %v", cfg.Path, lineNum, v)
+				}
+				cfg.MinRemaining = v
+				cfg.HasMinRemaining = true
+			case "prefer":
+				names, err := parseTOMLStringArray(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: prefer: %w", cfg.Path, lineNum, err)
+				}
+				cfg.Prefer = names
 			}
 		} else if strings.HasPrefix(section, "tiers.") {
 			tierName := strings.TrimSpace(strings.TrimPrefix(section, "tiers."))
@@ -231,10 +271,43 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				h.Capabilities = caps
 			}
 			cfg.Hosts[hostName] = h
+		} else if strings.HasPrefix(section, "accounts.") {
+			acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
+			if cfg.Accounts == nil {
+				cfg.Accounts = map[string]AccountConfig{}
+			}
+			a := cfg.Accounts[acctName]
+			a.Name = acctName
+			s, err := parseTOMLString(val)
+			if err != nil {
+				return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+			}
+			switch key {
+			case "harness":
+				if !ValidHarness(s) {
+					return cfg, fmt.Errorf("%s:%d: %s.harness: unsupported harness %q", cfg.Path, lineNum, section, s)
+				}
+				a.Harness = s
+			case "home":
+				a.Home = expandHome(s)
+			}
+			cfg.Accounts[acctName] = a
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return cfg, err
+	}
+	agyCount := 0
+	for name, a := range cfg.Accounts {
+		if a.Harness == "" {
+			return cfg, fmt.Errorf("%s: accounts.%s: harness is required", cfg.Path, name)
+		}
+		if a.Harness == HarnessAgy {
+			agyCount++
+			if agyCount > 1 {
+				return cfg, fmt.Errorf("%s: agy supports only one account", cfg.Path)
+			}
+		}
 	}
 	return cfg, nil
 }
@@ -387,4 +460,89 @@ func ResolveDBPath(flagPath string, cfg Config) (string, error) {
 		return cfg.DB, nil
 	}
 	return DefaultDBPath()
+}
+
+func EffectiveMinRemaining(cfg Config) float64 {
+	if cfg.HasMinRemaining {
+		return cfg.MinRemaining
+	}
+	if cfg.MinRemaining > 0 {
+		return cfg.MinRemaining
+	}
+	return DefaultMinRemaining
+}
+
+func DefaultHarnessHome(harness string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	switch harness {
+	case HarnessClaude:
+		return filepath.Join(home, ".claude")
+	case HarnessCodex:
+		return filepath.Join(home, ".codex")
+	default:
+		return ""
+	}
+}
+
+func EffectiveAccountHome(acct AccountConfig) string {
+	if acct.Home != "" {
+		return acct.Home
+	}
+	return DefaultHarnessHome(acct.Harness)
+}
+
+func OrderedAccounts(cfg Config, harness string) []AccountConfig {
+	all := map[string]AccountConfig{}
+	byHarness := map[string]bool{}
+	for name, a := range cfg.Accounts {
+		if a.Name == "" {
+			a.Name = name
+		}
+		if a.Harness == "" {
+			continue
+		}
+		byHarness[a.Harness] = true
+		if harness != "" && a.Harness != harness {
+			continue
+		}
+		all[a.Name] = a
+	}
+	harnesses := []string{HarnessClaude, HarnessCodex, HarnessAgy}
+	if harness != "" {
+		harnesses = []string{harness}
+	}
+	for _, h := range harnesses {
+		if !byHarness[h] {
+			acct := AccountConfig{
+				Name:    h,
+				Harness: h,
+				Home:    DefaultHarnessHome(h),
+			}
+			all[acct.Name] = acct
+		}
+	}
+	seen := map[string]bool{}
+	var out []AccountConfig
+	for _, name := range cfg.Prefer {
+		a, ok := all[name]
+		if !ok || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, a)
+	}
+	var rest []string
+	for name := range all {
+		if !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	for _, name := range rest {
+		out = append(out, all[name])
+	}
+	return out
 }

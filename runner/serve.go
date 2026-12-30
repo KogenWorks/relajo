@@ -48,10 +48,13 @@ type Server struct {
 	PollInterval        time.Duration
 	RemotePollInterval  time.Duration
 	WorkerCheckInterval time.Duration
+	UsagePollInterval   time.Duration
 	WakeRunner          ResumeRunner
 	SSHRunner           SSHRunner
+	AgyUsageRunner      AgyUsageRunner
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
+	lastUsagePoll       time.Time
 }
 
 func (s *Server) leaseDuration() time.Duration {
@@ -80,6 +83,20 @@ func (s *Server) workerCheckInterval() time.Duration {
 		return s.WorkerCheckInterval
 	}
 	return DefaultWorkerCheckInterval
+}
+
+func (s *Server) usagePollInterval() time.Duration {
+	if s.UsagePollInterval > 0 {
+		return s.UsagePollInterval
+	}
+	return DefaultUsagePollInterval
+}
+
+func (s *Server) agyUsageRunner() AgyUsageRunner {
+	if s.AgyUsageRunner != nil {
+		return s.AgyUsageRunner
+	}
+	return ExecAgyUsageRunner{}
 }
 
 func (s *Server) sshRunner() SSHRunner {
@@ -125,22 +142,46 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
 		return err
 	}
-	for {
-		job, err := s.Store.ClaimNextJob(ctx, s.leaseDuration())
+	if err := s.PollUsage(ctx); err != nil {
+		return err
+	}
+	queued, err := s.Store.ListQueuedLocalJobs(ctx)
+	if err != nil {
+		return err
+	}
+	if len(queued) > 0 {
+		readings, err := s.Store.ListUsageReadings(ctx)
 		if err != nil {
 			return err
 		}
-		if job == nil {
-			break
-		}
-		if wg != nil {
-			wg.Add(1)
-			go func(j Job) {
-				defer wg.Done()
-				s.runJob(ctx, j)
-			}(*job)
-		} else {
-			s.runJob(ctx, *job)
+		now := s.Store.nowTime()
+		for _, candidate := range queued {
+			harness, model := JobHarnessAndModel(candidate, s.Config)
+			account := ""
+			if harness != "" {
+				dec := SelectAccount(s.Config, harness, model, readings, now)
+				if !dec.Selected {
+					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, dec.WaitReason)
+					continue
+				}
+				account = dec.Account.Name
+			}
+			job, err := s.Store.ClaimJob(ctx, candidate.ID, s.leaseDuration(), account)
+			if err != nil {
+				return err
+			}
+			if job == nil {
+				continue
+			}
+			if wg != nil {
+				wg.Add(1)
+				go func(j Job) {
+					defer wg.Done()
+					s.runJob(ctx, j)
+				}(*job)
+			} else {
+				s.runJob(ctx, *job)
+			}
 		}
 	}
 	if err := s.PollRemoteHosts(ctx); err != nil {
@@ -158,6 +199,62 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	return nil
 }
 
+func (s *Server) PollUsage(ctx context.Context) error {
+	now := s.Store.nowTime()
+	interval := s.usagePollInterval()
+	if !s.lastUsagePoll.IsZero() && now.Sub(s.lastUsagePoll) < interval {
+		return nil
+	}
+	s.lastUsagePoll = now
+
+	agyAccounts := OrderedAccounts(s.Config, HarnessAgy)
+	if len(agyAccounts) > 0 {
+		if data, err := s.agyUsageRunner().RunAgyUsage(ctx); err == nil && len(bytes.TrimSpace(data)) > 0 {
+			if readings, parseErr := ParseAgyUsage(agyAccounts[0].Name, data, now); parseErr == nil {
+				for _, r := range readings {
+					_ = s.Store.RecordUsageReading(ctx, r)
+				}
+			}
+		}
+	}
+
+	for _, acct := range OrderedAccounts(s.Config, HarnessCodex) {
+		home := EffectiveAccountHome(acct)
+		if home == "" {
+			continue
+		}
+		if readings, err := ReadCodexUsage(acct.Name, home); err == nil {
+			for _, r := range readings {
+				_ = s.Store.RecordUsageReading(ctx, r)
+			}
+		}
+	}
+	return nil
+}
+
+func withEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func (s *Server) accountForName(name string) (AccountConfig, bool) {
+	if name == "" {
+		return AccountConfig{}, false
+	}
+	for _, a := range OrderedAccounts(s.Config, "") {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return AccountConfig{}, false
+}
+
 func (s *Server) runJob(ctx context.Context, j Job) {
 	if len(j.Command) == 0 {
 		_ = s.Store.FinishJob(ctx, j.ID, 1, "empty command")
@@ -165,13 +262,45 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
 	cmd.Dir = j.Cwd
+	env := os.Environ()
+	envChanged := false
 	if j.AttachmentsDir != "" {
-		cmd.Env = append(os.Environ(), "RELAJO_ATTACHMENTS="+j.AttachmentsDir)
+		env = withEnvVar(env, "RELAJO_ATTACHMENTS", j.AttachmentsDir)
+		envChanged = true
+	}
+	if j.Account != "" {
+		env = withEnvVar(env, "RELAJO_ACCOUNT", j.Account)
+		envChanged = true
+		if acct, ok := s.accountForName(j.Account); ok {
+			home := EffectiveAccountHome(acct)
+			if home != "" {
+				switch acct.Harness {
+				case HarnessClaude:
+					env = withEnvVar(env, "CLAUDE_CONFIG_DIR", home)
+				case HarnessCodex:
+					env = withEnvVar(env, "CODEX_HOME", home)
+				}
+			}
+		}
+	}
+	if envChanged {
+		cmd.Env = env
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var output cappedBuffer
 	output.limit = maxResultBytes
-	cmd.Stdout = &output
+	harness, _ := JobHarnessAndModel(j, s.Config)
+	var rateWriter *rateLimitWriter
+	if harness == HarnessClaude && j.Account != "" {
+		rateWriter = &rateLimitWriter{
+			account: j.Account,
+			store:   s.Store,
+			inner:   &output,
+		}
+		cmd.Stdout = rateWriter
+	} else {
+		cmd.Stdout = &output
+	}
 	cmd.Stderr = &output
 
 	if err := cmd.Start(); err != nil {
@@ -215,6 +344,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}()
 
 	err := cmd.Wait()
+	if rateWriter != nil {
+		rateWriter.Flush()
+	}
 	close(hbStop)
 	<-hbDone
 
@@ -227,7 +359,7 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 			exitCode = 1
 		}
 	}
-	result := strings.TrimSpace(output.buf.String())
+	result := strings.TrimSpace(output.String())
 	if result == "" && err != nil && exitCode != 0 {
 		result = err.Error()
 	}
@@ -506,11 +638,14 @@ func WakeSessionForMessage(ctx context.Context, store *Store, cfg Config, wr Res
 }
 
 type cappedBuffer struct {
+	mu    sync.Mutex
 	buf   bytes.Buffer
 	limit int
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.limit <= 0 {
 		return c.buf.Write(p)
 	}
@@ -523,4 +658,51 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+type rateLimitWriter struct {
+	account string
+	store   *Store
+	inner   *cappedBuffer
+	mu      sync.Mutex
+	partial []byte
+}
+
+func (w *rateLimitWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.partial = append(w.partial, p...)
+	for {
+		idx := bytes.IndexByte(w.partial, '\n')
+		if idx < 0 {
+			break
+		}
+		line := string(w.partial[:idx])
+		w.partial = w.partial[idx+1:]
+		w.processLine(line)
+	}
+	return w.inner.Write(p)
+}
+
+func (w *rateLimitWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.partial) > 0 {
+		w.processLine(string(w.partial))
+		w.partial = nil
+	}
+}
+
+func (w *rateLimitWriter) processLine(line string) {
+	if readings, ok := ParseClaudeRateLimitEvent(w.account, line, w.store.nowTime()); ok {
+		for _, r := range readings {
+			_ = w.store.RecordUsageReading(context.Background(), r)
+		}
+	}
 }

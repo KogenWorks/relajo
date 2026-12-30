@@ -81,6 +81,7 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(jobCmd(opts))
 	root.AddCommand(sessionCmd(opts))
 	root.AddCommand(messageCmd(opts))
+	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
 	root.AddCommand(checkCmd(opts))
@@ -283,6 +284,12 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				msg := fmt.Sprintf("status=%s capability=%s namespace=%s cwd=%s check=%s", j.Status, j.Capability, j.Namespace, j.Cwd, checkStatus)
 				if j.Host != "" {
 					msg += " host=" + j.Host
+				}
+				if j.Account != "" {
+					msg += " account=" + j.Account
+				}
+				if j.Status == runner.JobStatusQueued && j.WaitReason != "" {
+					msg += fmt.Sprintf(" reason=%q", j.WaitReason)
 				}
 				if j.ExitCode.Valid {
 					msg += fmt.Sprintf(" exit_code=%d", j.ExitCode.Int64)
@@ -710,13 +717,23 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			execCmd.Stderr = opts.errOut
 
 			var stdoutPipe io.ReadCloser
-			if h == runner.HarnessCodex || h == runner.HarnessAgy {
+			if h == runner.HarnessClaude || h == runner.HarnessCodex || h == runner.HarnessAgy {
 				stdoutPipe, err = execCmd.StdoutPipe()
 				if err != nil {
 					return opts.fail(h, err.Error())
 				}
 			} else {
 				execCmd.Stdout = opts.out
+			}
+
+			claudeAccount := ""
+			if h == runner.HarnessClaude {
+				claudeAccount = os.Getenv("RELAJO_ACCOUNT")
+				if claudeAccount == "" {
+					if accts := runner.OrderedAccounts(cfg, runner.HarnessClaude); len(accts) > 0 {
+						claudeAccount = accts[0].Name
+					}
+				}
 			}
 
 			if recordedID != "" {
@@ -750,6 +767,16 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				for scanner.Scan() {
 					line := scanner.Text()
 					_, _ = fmt.Fprintln(opts.out, line)
+					if h == runner.HarnessClaude && claudeAccount != "" {
+						if readings, ok := runner.ParseClaudeRateLimitEvent(claudeAccount, line, time.Now()); ok {
+							if _, _, store, openErr := opts.openEnv(); openErr == nil {
+								for _, rd := range readings {
+									_ = store.RecordUsageReading(cmd.Context(), rd)
+								}
+								_ = store.Close()
+							}
+						}
+					}
 					if recordedID == "" {
 						var foundID string
 						if h == runner.HarnessCodex {
@@ -1266,6 +1293,65 @@ func messageCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().StringVar(&sessionFilter, "session", "", "filter messages by receiver session id")
 
 	mc.AddCommand(sendCmd, listCmd)
+	return mc
+}
+
+func meterCmd(opts *appOpts) *cobra.Command {
+	mc := &cobra.Command{
+		Use:   "meter",
+		Short: "Inspect account usage meters",
+	}
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List usage readings per account and window",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("meter", err.Error())
+			}
+			defer store.Close()
+			readings, err := store.ListUsageReadings(cmd.Context())
+			if err != nil {
+				return opts.fail("meter", err.Error())
+			}
+			byAccount := map[string][]runner.UsageReading{}
+			for _, rd := range readings {
+				byAccount[rd.Account] = append(byAccount[rd.Account], rd)
+			}
+			now := time.Now()
+			r := opts.report(opts.out)
+			for _, acct := range runner.OrderedAccounts(cfg, "") {
+				acctReadings := byAccount[acct.Name]
+				if len(acctReadings) == 0 {
+					r.Note(acct.Name, fmt.Sprintf("harness=%s remaining=unknown reset=unknown age=unknown", acct.Harness))
+					continue
+				}
+				for _, rd := range acctReadings {
+					rem := runner.EffectiveRemaining(rd, now)
+					resetStr := "unknown"
+					if rd.ResetAt > 0 {
+						resetStr = time.Unix(rd.ResetAt, 0).UTC().Format(time.RFC3339)
+					}
+					age := now.Sub(time.Unix(rd.ReadAt, 0)).Truncate(time.Second)
+					if age < 0 {
+						age = 0
+					}
+					windowLabel := "window=" + rd.WindowName
+					if acct.Harness == runner.HarnessAgy {
+						if group, win, ok := strings.Cut(rd.WindowName, ":"); ok {
+							windowLabel = fmt.Sprintf("group=%q window=%s", group, win)
+						}
+					}
+					r.Note(acct.Name, fmt.Sprintf("harness=%s %s remaining=%.2f reset=%s age=%s", acct.Harness, windowLabel, rem, resetStr, age.String()))
+				}
+			}
+			return r.Flush()
+		},
+	}
+
+	mc.AddCommand(listCmd)
 	return mc
 }
 

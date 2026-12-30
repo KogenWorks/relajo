@@ -137,6 +137,9 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		}
 		hc.Args = []string{
 			"claude",
+			"--print",
+			"--output-format", "stream-json",
+			"--verbose",
 			"--tools", DefaultWorkerTools,
 			"--strict-mcp-config",
 			"--disable-slash-commands",
