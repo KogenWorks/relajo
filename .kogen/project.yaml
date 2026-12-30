@@ -1,0 +1,22 @@
+version: 1
+commands:
+  setup:
+    - 'go mod download'
+    - 'sh scripts/install-goreleaser.sh'
+  fix:
+    - 'gofmt -w .'
+  checks:
+    - name: format
+      run: 'test -z "$(gofmt -l .)"'
+    - name: compile
+      run: 'CGO_ENABLED=0 go build ./...'
+    - name: vet
+      run: 'go vet ./...'
+    - name: test
+      run: 'CGO_ENABLED=1 go test -race ./...'
+    - name: release-config
+      run: '.bin/goreleaser check'
+  acceptance:
+    run: 'NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require ''features/steps/*.js'' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"'
+    steps_dir: 'features/steps'
+protect: ['.goreleaser.yaml', 'scripts/install-goreleaser.sh']

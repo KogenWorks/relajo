@@ -1,0 +1,6 @@
+.kogen/local/
+/.bin/
+/dist/
+/rel
+.env
+.DS_Store
