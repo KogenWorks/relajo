@@ -21,8 +21,31 @@ const (
 	JobStatusFinished = "finished"
 	JobStatusFailed   = "failed"
 
+	JobCheckUnchecked = "unchecked"
+	JobCheckPass      = "pass"
+	JobCheckFail      = "fail"
+
+	PromiseStatusOpen = "open"
+	PromiseStatusDone = "done"
+
 	DefaultNamespace = "default"
 )
+
+type CheckResult struct {
+	Command  string `json:"command"`
+	ExitCode int    `json:"exit_code"`
+}
+
+type Promise struct {
+	ID        string
+	Namespace string
+	SessionID string
+	JobID     string
+	Status    string
+	Body      string
+	CreatedAt int64
+	UpdatedAt int64
+}
 
 type Store struct {
 	DB  *sql.DB
@@ -57,6 +80,9 @@ type Job struct {
 	WakeSent          bool
 	Host              string
 	AttachmentsDir    string
+	Checks            []string
+	CheckStatus       string
+	CheckResults      []CheckResult
 	CreatedAt         int64
 	StartedAt         sql.NullInt64
 	FinishedAt        sql.NullInt64
@@ -93,6 +119,9 @@ type Session struct {
 	Cwd                string
 	FirstPrompt        string
 	ExitedAt           sql.NullInt64
+	LastCompactedAt    int64
+	IsBase             bool
+	ForkedFrom         string
 	CreatedAt          int64
 	UpdatedAt          int64
 }
@@ -183,6 +212,9 @@ func migrateStore(db *sql.DB) error {
 			cwd TEXT NOT NULL DEFAULT '',
 			first_prompt TEXT NOT NULL DEFAULT '',
 			exited_at INTEGER,
+			last_compacted_at INTEGER NOT NULL DEFAULT 0,
+			is_base INTEGER NOT NULL DEFAULT 0,
+			forked_from TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
@@ -208,6 +240,9 @@ func migrateStore(db *sql.DB) error {
 			wake_sent INTEGER NOT NULL DEFAULT 0,
 			host TEXT NOT NULL DEFAULT '',
 			attachments_dir TEXT NOT NULL DEFAULT '',
+			checks_json TEXT NOT NULL DEFAULT '[]',
+			check_status TEXT NOT NULL DEFAULT 'unchecked',
+			check_results_json TEXT NOT NULL DEFAULT '[]',
 			created_at INTEGER NOT NULL,
 			started_at INTEGER,
 			finished_at INTEGER,
@@ -274,6 +309,9 @@ func ensureJobColumns(db *sql.DB) error {
 	}{
 		{"host", `ALTER TABLE jobs ADD COLUMN host TEXT NOT NULL DEFAULT ''`},
 		{"attachments_dir", `ALTER TABLE jobs ADD COLUMN attachments_dir TEXT NOT NULL DEFAULT ''`},
+		{"checks_json", `ALTER TABLE jobs ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]'`},
+		{"check_status", `ALTER TABLE jobs ADD COLUMN check_status TEXT NOT NULL DEFAULT 'unchecked'`},
+		{"check_results_json", `ALTER TABLE jobs ADD COLUMN check_results_json TEXT NOT NULL DEFAULT '[]'`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -320,6 +358,9 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"cwd", `ALTER TABLE sessions ADD COLUMN cwd TEXT NOT NULL DEFAULT ''`},
 		{"first_prompt", `ALTER TABLE sessions ADD COLUMN first_prompt TEXT NOT NULL DEFAULT ''`},
 		{"exited_at", `ALTER TABLE sessions ADD COLUMN exited_at INTEGER`},
+		{"last_compacted_at", `ALTER TABLE sessions ADD COLUMN last_compacted_at INTEGER NOT NULL DEFAULT 0`},
+		{"is_base", `ALTER TABLE sessions ADD COLUMN is_base INTEGER NOT NULL DEFAULT 0`},
+		{"forked_from", `ALTER TABLE sessions ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -376,6 +417,7 @@ type AddJobParams struct {
 	Cwd               string
 	Host              string
 	AttachmentsDir    string
+	Checks            []string
 	Idempotent        bool
 	ParentSessionID   string
 	SessionID         string
@@ -423,6 +465,14 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	checks := p.Checks
+	if checks == nil {
+		checks = []string{}
+	}
+	checksJSON, err := json.Marshal(checks)
+	if err != nil {
+		return Job{}, err
+	}
 	now := s.nowUnix()
 	idemp := 0
 	if p.Idempotent {
@@ -436,11 +486,11 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		INSERT INTO jobs (
 			id, namespace, capability, command_json, cwd, status,
 			idempotent, parent_session_id, session_id, tier, depth, warn_depth_exceeded,
-			host, attachments_dir, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			host, attachments_dir, checks_json, check_status, check_results_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, ns, p.Capability, string(cmdJSON), cwd, JobStatusQueued,
 		idemp, p.ParentSessionID, p.SessionID, p.Tier, p.Depth, warn,
-		p.Host, p.AttachmentsDir, now, now,
+		p.Host, p.AttachmentsDir, string(checksJSON), JobCheckUnchecked, "[]", now, now,
 	)
 	if err != nil {
 		return Job{}, err
@@ -460,6 +510,8 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		WarnDepthExceeded: p.WarnDepthExceeded,
 		Host:              p.Host,
 		AttachmentsDir:    p.AttachmentsDir,
+		Checks:            p.Checks,
+		CheckStatus:       JobCheckUnchecked,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}, nil
@@ -467,19 +519,33 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 
 func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 	var j Job
-	var cmdJSON string
+	var cmdJSON, checksJSON, resultsJSON string
 	var idemp, warn, wake int
 	err := row.Scan(
 		&j.ID, &j.Namespace, &j.Capability, &cmdJSON, &j.Cwd, &j.Status,
 		&j.ExitCode, &j.Result, &idemp, &j.ParentSessionID, &j.SessionID, &j.Tier,
 		&j.Depth, &warn, &j.PID, &j.PGID, &j.ProcStartTime, &j.LeaseExpiresAt,
-		&wake, &j.Host, &j.AttachmentsDir, &j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
+		&wake, &j.Host, &j.AttachmentsDir, &checksJSON, &j.CheckStatus, &resultsJSON,
+		&j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
 	)
 	if err != nil {
 		return Job{}, err
 	}
 	if err := json.Unmarshal([]byte(cmdJSON), &j.Command); err != nil {
 		return Job{}, err
+	}
+	if checksJSON != "" {
+		if err := json.Unmarshal([]byte(checksJSON), &j.Checks); err != nil {
+			return Job{}, err
+		}
+	}
+	if resultsJSON != "" {
+		if err := json.Unmarshal([]byte(resultsJSON), &j.CheckResults); err != nil {
+			return Job{}, err
+		}
+	}
+	if j.CheckStatus == "" {
+		j.CheckStatus = JobCheckUnchecked
 	}
 	j.Idempotent = idemp != 0
 	j.WarnDepthExceeded = warn != 0
@@ -490,7 +556,8 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 const jobColumns = `id, namespace, capability, command_json, cwd, status,
 	exit_code, result, idempotent, parent_session_id, session_id, tier,
 	depth, warn_depth_exceeded, pid, pgid, proc_start_time, lease_expires_at,
-	wake_sent, host, attachments_dir, created_at, started_at, finished_at, updated_at`
+	wake_sent, host, attachments_dir, checks_json, check_status, check_results_json,
+	created_at, started_at, finished_at, updated_at`
 
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	row := s.DB.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
@@ -631,7 +698,8 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		SELECT j.id, j.namespace, j.capability, j.command_json, j.cwd, j.status,
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,
 		       j.depth, j.warn_depth_exceeded, j.pid, j.pgid, j.proc_start_time, j.lease_expires_at,
-		       j.wake_sent, j.host, j.attachments_dir, j.created_at, j.started_at, j.finished_at, j.updated_at
+		       j.wake_sent, j.host, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
+		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability
 		WHERE j.status = ? AND j.host = ''
@@ -790,6 +858,10 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 	if sess.StartedByRel {
 		startedByRel = 1
 	}
+	isBase := 0
+	if sess.IsBase {
+		isBase = 1
+	}
 	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, namespace, harness, transcript, job_id, parent_session_id,
@@ -798,8 +870,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
 			last_ping_at, last_ping_entry_count, last_ping_entry_at,
 			started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
+			last_compacted_at, is_base, forked_from,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -822,6 +895,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			cwd = CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END,
 			first_prompt = CASE WHEN excluded.first_prompt != '' THEN excluded.first_prompt ELSE sessions.first_prompt END,
 			exited_at = CASE WHEN excluded.exited_at IS NOT NULL THEN excluded.exited_at ELSE sessions.exited_at END,
+			last_compacted_at = CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END,
+			is_base = CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END,
+			forked_from = CASE WHEN excluded.forked_from != '' THEN excluded.forked_from ELSE sessions.forked_from END,
 			updated_at = excluded.updated_at`,
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
@@ -829,6 +905,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.StuckClearedAt, sess.StuckClearedCount, sess.StuckClearedTime,
 		sess.LastPingAt, sess.LastPingEntryCount, sess.LastPingEntryAt,
 		startedByRel, sess.PID, sess.PGID, sess.ProcStartTime, sess.Cwd, sess.FirstPrompt, sess.ExitedAt,
+		sess.LastCompactedAt, isBase, sess.ForkedFrom,
 		now, now,
 	)
 	return err
@@ -840,11 +917,12 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
 	last_ping_at, last_ping_entry_count, last_ping_entry_at,
 	started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
+	last_compacted_at, is_base, forked_from,
 	created_at, updated_at`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
-	var startedByRel int
+	var startedByRel, isBase int
 	err := row.Scan(
 		&sess.ID, &sess.Namespace, &sess.Harness, &sess.Transcript, &sess.JobID, &sess.ParentSessionID,
 		&sess.Family, &sess.Model, &sess.Depth, &sess.Host, &sess.StartedAt, &sess.LastCheckedAt,
@@ -852,9 +930,11 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.StuckClearedAt, &sess.StuckClearedCount, &sess.StuckClearedTime,
 		&sess.LastPingAt, &sess.LastPingEntryCount, &sess.LastPingEntryAt,
 		&startedByRel, &sess.PID, &sess.PGID, &sess.ProcStartTime, &sess.Cwd, &sess.FirstPrompt, &sess.ExitedAt,
+		&sess.LastCompactedAt, &isBase, &sess.ForkedFrom,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
 	sess.StartedByRel = startedByRel != 0
+	sess.IsBase = isBase != 0
 	return sess, err
 }
 
@@ -1012,4 +1092,161 @@ func (s *Store) RecordMessage(ctx context.Context, namespace, sessionID, jobID, 
 		id, namespace, sessionID, jobID, kind, body, s.nowUnix(),
 	)
 	return err
+}
+
+func (s *Store) RecordJobChecks(ctx context.Context, jobID, status string, results []CheckResult) error {
+	if results == nil {
+		results = []CheckResult{}
+	}
+	resultsJSON, err := json.Marshal(results)
+	if err != nil {
+		return err
+	}
+	now := s.nowUnix()
+	_, err = s.DB.ExecContext(ctx, `
+		UPDATE jobs SET check_status = ?, check_results_json = ?, updated_at = ?
+		WHERE id = ?`,
+		status, string(resultsJSON), now, jobID,
+	)
+	return err
+}
+
+func (s *Store) RecordSessionCompaction(ctx context.Context, id string, at int64) error {
+	if id == "" {
+		return nil
+	}
+	now := s.nowUnix()
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions SET last_compacted_at = ?, updated_at = ?
+		WHERE id = ?`,
+		at, now, id,
+	)
+	return err
+}
+
+func (s *Store) MarkSessionBase(ctx context.Context, id string) error {
+	now := s.nowUnix()
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions SET is_base = 1, updated_at = ?
+		WHERE id = ?`,
+		now, id,
+	)
+	if err != nil {
+		return err
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if aff == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) FindJobForSession(ctx context.Context, sessionID string) (string, error) {
+	if sessionID == "" {
+		return "", nil
+	}
+	var jobID string
+	err := s.DB.QueryRowContext(ctx, `SELECT job_id FROM sessions WHERE id = ?`, sessionID).Scan(&jobID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if jobID != "" {
+		return jobID, nil
+	}
+	err = s.DB.QueryRowContext(ctx, `SELECT id FROM jobs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID).Scan(&jobID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return jobID, nil
+}
+
+func (s *Store) AddPromise(ctx context.Context, namespace, jobID, body string) (Promise, error) {
+	if jobID == "" {
+		return Promise{}, errors.New("job id is required")
+	}
+	if body == "" {
+		return Promise{}, errors.New("promise text is required")
+	}
+	if _, err := s.GetJob(ctx, jobID); err != nil {
+		return Promise{}, err
+	}
+	if namespace == "" {
+		namespace = DefaultNamespace
+	}
+	id, err := NewID("promise")
+	if err != nil {
+		return Promise{}, err
+	}
+	now := s.nowUnix()
+	_, err = s.DB.ExecContext(ctx, `
+		INSERT INTO promises (id, namespace, session_id, job_id, status, body, created_at, updated_at)
+		VALUES (?, ?, '', ?, ?, ?, ?, ?)`,
+		id, namespace, jobID, PromiseStatusOpen, body, now, now,
+	)
+	if err != nil {
+		return Promise{}, err
+	}
+	return Promise{
+		ID:        id,
+		Namespace: namespace,
+		JobID:     jobID,
+		Status:    PromiseStatusOpen,
+		Body:      body,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
+}
+
+func (s *Store) DonePromise(ctx context.Context, id string) (Promise, error) {
+	now := s.nowUnix()
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE promises SET status = ?, updated_at = ?
+		WHERE id = ?`,
+		PromiseStatusDone, now, id,
+	)
+	if err != nil {
+		return Promise{}, err
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return Promise{}, err
+	}
+	if aff == 0 {
+		return Promise{}, sql.ErrNoRows
+	}
+	var p Promise
+	err = s.DB.QueryRowContext(ctx, `
+		SELECT id, namespace, session_id, job_id, status, body, created_at, updated_at
+		FROM promises WHERE id = ?`, id,
+	).Scan(&p.ID, &p.Namespace, &p.SessionID, &p.JobID, &p.Status, &p.Body, &p.CreatedAt, &p.UpdatedAt)
+	return p, err
+}
+
+func (s *Store) ListOpenPromises(ctx context.Context, jobID string) ([]Promise, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, namespace, session_id, job_id, status, body, created_at, updated_at
+		FROM promises
+		WHERE job_id = ? AND status = ?
+		ORDER BY created_at ASC, rowid ASC`,
+		jobID, PromiseStatusOpen,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Promise
+	for rows.Next() {
+		var p Promise
+		if err := rows.Scan(&p.ID, &p.Namespace, &p.SessionID, &p.JobID, &p.Status, &p.Body, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

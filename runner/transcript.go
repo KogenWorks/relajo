@@ -40,6 +40,7 @@ type TranscriptSummary struct {
 	State                   string
 	StuckReason             string
 	HasSuccessfulToolResult bool
+	HasSuccessfulFileRead   bool
 }
 
 type transcriptEvent struct {
@@ -49,6 +50,9 @@ type transcriptEvent struct {
 	Compaction    bool
 	ToolCall      bool
 	ToolKey       string
+	CallID        string
+	IsFileRead    bool
+	ResultCallID  string
 	HasResult     bool
 	IsError       bool
 	SuccessResult bool
@@ -107,6 +111,32 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 		}
 		if ev.SuccessResult {
 			sum.HasSuccessfulToolResult = true
+		}
+	}
+
+	readCallIDs := map[string]bool{}
+	lastCallWasRead := false
+	for _, ev := range events {
+		if ev.ToolCall {
+			lastCallWasRead = ev.IsFileRead
+			if ev.IsFileRead && ev.CallID != "" {
+				readCallIDs[ev.CallID] = true
+			}
+			if ev.HasResult && ev.SuccessResult && ev.IsFileRead {
+				sum.HasSuccessfulFileRead = true
+			}
+			continue
+		}
+		if ev.HasResult && ev.SuccessResult {
+			if ev.IsFileRead {
+				sum.HasSuccessfulFileRead = true
+			} else if ev.ResultCallID != "" {
+				if readCallIDs[ev.ResultCallID] {
+					sum.HasSuccessfulFileRead = true
+				}
+			} else if lastCallWasRead {
+				sum.HasSuccessfulFileRead = true
+			}
 		}
 	}
 
@@ -256,11 +286,16 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 					name := asString(m["name"])
 					ev.ToolCall = true
 					ev.ToolKey = name + ":" + canonicalJSON(m["input"])
+					ev.CallID = asString(m["id"])
+					if name == "Read" {
+						ev.IsFileRead = true
+					}
 					if name != "" {
 						ev.Action = name
 					}
 				} else if itType == "tool_result" {
 					ev.HasResult = true
+					ev.ResultCallID = asString(m["tool_use_id"])
 					isErr, _ := m["is_error"].(bool)
 					if isErr {
 						ev.IsError = true
@@ -345,8 +380,19 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 		if args == nil {
 			args = payload["input"]
 		}
+		callID := asString(payload["call_id"])
+		if callID == "" {
+			callID = asString(payload["id"])
+		}
+		if callID == "" {
+			callID = asString(raw["call_id"])
+		}
 		ev.ToolCall = true
+		ev.CallID = callID
 		ev.ToolKey = name + ":" + canonicalJSON(args)
+		if isCodexShellTool(name) && commandReadsFile(extractCodexCommand(args)) {
+			ev.IsFileRead = true
+		}
 		if name != "" {
 			ev.Action = name
 		}
@@ -354,8 +400,12 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 	}
 	if typ == "item.completed" && (itemType == "command_execution" || itemType == "tool_call" || itemType == "function_call") {
 		ev.HasResult = true
-		if cmd := asString(item["command"]); cmd != "" {
+		cmd := asString(item["command"])
+		if cmd != "" {
 			ev.Action = "command_execution"
+			if commandReadsFile(cmd) {
+				ev.IsFileRead = true
+			}
 		}
 		if code, ok := asInt(item["exit_code"]); ok {
 			if code == 0 {
@@ -375,6 +425,14 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 	}
 	if typ == "function_call_output" || pType == "function_call_output" || typ == "tool_result" || pType == "tool_result" || typ == "command_output" || pType == "command_output" {
 		ev.HasResult = true
+		callID := asString(payload["call_id"])
+		if callID == "" {
+			callID = asString(payload["tool_use_id"])
+		}
+		if callID == "" {
+			callID = asString(raw["call_id"])
+		}
+		ev.ResultCallID = callID
 		status := strings.ToLower(asString(payload["status"]))
 		if status == "error" || status == "failed" {
 			ev.IsError = true
@@ -459,6 +517,9 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 				args = m["input"]
 			}
 			ev.ToolKey = name + ":" + canonicalJSON(args)
+			if name == "view_file" {
+				ev.IsFileRead = true
+			}
 			if name != "" {
 				ev.Action = name
 			}
@@ -755,4 +816,87 @@ func extractText(v any) string {
 	default:
 		return ""
 	}
+}
+
+func isCodexShellTool(name string) bool {
+	switch strings.ToLower(name) {
+	case "shell", "local_shell", "bash", "exec_command", "shell_command":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractCodexCommand(args any) string {
+	switch v := args.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if strings.HasPrefix(trimmed, "{") {
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+				return extractCodexCommand(parsed)
+			}
+		}
+		return v
+	case map[string]any:
+		for _, key := range []string{"command", "cmd"} {
+			if c, ok := v[key]; ok {
+				switch cv := c.(type) {
+				case string:
+					return cv
+				case []any:
+					var parts []string
+					for _, item := range cv {
+						if s, ok := item.(string); ok {
+							parts = append(parts, s)
+						}
+					}
+					return unwrapShellWrapper(parts)
+				}
+			}
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func unwrapShellWrapper(parts []string) string {
+	if len(parts) >= 3 {
+		base := filepath.Base(parts[0])
+		if (base == "sh" || base == "bash" || base == "zsh") && (parts[1] == "-c" || parts[1] == "-lc") {
+			return strings.Join(parts[2:], " ")
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func commandReadsFile(cmd string) bool {
+	if cmd == "" {
+		return false
+	}
+	for _, seg := range splitShellSegments(cmd) {
+		words := skipEnvAssignments(splitShellWords(seg))
+		if len(words) == 0 {
+			continue
+		}
+		base := filepath.Base(words[0])
+		if (base == "sh" || base == "bash" || base == "zsh") && len(words) >= 3 && (words[1] == "-c" || words[1] == "-lc") {
+			if commandReadsFile(words[2]) {
+				return true
+			}
+			continue
+		}
+		if base == "cat" || base == "head" {
+			return true
+		}
+		if base == "sed" {
+			for _, a := range words[1:] {
+				if a == "-n" || strings.HasPrefix(a, "-n") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

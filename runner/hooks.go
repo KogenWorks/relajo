@@ -1,0 +1,508 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	HookPreToolUse  = "pre-tool-use"
+	HookPostToolUse = "post-tool-use"
+	HookPreCompact  = "pre-compact"
+	HookStop        = "stop"
+)
+
+type HookInput struct {
+	SessionID     string         `json:"session_id"`
+	Cwd           string         `json:"cwd"`
+	HookEventName string         `json:"hook_event_name"`
+	ToolName      string         `json:"tool_name"`
+	ToolInput     map[string]any `json:"tool_input"`
+	ToolResponse  any            `json:"tool_response"`
+}
+
+type hookResponse struct {
+	HookSpecificOutput any `json:"hookSpecificOutput"`
+}
+
+type preToolUseOutput struct {
+	HookEventName            string `json:"hookEventName"`
+	PermissionDecision       string `json:"permissionDecision"`
+	PermissionDecisionReason string `json:"permissionDecisionReason"`
+}
+
+type postToolUseOutput struct {
+	HookEventName        string `json:"hookEventName"`
+	UpdatedMCPToolOutput string `json:"updatedMCPToolOutput,omitempty"`
+	AdditionalContext    string `json:"additionalContext,omitempty"`
+}
+
+type claudeHookDef struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+}
+
+type claudeHookEntry struct {
+	Matcher string          `json:"matcher,omitempty"`
+	Hooks   []claudeHookDef `json:"hooks"`
+}
+
+func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
+	if projectDir == "" {
+		var err error
+		projectDir, err = os.Getwd()
+		if err != nil {
+			return err
+		}
+	}
+	if relBin == "" {
+		var err error
+		relBin, err = os.Executable()
+		if err != nil {
+			return err
+		}
+	}
+	settingsPath := filepath.Join(projectDir, ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		return err
+	}
+
+	root := map[string]any{}
+	if data, err := os.ReadFile(settingsPath); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+		if err := json.Unmarshal(data, &root); err != nil {
+			return fmt.Errorf("parse %s: %w", settingsPath, err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+
+	hooksMap := map[string]any{}
+	if existing, ok := root["hooks"].(map[string]any); ok {
+		for k, v := range existing {
+			hooksMap[k] = v
+		}
+	}
+
+	cmdFor := func(event string) string {
+		parts := []string{shellQuote(relBin)}
+		if dbPath != "" {
+			parts = append(parts, "--db", shellQuote(dbPath))
+		}
+		parts = append(parts, "hook", "run", event)
+		return strings.Join(parts, " ")
+	}
+
+	desired := []struct {
+		eventName string
+		matcher   string
+		subcmd    string
+	}{
+		{"PreToolUse", "Bash", HookPreToolUse},
+		{"PostToolUse", "*", HookPostToolUse},
+		{"PreCompact", "", HookPreCompact},
+		{"Stop", "", HookStop},
+	}
+
+	for _, d := range desired {
+		var kept []any
+		if rawList, ok := hooksMap[d.eventName].([]any); ok {
+			for _, item := range rawList {
+				if isRelHookEntry(item, d.subcmd) {
+					continue
+				}
+				kept = append(kept, item)
+			}
+		}
+		kept = append(kept, claudeHookEntry{
+			Matcher: d.matcher,
+			Hooks: []claudeHookDef{
+				{
+					Type:    "command",
+					Command: cmdFor(d.subcmd),
+				},
+			},
+		})
+		hooksMap[d.eventName] = kept
+	}
+
+	root["hooks"] = hooksMap
+	encoded, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return os.WriteFile(settingsPath, encoded, 0o644)
+}
+
+func isRelHookEntry(item any, subcmd string) bool {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return false
+	}
+	rawHooks, ok := m["hooks"].([]any)
+	if !ok || len(rawHooks) == 0 {
+		return false
+	}
+	needle := "hook run " + subcmd
+	for _, h := range rawHooks {
+		hm, ok := h.(map[string]any)
+		if !ok {
+			continue
+		}
+		cmd, _ := hm["command"].(string)
+		if strings.Contains(cmd, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func HandlePreToolUse(in HookInput, role string) ([]byte, error) {
+	if in.ToolName != "" && in.ToolName != "Bash" {
+		return nil, nil
+	}
+	cmd, _ := in.ToolInput["command"].(string)
+	if cmd == "" {
+		return nil, nil
+	}
+	if match, spawns := CommandSpawnsAgent(cmd); spawns {
+		return denyPreToolUse(fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", match))
+	}
+	if role != "worker" && !strings.Contains(cmd, "# direct") {
+		return denyPreToolUse("refused: coordinator shell command requires # direct tag or delegate via relajo_spawn")
+	}
+	return nil, nil
+}
+
+func denyPreToolUse(reason string) ([]byte, error) {
+	return json.Marshal(hookResponse{
+		HookSpecificOutput: preToolUseOutput{
+			HookEventName:            "PreToolUse",
+			PermissionDecision:       "deny",
+			PermissionDecisionReason: reason,
+		},
+	})
+}
+
+func HandlePostToolUse(in HookInput, cfg Config, spoolDir string) ([]byte, error) {
+	threshold := cfg.SpoolBytes
+	if threshold <= 0 {
+		threshold = DefaultSpoolBytes
+	}
+	raw, err := extractSpoolBytes(in.ToolResponse, threshold)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) <= threshold {
+		return nil, nil
+	}
+	if spoolDir == "" {
+		spoolDir, err = DefaultSpoolDir()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(spoolDir, 0o755); err != nil {
+		return nil, err
+	}
+	id, err := NewID("spool")
+	if err != nil {
+		return nil, err
+	}
+	spoolPath := filepath.Join(spoolDir, id+".out")
+	if err := os.WriteFile(spoolPath, raw, 0o644); err != nil {
+		return nil, err
+	}
+	out := postToolUseOutput{
+		HookEventName: "PostToolUse",
+	}
+	if strings.HasPrefix(in.ToolName, "mcp__") {
+		out.UpdatedMCPToolOutput = fmt.Sprintf("Output too large (%d bytes). Saved unchanged to %s", len(raw), spoolPath)
+		out.AdditionalContext = fmt.Sprintf("Tool output (%d bytes) saved unchanged to %s.", len(raw), spoolPath)
+	} else {
+		out.AdditionalContext = fmt.Sprintf("Tool output (%d bytes) saved unchanged to %s. Hook cannot replace this tool output.", len(raw), spoolPath)
+	}
+	return json.Marshal(hookResponse{HookSpecificOutput: out})
+}
+
+func extractSpoolBytes(resp any, threshold int64) ([]byte, error) {
+	if resp == nil {
+		return nil, nil
+	}
+	switch v := resp.(type) {
+	case string:
+		return []byte(v), nil
+	case map[string]any:
+		for _, key := range []string{"stdout", "output", "content", "result", "stderr"} {
+			if s, ok := v[key].(string); ok && int64(len(s)) > threshold {
+				return []byte(s), nil
+			}
+		}
+		return json.Marshal(v)
+	default:
+		return json.Marshal(v)
+	}
+}
+
+func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.Time) (string, error) {
+	if in.SessionID != "" {
+		if err := store.RecordSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
+			return "", err
+		}
+	}
+	jobID, err := store.FindJobForSession(ctx, in.SessionID)
+	if err != nil {
+		return "", err
+	}
+	if jobID == "" {
+		return "", nil
+	}
+	promises, err := store.ListOpenPromises(ctx, jobID)
+	if err != nil {
+		return "", err
+	}
+	if len(promises) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	b.WriteString("Open promises:\n")
+	for _, p := range promises {
+		b.WriteString("- ")
+		b.WriteString(p.Body)
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}
+
+func HandleStop(ctx context.Context, store *Store, in HookInput) error {
+	jobID, err := store.FindJobForSession(ctx, in.SessionID)
+	if err != nil {
+		return err
+	}
+	if jobID == "" {
+		return nil
+	}
+	job, err := store.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if len(job.Checks) == 0 {
+		return nil
+	}
+	cwd := in.Cwd
+	if cwd == "" {
+		cwd, err = os.Getwd()
+		if err != nil {
+			return err
+		}
+	}
+	results := make([]CheckResult, 0, len(job.Checks))
+	overall := JobCheckPass
+	for _, checkCmd := range job.Checks {
+		cmd := exec.CommandContext(ctx, "sh", "-c", checkCmd)
+		cmd.Dir = cwd
+		runErr := cmd.Run()
+		exitCode := 0
+		if runErr != nil {
+			var ee *exec.ExitError
+			if errors.As(runErr, &ee) {
+				exitCode = ee.ExitCode()
+			} else {
+				exitCode = 1
+			}
+			overall = JobCheckFail
+		}
+		results = append(results, CheckResult{
+			Command:  checkCmd,
+			ExitCode: exitCode,
+		})
+	}
+	if err := store.RecordJobChecks(ctx, job.ID, overall, results); err != nil {
+		return err
+	}
+	if overall == JobCheckPass && in.SessionID != "" {
+		sess, err := store.GetSession(ctx, in.SessionID)
+		if err == nil {
+			clearedCount := sess.LastEntryCount
+			clearedAt := sess.LastEntryAt
+			if sess.Transcript != "" {
+				if sum, parseErr := ParseTranscript(sess.Harness, sess.Transcript, time.Now(), 0, false); parseErr == nil {
+					clearedCount = sum.EntryCount
+					if !sum.LastEntryAt.IsZero() {
+						clearedAt = sum.LastEntryAt.Unix()
+					}
+				}
+			}
+			if err := store.ClearSessionStuck(ctx, in.SessionID, clearedCount, clearedAt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func CommandSpawnsAgent(cmd string) (string, bool) {
+	for _, seg := range splitShellSegments(cmd) {
+		words := skipEnvAssignments(splitShellWords(seg))
+		if len(words) == 0 {
+			continue
+		}
+		base := filepath.Base(words[0])
+		args := words[1:]
+		if base == "claude" {
+			for _, a := range args {
+				if a == "-p" || a == "--print" {
+					return "claude -p", true
+				}
+			}
+		}
+		if base == "codex" {
+			return "codex", true
+		}
+		if base == "agy" && len(args) >= 2 && args[0] == "agentapi" && args[1] == "new-conversation" {
+			return "agy agentapi new-conversation", true
+		}
+	}
+	return "", false
+}
+
+func splitShellSegments(cmd string) []string {
+	var segs []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	flush := func() {
+		s := strings.TrimSpace(cur.String())
+		if s != "" {
+			segs = append(segs, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(c)
+			continue
+		}
+		if !inSingle && !inDouble {
+			if c == ';' || c == '\n' {
+				flush()
+				continue
+			}
+			if c == '|' {
+				flush()
+				if i+1 < len(cmd) && cmd[i+1] == '|' {
+					i++
+				}
+				continue
+			}
+			if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+				flush()
+				i++
+				continue
+			}
+		}
+		cur.WriteByte(c)
+	}
+	flush()
+	return segs
+}
+
+func splitShellWords(seg string) []string {
+	var words []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasContent := false
+	flush := func() {
+		if hasContent {
+			words = append(words, cur.String())
+			cur.Reset()
+			hasContent = false
+		}
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if escaped {
+			cur.WriteByte(c)
+			hasContent = true
+			escaped = false
+			continue
+		}
+		if c == '\\' && !inSingle {
+			escaped = true
+			hasContent = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			hasContent = true
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			hasContent = true
+			continue
+		}
+		if !inSingle && !inDouble && (c == ' ' || c == '\t' || c == '\r') {
+			flush()
+			continue
+		}
+		if !inSingle && !inDouble && c == '#' {
+			break
+		}
+		cur.WriteByte(c)
+		hasContent = true
+	}
+	flush()
+	return words
+}
+
+func skipEnvAssignments(words []string) []string {
+	i := 0
+	for i < len(words) {
+		w := words[i]
+		eq := strings.IndexByte(w, '=')
+		if eq > 0 && !strings.HasPrefix(w, "-") {
+			valid := true
+			for j := 0; j < eq; j++ {
+				ch := w[j]
+				if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9' && j > 0) || ch == '_') {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				i++
+				continue
+			}
+		}
+		break
+	}
+	return words[i:]
+}

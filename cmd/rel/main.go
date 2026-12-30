@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +80,8 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
 	root.AddCommand(sessionCmd(opts))
+	root.AddCommand(hookCmd(opts))
+	root.AddCommand(promiseCmd(opts))
 	root.AddCommand(checkCmd(opts))
 	root.AddCommand(serveCmd(opts))
 	root.AddCommand(mcpCmd(opts))
@@ -140,7 +144,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	var capName, parentID, tierName, sessionID, cwd string
 	var idempotent, attachTar bool
 	var depth int
-	var attachments []string
+	var attachments, checks []string
 	addCmd := &cobra.Command{
 		Use:   "add -- <command>",
 		Short: "Queue a job",
@@ -209,6 +213,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				SessionID:       sessionID,
 				Tier:            tierName,
 				Depth:           depth,
+				Checks:          checks,
 			}
 			if attachTar || len(attachments) > 0 {
 				jobID, err := runner.NewID("job")
@@ -240,6 +245,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringVar(&capName, "capability", "", "capability name")
 	addCmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the job")
 	addCmd.Flags().StringArrayVar(&attachments, "attach", nil, "file to attach into RELAJO_ATTACHMENTS (repeatable)")
+	addCmd.Flags().StringArrayVar(&checks, "check", nil, "verification command to run when the job's session stops (repeatable)")
 	addCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
 	addCmd.Flags().BoolVar(&idempotent, "idempotent", false, "re-queue on lease expiry")
 	addCmd.Flags().StringVar(&parentID, "parent", "", "parent session id")
@@ -269,7 +275,11 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			}
 			r := opts.report(opts.out)
 			for _, j := range jobs {
-				msg := fmt.Sprintf("status=%s capability=%s namespace=%s cwd=%s", j.Status, j.Capability, j.Namespace, j.Cwd)
+				checkStatus := j.CheckStatus
+				if checkStatus == "" {
+					checkStatus = runner.JobCheckUnchecked
+				}
+				msg := fmt.Sprintf("status=%s capability=%s namespace=%s cwd=%s check=%s", j.Status, j.Capability, j.Namespace, j.Cwd, checkStatus)
 				if j.Host != "" {
 					msg += " host=" + j.Host
 				}
@@ -460,6 +470,12 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				if s.Family != "" {
 					msg += " family=" + s.Family
 				}
+				if s.IsBase {
+					msg += " base=true"
+				}
+				if s.ForkedFrom != "" {
+					msg += " forked_from=" + s.ForkedFrom
+				}
 				r.Note(s.ID, msg)
 			}
 			return r.Flush()
@@ -640,6 +656,11 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			}
 
 			cwd, _ := os.Getwd()
+			if h == runner.HarnessClaude {
+				if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
 			host, _ := os.Hostname()
 			parentID, _ := os.LookupEnv("RELAJO_SESSION")
 			startedAt := time.Now().Unix()
@@ -767,7 +788,114 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	startCmd.Flags().BoolVar(&startDangerSkip, "dangerously-skip-permissions", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().StringVar(&startPermMode, "permission-mode", "", "refused when bypassPermissions")
 
-	sc.AddCommand(addCmd, listCmd, stopCmd, checkedCmd, resumeCmd, startCmd)
+	baseCmd := &cobra.Command{
+		Use:   "base <session>",
+		Short: "Mark a session as a prepared base after a successful file read",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sessID := args[0]
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			defer store.Close()
+			sess, err := store.GetSession(cmd.Context(), sessID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(sessID, "session not found")
+				}
+				return opts.fail(sessID, err.Error())
+			}
+			transcript := sess.Transcript
+			if transcript == "" {
+				transcript = runner.FindTranscript(sess.Harness, sess.ID)
+			}
+			if transcript == "" {
+				return opts.fail(sessID, "session has no transcript")
+			}
+			sum, err := runner.ParseTranscript(sess.Harness, transcript, time.Now(), 0, false)
+			if err != nil {
+				return opts.fail(transcript, err.Error())
+			}
+			if !sum.HasSuccessfulFileRead {
+				return opts.fail(sessID, "session transcript has no successful file read")
+			}
+			if err := store.MarkSessionBase(cmd.Context(), sessID); err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(sessID, "base=true")
+			return r.Flush()
+		},
+	}
+
+	var forkPrint bool
+	forkCmd := &cobra.Command{
+		Use:   "fork <session>",
+		Short: "Fork a session marked as a base",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sessID := args[0]
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			sess, err := store.GetSession(cmd.Context(), sessID)
+			if err != nil {
+				_ = store.Close()
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(sessID, "session not found")
+				}
+				return opts.fail(sessID, err.Error())
+			}
+			if !sess.IsBase {
+				_ = store.Close()
+				return opts.fail(sessID, "session is not a base; run rel session base first")
+			}
+			hc, err := runner.BuildForkCommand(sess.Harness, sess.ID, "")
+			if err != nil {
+				_ = store.Close()
+				return opts.fail(sessID, err.Error())
+			}
+			if _, err := fmt.Fprintln(opts.out, hc.Format()); err != nil {
+				_ = store.Close()
+				return err
+			}
+			if forkPrint {
+				return store.Close()
+			}
+			if hc.Session != "" {
+				host, _ := os.Hostname()
+				forked := runner.Session{
+					ID:           hc.Session,
+					Namespace:    sess.Namespace,
+					Harness:      sess.Harness,
+					JobID:        sess.JobID,
+					Family:       sess.Family,
+					Host:         host,
+					StartedAt:    time.Now().Unix(),
+					StartedByRel: true,
+					ForkedFrom:   sess.ID,
+				}
+				if err := store.UpsertSession(cmd.Context(), forked); err != nil {
+					_ = store.Close()
+					return opts.fail(sessID, err.Error())
+				}
+			}
+			_ = store.Close()
+			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+			execCmd.Stdin = os.Stdin
+			execCmd.Stdout = opts.out
+			execCmd.Stderr = opts.errOut
+			if err := execCmd.Run(); err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			return nil
+		},
+	}
+	forkCmd.Flags().BoolVar(&forkPrint, "print", false, "print command without running")
+
+	sc.AddCommand(addCmd, listCmd, stopCmd, checkedCmd, resumeCmd, startCmd, baseCmd, forkCmd)
 	return sc
 }
 
@@ -893,6 +1021,167 @@ func mcpCmd(opts *appOpts) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func hookCmd(opts *appOpts) *cobra.Command {
+	hc := &cobra.Command{
+		Use:   "hook",
+		Short: "Install and run harness hooks",
+	}
+
+	installCmd := &cobra.Command{
+		Use:   "install <claude>",
+		Short: "Install hooks for a harness in the current project",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			harness := args[0]
+			if harness != runner.HarnessClaude {
+				return opts.fail("hook", fmt.Sprintf("unsupported hook harness %q (want claude)", harness))
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return opts.fail("hook", err.Error())
+			}
+			if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
+				return opts.fail("hook", err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note("hook", "installed claude hooks")
+			return r.Flush()
+		},
+	}
+
+	runCmd := &cobra.Command{
+		Use:   "run <pre-tool-use|post-tool-use|pre-compact|stop>",
+		Short: "Run a hook handler reading JSON from stdin",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			event := args[0]
+			data, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return opts.fail("hook", err.Error())
+			}
+			var in runner.HookInput
+			if len(bytes.TrimSpace(data)) > 0 {
+				if err := json.Unmarshal(data, &in); err != nil {
+					return opts.fail("hook", fmt.Sprintf("invalid hook input: %v", err))
+				}
+			}
+			switch event {
+			case runner.HookPreToolUse:
+				out, err := runner.HandlePreToolUse(in, os.Getenv("RELAJO_ROLE"))
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
+				}
+				return nil
+			case runner.HookPostToolUse:
+				cfg, err := runner.LoadConfig("")
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				out, err := runner.HandlePostToolUse(in, cfg, "")
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
+				}
+				return nil
+			case runner.HookPreCompact:
+				_, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				text, err := runner.HandlePreCompact(cmd.Context(), store, in, time.Now())
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if text != "" {
+					_, err = io.WriteString(opts.out, text)
+					return err
+				}
+				return nil
+			case runner.HookStop:
+				_, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				if err := runner.HandleStop(cmd.Context(), store, in); err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				return nil
+			default:
+				return opts.fail("hook", fmt.Sprintf("unsupported hook event %q", event))
+			}
+		},
+	}
+
+	hc.AddCommand(installCmd, runCmd)
+	return hc
+}
+
+func promiseCmd(opts *appOpts) *cobra.Command {
+	pc := &cobra.Command{
+		Use:   "promise",
+		Short: "Track user requests that survive compaction",
+	}
+
+	addCmd := &cobra.Command{
+		Use:   "add <job id> <words>",
+		Short: "Record a promise for a job",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getenv("RELAJO_ROLE") == "worker" {
+				return opts.fail("promise", "refused: rel promise add cannot run inside a worker")
+			}
+			jobID := args[0]
+			body := strings.Join(args[1:], " ")
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("promise", err.Error())
+			}
+			defer store.Close()
+			p, err := store.AddPromise(cmd.Context(), opts.namespace, jobID, body)
+			if err != nil {
+				return opts.fail("promise", err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, p.ID)
+			return err
+		},
+	}
+
+	doneCmd := &cobra.Command{
+		Use:   "done <id>",
+		Short: "Close a promise",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			defer store.Close()
+			if _, err := store.DonePromise(cmd.Context(), id); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(id, "promise not found")
+				}
+				return opts.fail(id, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(id, "done")
+			return r.Flush()
+		},
+	}
+
+	pc.AddCommand(addCmd, doneCmd)
+	return pc
 }
 
 func run(args []string, out, errOut io.Writer) int {

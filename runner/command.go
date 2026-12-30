@@ -89,6 +89,30 @@ func BuildResumeCommand(harness, sessionID, message string) (HarnessCommand, err
 	return HarnessCommand{Args: args}, nil
 }
 
+func BuildForkCommand(harness, sessionID, newSessionID string) (HarnessCommand, error) {
+	if !ValidHarness(harness) {
+		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	switch harness {
+	case HarnessClaude:
+		if newSessionID == "" {
+			newSessionID = uuid.NewString()
+		}
+		return HarnessCommand{
+			Args:    []string{"claude", "--resume", sessionID, "--fork-session", "--session-id", newSessionID},
+			Session: newSessionID,
+		}, nil
+	case HarnessCodex:
+		return HarnessCommand{
+			Args: []string{"codex", "fork", sessionID},
+		}, nil
+	case HarnessAgy:
+		return HarnessCommand{}, fmt.Errorf("agy cannot fork sessions")
+	default:
+		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+}
+
 func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Config) (HarnessCommand, error) {
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
@@ -97,7 +121,9 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 	if err != nil {
 		return HarnessCommand{}, err
 	}
-	var hc HarnessCommand
+	hc := HarnessCommand{
+		Env: []string{"RELAJO_ROLE=worker"},
+	}
 	switch harness {
 	case HarnessClaude:
 		if sessionID == "" {

@@ -17,6 +17,7 @@ const (
 	DefaultEffort             = "low"
 	DefaultWorkerTools        = "Bash,Read,Edit,Write"
 	DefaultWorkerSystemPrompt = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
+	DefaultSpoolBytes         = 1024 * 1024
 )
 
 func ValidateEffort(effort string) (string, error) {
@@ -53,6 +54,7 @@ type Config struct {
 	AllowBypass      bool
 	WarnDepth        int
 	WarmAfterMinutes int
+	SpoolBytes       int64
 	Tiers            map[string]Tier
 	Hosts            map[string]HostConfig
 }
@@ -73,11 +75,20 @@ func DefaultDBPath() (string, error) {
 	return filepath.Join(home, ".local", "share", "relajo", "relajo.db"), nil
 }
 
+func DefaultSpoolDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "share", "relajo", "spool"), nil
+}
+
 func LoadConfig(path string) (Config, error) {
 	cfg := Config{
 		Path:             path,
 		WarnDepth:        DefaultWarnDepth,
 		WarmAfterMinutes: DefaultWarmAfterMinutes,
+		SpoolBytes:       DefaultSpoolBytes,
 		Tiers:            map[string]Tier{},
 		Hosts:            map[string]HostConfig{},
 	}
@@ -165,6 +176,15 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					return cfg, fmt.Errorf("%s:%d: warm_after_minutes: %w", cfg.Path, lineNum, err)
 				}
 				cfg.WarmAfterMinutes = n
+			case "spool_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: spool_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n <= 0 {
+					return cfg, fmt.Errorf("%s:%d: spool_bytes must be positive, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.SpoolBytes = n
 			}
 		} else if strings.HasPrefix(section, "tiers.") {
 			tierName := strings.TrimSpace(strings.TrimPrefix(section, "tiers."))
