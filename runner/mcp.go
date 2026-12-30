@@ -21,6 +21,7 @@ type MCPServer struct {
 	Version    string
 	ParentEnv  string
 	HasEnvFunc func(string) (string, bool)
+	SSHRunner  SSHRunner
 }
 
 type rpcRequest struct {
@@ -205,11 +206,18 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 	if err != nil {
 		return fmt.Sprintf("tier %q has invalid effort in %s: %s", tierName, m.Config.Path, err.Error()), true
 	}
+	var remoteHost HostConfig
+	isRemote := false
 	if _, err := m.Store.GetCapability(ctx, tier.Capability); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Sprintf("tier %q capability %q is not registered", tierName, tier.Capability), true
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err.Error(), true
 		}
-		return err.Error(), true
+		h, ok := FindHostForCapability(m.Config, tier.Capability)
+		if !ok {
+			return fmt.Sprintf("tier %q capability %q is not registered on this machine or any configured host", tierName, tier.Capability), true
+		}
+		remoteHost = h
+		isRemote = true
 	}
 
 	parentID := m.ParentEnv
@@ -231,30 +239,35 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 	}
 	warnExceeded := depth > warnDepth
 
-	relBin := m.RelBinary
-	if relBin == "" {
-		exe, err := os.Executable()
-		if err == nil && exe != "" {
-			relBin = exe
-		} else {
-			relBin = "rel"
-		}
-	}
-	cmd := []string{relBin}
-	if m.DBPath != "" {
-		cmd = append(cmd, "--db", m.DBPath)
-	}
 	ns := m.Namespace
 	if ns == "" {
 		ns = DefaultNamespace
 	}
-	cmd = append(cmd, "--namespace", ns, "session", "start", tier.Harness, "--effort", effort)
+	var cmd []string
+	if isRemote {
+		cmd = []string{"rel", "--namespace", ns, "session", "start", tier.Harness, "--effort", effort}
+	} else {
+		relBin := m.RelBinary
+		if relBin == "" {
+			exe, err := os.Executable()
+			if err == nil && exe != "" {
+				relBin = exe
+			} else {
+				relBin = "rel"
+			}
+		}
+		cmd = []string{relBin}
+		if m.DBPath != "" {
+			cmd = append(cmd, "--db", m.DBPath)
+		}
+		cmd = append(cmd, "--namespace", ns, "session", "start", tier.Harness, "--effort", effort)
+	}
 	if tier.Model != "" {
 		cmd = append(cmd, "--model", tier.Model)
 	}
 	cmd = append(cmd, "--", task)
 
-	job, err := m.Store.AddJob(ctx, AddJobParams{
+	params := AddJobParams{
 		Namespace:         ns,
 		Capability:        tier.Capability,
 		Command:           cmd,
@@ -262,7 +275,23 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 		Tier:              tierName,
 		Depth:             depth,
 		WarnDepthExceeded: warnExceeded,
-	})
+	}
+	if isRemote {
+		remoteID, err := DispatchRemoteJob(ctx, m.SSHRunner, remoteHost, RemoteJobParams{
+			Namespace:  ns,
+			Capability: tier.Capability,
+			Command:    cmd,
+			Tier:       tierName,
+			Depth:      depth,
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		params.ID = remoteID
+		params.Host = remoteHost.Name
+	}
+
+	job, err := m.Store.AddJob(ctx, params)
 	if err != nil {
 		return err.Error(), true
 	}

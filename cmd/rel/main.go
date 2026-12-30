@@ -137,9 +137,10 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		Short: "Manage jobs",
 	}
 
-	var capName, parentID, tierName, sessionID string
-	var idempotent bool
+	var capName, parentID, tierName, sessionID, cwd string
+	var idempotent, attachTar bool
 	var depth int
+	var attachments []string
 	addCmd := &cobra.Command{
 		Use:   "add -- <command>",
 		Short: "Queue a job",
@@ -148,22 +149,87 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			if capName == "" {
 				return opts.fail("job", "capability is required")
 			}
-			_, _, store, err := opts.openEnv()
+			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
 			defer store.Close()
 			_, _ = store.ReapExpiredLeases(cmd.Context())
-			j, err := store.AddJob(cmd.Context(), runner.AddJobParams{
+
+			_, capErr := store.GetCapability(cmd.Context(), capName)
+			if capErr != nil {
+				if !errors.Is(capErr, sql.ErrNoRows) {
+					return opts.fail("job", capErr.Error())
+				}
+				host, ok := runner.FindHostForCapability(cfg, capName)
+				if !ok {
+					return opts.fail("job", fmt.Sprintf("unknown capability %q", capName))
+				}
+				remoteID, err := runner.DispatchRemoteJob(cmd.Context(), nil, host, runner.RemoteJobParams{
+					Namespace:  opts.namespace,
+					Capability: capName,
+					Command:    args,
+					Cwd:        cwd,
+					Idempotent: idempotent,
+					Tier:       tierName,
+					Depth:      depth,
+					SessionID:  sessionID,
+					Attach:     attachments,
+				})
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
+				j, err := store.AddJob(cmd.Context(), runner.AddJobParams{
+					ID:              remoteID,
+					Namespace:       opts.namespace,
+					Capability:      capName,
+					Command:         args,
+					Cwd:             cwd,
+					Host:            host.Name,
+					Idempotent:      idempotent,
+					ParentSessionID: parentID,
+					SessionID:       sessionID,
+					Tier:            tierName,
+					Depth:           depth,
+				})
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
+				_, err = fmt.Fprintln(opts.out, j.ID)
+				return err
+			}
+
+			params := runner.AddJobParams{
 				Namespace:       opts.namespace,
 				Capability:      capName,
 				Command:         args,
+				Cwd:             cwd,
 				Idempotent:      idempotent,
 				ParentSessionID: parentID,
 				SessionID:       sessionID,
 				Tier:            tierName,
 				Depth:           depth,
-			})
+			}
+			if attachTar || len(attachments) > 0 {
+				jobID, err := runner.NewID("job")
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
+				attachDir := runner.JobAttachmentsDir(dbPath, jobID)
+				if attachTar {
+					if err := runner.ExtractAttachmentsTar(attachDir, os.Stdin); err != nil {
+						return opts.fail("job", err.Error())
+					}
+				}
+				if len(attachments) > 0 {
+					if err := runner.CopyLocalAttachments(attachDir, attachments); err != nil {
+						return opts.fail("job", err.Error())
+					}
+				}
+				params.ID = jobID
+				params.AttachmentsDir = attachDir
+			}
+			j, err := store.AddJob(cmd.Context(), params)
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
@@ -172,6 +238,9 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 	addCmd.Flags().StringVar(&capName, "capability", "", "capability name")
+	addCmd.Flags().StringVar(&cwd, "cwd", "", "working directory for the job")
+	addCmd.Flags().StringArrayVar(&attachments, "attach", nil, "file to attach into RELAJO_ATTACHMENTS (repeatable)")
+	addCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
 	addCmd.Flags().BoolVar(&idempotent, "idempotent", false, "re-queue on lease expiry")
 	addCmd.Flags().StringVar(&parentID, "parent", "", "parent session id")
 	addCmd.Flags().StringVar(&tierName, "tier", "", "tier name")
@@ -201,6 +270,9 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			r := opts.report(opts.out)
 			for _, j := range jobs {
 				msg := fmt.Sprintf("status=%s capability=%s namespace=%s cwd=%s", j.Status, j.Capability, j.Namespace, j.Cwd)
+				if j.Host != "" {
+					msg += " host=" + j.Host
+				}
 				if j.ExitCode.Valid {
 					msg += fmt.Sprintf(" exit_code=%d", j.ExitCode.Int64)
 				}
@@ -228,12 +300,25 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
-			_, _, store, err := opts.openEnv()
+			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
 			defer store.Close()
 			_, _ = store.ReapExpiredLeases(cmd.Context())
+			existing, err := store.GetJob(cmd.Context(), id)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			if existing.Host != "" {
+				host, ok := cfg.Hosts[existing.Host]
+				if !ok || host.SSH == "" {
+					return opts.fail(id, fmt.Sprintf("host %q is not configured with ssh", existing.Host))
+				}
+				if err := runner.StopRemoteJob(cmd.Context(), nil, host, id); err != nil {
+					return opts.fail(id, err.Error())
+				}
+			}
 			j, err := store.StopJob(cmd.Context(), id)
 			if err != nil {
 				return opts.fail(id, err.Error())

@@ -55,6 +55,8 @@ type Job struct {
 	ProcStartTime     string
 	LeaseExpiresAt    sql.NullInt64
 	WakeSent          bool
+	Host              string
+	AttachmentsDir    string
 	CreatedAt         int64
 	StartedAt         sql.NullInt64
 	FinishedAt        sql.NullInt64
@@ -204,6 +206,8 @@ func migrateStore(db *sql.DB) error {
 			proc_start_time TEXT NOT NULL DEFAULT '',
 			lease_expires_at INTEGER,
 			wake_sent INTEGER NOT NULL DEFAULT 0,
+			host TEXT NOT NULL DEFAULT '',
+			attachments_dir TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			started_at INTEGER,
 			finished_at INTEGER,
@@ -234,7 +238,51 @@ func migrateStore(db *sql.DB) error {
 			return err
 		}
 	}
-	return ensureSessionColumns(db)
+	if err := ensureSessionColumns(db); err != nil {
+		return err
+	}
+	return ensureJobColumns(db)
+}
+
+func ensureJobColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(jobs)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"host", `ALTER TABLE jobs ADD COLUMN host TEXT NOT NULL DEFAULT ''`},
+		{"attachments_dir", `ALTER TABLE jobs ADD COLUMN attachments_dir TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, add := range additions {
+		if !existing[add.name] {
+			if _, err := db.Exec(add.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func ensureSessionColumns(db *sql.DB) error {
@@ -321,10 +369,13 @@ func (s *Store) GetCapability(ctx context.Context, name string) (Capability, err
 }
 
 type AddJobParams struct {
+	ID                string
 	Namespace         string
 	Capability        string
 	Command           []string
 	Cwd               string
+	Host              string
+	AttachmentsDir    string
 	Idempotent        bool
 	ParentSessionID   string
 	SessionID         string
@@ -340,27 +391,33 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 	if len(p.Command) == 0 {
 		return Job{}, errors.New("command is required")
 	}
-	if _, err := s.GetCapability(ctx, p.Capability); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Job{}, fmt.Errorf("unknown capability %q", p.Capability)
+	if p.Host == "" {
+		if _, err := s.GetCapability(ctx, p.Capability); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Job{}, fmt.Errorf("unknown capability %q", p.Capability)
+			}
+			return Job{}, err
 		}
-		return Job{}, err
 	}
 	ns := p.Namespace
 	if ns == "" {
 		ns = DefaultNamespace
 	}
 	cwd := p.Cwd
-	if cwd == "" {
+	if cwd == "" && p.Host == "" {
 		var err error
 		cwd, err = os.Getwd()
 		if err != nil {
 			return Job{}, err
 		}
 	}
-	id, err := NewID("job")
-	if err != nil {
-		return Job{}, err
+	id := p.ID
+	if id == "" {
+		var err error
+		id, err = NewID("job")
+		if err != nil {
+			return Job{}, err
+		}
 	}
 	cmdJSON, err := json.Marshal(p.Command)
 	if err != nil {
@@ -379,11 +436,11 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		INSERT INTO jobs (
 			id, namespace, capability, command_json, cwd, status,
 			idempotent, parent_session_id, session_id, tier, depth, warn_depth_exceeded,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			host, attachments_dir, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, ns, p.Capability, string(cmdJSON), cwd, JobStatusQueued,
 		idemp, p.ParentSessionID, p.SessionID, p.Tier, p.Depth, warn,
-		now, now,
+		p.Host, p.AttachmentsDir, now, now,
 	)
 	if err != nil {
 		return Job{}, err
@@ -401,6 +458,8 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		Tier:              p.Tier,
 		Depth:             p.Depth,
 		WarnDepthExceeded: p.WarnDepthExceeded,
+		Host:              p.Host,
+		AttachmentsDir:    p.AttachmentsDir,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}, nil
@@ -414,7 +473,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 		&j.ID, &j.Namespace, &j.Capability, &cmdJSON, &j.Cwd, &j.Status,
 		&j.ExitCode, &j.Result, &idemp, &j.ParentSessionID, &j.SessionID, &j.Tier,
 		&j.Depth, &warn, &j.PID, &j.PGID, &j.ProcStartTime, &j.LeaseExpiresAt,
-		&wake, &j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
+		&wake, &j.Host, &j.AttachmentsDir, &j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
 	)
 	if err != nil {
 		return Job{}, err
@@ -431,7 +490,7 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 const jobColumns = `id, namespace, capability, command_json, cwd, status,
 	exit_code, result, idempotent, parent_session_id, session_id, tier,
 	depth, warn_depth_exceeded, pid, pgid, proc_start_time, lease_expires_at,
-	wake_sent, created_at, started_at, finished_at, updated_at`
+	wake_sent, host, attachments_dir, created_at, started_at, finished_at, updated_at`
 
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	row := s.DB.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
@@ -465,7 +524,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context) (int, error) {
 	now := s.nowUnix()
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT `+jobColumns+` FROM jobs
-		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
+		WHERE status = ? AND host = '' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
 		JobStatusRunning, now,
 	)
 	if err != nil {
@@ -572,11 +631,11 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		SELECT j.id, j.namespace, j.capability, j.command_json, j.cwd, j.status,
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,
 		       j.depth, j.warn_depth_exceeded, j.pid, j.pgid, j.proc_start_time, j.lease_expires_at,
-		       j.wake_sent, j.created_at, j.started_at, j.finished_at, j.updated_at
+		       j.wake_sent, j.host, j.attachments_dir, j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability
-		WHERE j.status = ?
-		  AND (SELECT COUNT(*) FROM jobs r WHERE r.capability = j.capability AND r.status = ?) < c.max_concurrent
+		WHERE j.status = ? AND j.host = ''
+		  AND (SELECT COUNT(*) FROM jobs r WHERE r.capability = j.capability AND r.status = ? AND r.host = '') < c.max_concurrent
 		ORDER BY j.created_at ASC, j.rowid ASC
 		LIMIT 1`,
 		JobStatusQueued, JobStatusRunning,
@@ -651,6 +710,52 @@ func (s *Store) FinishJob(ctx context.Context, id string, exitCode int, result s
 		SET status = ?, exit_code = ?, result = ?, lease_expires_at = NULL, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = ?`,
 		status, exitCode, result, now, now, id, JobStatusRunning,
+	)
+	return err
+}
+
+func (s *Store) ListUnfinishedRemoteJobs(ctx context.Context) ([]Job, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT `+jobColumns+` FROM jobs
+		WHERE host != '' AND status IN (?, ?)
+		ORDER BY created_at ASC, rowid ASC`,
+		JobStatusQueued, JobStatusRunning,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobState) error {
+	now := s.nowUnix()
+	var exitCode sql.NullInt64
+	if state.HasExit {
+		exitCode = sql.NullInt64{Int64: int64(state.ExitCode), Valid: true}
+	}
+	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = ?, exit_code = ?, result = ?, finished_at = COALESCE(finished_at, ?), updated_at = ?
+			WHERE id = ? AND status IN (?, ?)`,
+			state.Status, exitCode, state.Result, now, now, id, JobStatusQueued, JobStatusRunning,
+		)
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = ?, exit_code = ?, result = ?, updated_at = ?
+		WHERE id = ? AND status IN (?, ?)`,
+		state.Status, exitCode, state.Result, now, id, JobStatusQueued, JobStatusRunning,
 	)
 	return err
 }

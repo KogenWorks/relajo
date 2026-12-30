@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -40,6 +41,12 @@ type Tier struct {
 	Capability string
 }
 
+type HostConfig struct {
+	Name         string
+	SSH          string
+	Capabilities []string
+}
+
 type Config struct {
 	Path             string
 	DB               string
@@ -47,6 +54,7 @@ type Config struct {
 	WarnDepth        int
 	WarmAfterMinutes int
 	Tiers            map[string]Tier
+	Hosts            map[string]HostConfig
 }
 
 func DefaultConfigPath() (string, error) {
@@ -71,6 +79,7 @@ func LoadConfig(path string) (Config, error) {
 		WarnDepth:        DefaultWarnDepth,
 		WarmAfterMinutes: DefaultWarmAfterMinutes,
 		Tiers:            map[string]Tier{},
+		Hosts:            map[string]HostConfig{},
 	}
 	if path == "" {
 		p, err := DefaultConfigPath()
@@ -110,6 +119,17 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t := cfg.Tiers[tierName]
 				t.Name = tierName
 				cfg.Tiers[tierName] = t
+			} else if strings.HasPrefix(section, "hosts.") {
+				hostName := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
+				if hostName == "" {
+					return cfg, fmt.Errorf("%s:%d: empty host name", cfg.Path, lineNum)
+				}
+				if cfg.Hosts == nil {
+					cfg.Hosts = map[string]HostConfig{}
+				}
+				h := cfg.Hosts[hostName]
+				h.Name = hostName
+				cfg.Hosts[hostName] = h
 			}
 			continue
 		}
@@ -169,6 +189,28 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t.Capability = s
 			}
 			cfg.Tiers[tierName] = t
+		} else if strings.HasPrefix(section, "hosts.") {
+			hostName := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
+			if cfg.Hosts == nil {
+				cfg.Hosts = map[string]HostConfig{}
+			}
+			h := cfg.Hosts[hostName]
+			h.Name = hostName
+			switch key {
+			case "ssh":
+				s, err := parseTOMLString(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: %s.ssh: %w", cfg.Path, lineNum, section, err)
+				}
+				h.SSH = s
+			case "capabilities":
+				caps, err := parseTOMLStringArray(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: %s.capabilities: %w", cfg.Path, lineNum, section, err)
+				}
+				h.Capabilities = caps
+			}
+			cfg.Hosts[hostName] = h
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -224,6 +266,97 @@ func expandHome(p string) string {
 		}
 	}
 	return p
+}
+
+func parseTOMLStringArray(val string) ([]string, error) {
+	val = strings.TrimSpace(val)
+	if len(val) < 2 || val[0] != '[' || val[len(val)-1] != ']' {
+		return nil, fmt.Errorf("expected string array, got %q", val)
+	}
+	inner := strings.TrimSpace(val[1 : len(val)-1])
+	if inner == "" {
+		return nil, nil
+	}
+	var out []string
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		quote := inner[i]
+		if quote != '"' && quote != '\'' {
+			return nil, fmt.Errorf("expected quoted string in array, got %q", inner[i:])
+		}
+		start := i
+		i++
+		escaped := false
+		closed := false
+		for i < len(inner) {
+			c := inner[i]
+			if escaped {
+				escaped = false
+				i++
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				escaped = true
+				i++
+				continue
+			}
+			if c == quote {
+				i++
+				closed = true
+				break
+			}
+			i++
+		}
+		if !closed {
+			return nil, fmt.Errorf("unterminated string in array: %q", inner[start:])
+		}
+		s, err := parseTOMLString(inner[start:i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i < len(inner) {
+			if inner[i] != ',' {
+				return nil, fmt.Errorf("expected comma in array, got %q", inner[i:])
+			}
+			i++
+		}
+	}
+	return out, nil
+}
+
+func FindHostForCapability(cfg Config, capability string) (HostConfig, bool) {
+	if capability == "" || len(cfg.Hosts) == 0 {
+		return HostConfig{}, false
+	}
+	var matched []string
+	for name, h := range cfg.Hosts {
+		if h.SSH == "" {
+			continue
+		}
+		for _, c := range h.Capabilities {
+			if c == capability {
+				matched = append(matched, name)
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return HostConfig{}, false
+	}
+	sort.Strings(matched)
+	h := cfg.Hosts[matched[0]]
+	h.Name = matched[0]
+	return h, true
 }
 
 func ResolveDBPath(flagPath string, cfg Config) (string, error) {

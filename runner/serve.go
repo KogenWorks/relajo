@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	DefaultLeaseDuration = 60 * time.Second
-	DefaultPollInterval  = 100 * time.Millisecond
-	maxResultBytes       = 4096
+	DefaultLeaseDuration      = 60 * time.Second
+	DefaultPollInterval       = 100 * time.Millisecond
+	DefaultRemotePollInterval = time.Minute
+	maxResultBytes            = 4096
 )
 
 type ResumeRunner interface {
@@ -37,11 +38,14 @@ func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error 
 }
 
 type Server struct {
-	Store         *Store
-	Config        Config
-	LeaseDuration time.Duration
-	PollInterval  time.Duration
-	WakeRunner    ResumeRunner
+	Store              *Store
+	Config             Config
+	LeaseDuration      time.Duration
+	PollInterval       time.Duration
+	RemotePollInterval time.Duration
+	WakeRunner         ResumeRunner
+	SSHRunner          SSHRunner
+	lastRemotePoll     map[string]time.Time
 }
 
 func (s *Server) leaseDuration() time.Duration {
@@ -56,6 +60,20 @@ func (s *Server) pollInterval() time.Duration {
 		return s.PollInterval
 	}
 	return DefaultPollInterval
+}
+
+func (s *Server) remotePollInterval() time.Duration {
+	if s.RemotePollInterval > 0 {
+		return s.RemotePollInterval
+	}
+	return DefaultRemotePollInterval
+}
+
+func (s *Server) sshRunner() SSHRunner {
+	if s.SSHRunner != nil {
+		return s.SSHRunner
+	}
+	return ExecSSHRunner{}
 }
 
 func (s *Server) wakeRunner() ResumeRunner {
@@ -112,6 +130,9 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 			s.runJob(ctx, *job)
 		}
 	}
+	if err := s.PollRemoteHosts(ctx); err != nil {
+		return err
+	}
 	if err := s.ProcessWakes(ctx); err != nil {
 		return err
 	}
@@ -128,6 +149,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
 	cmd.Dir = j.Cwd
+	if j.AttachmentsDir != "" {
+		cmd.Env = append(os.Environ(), "RELAJO_ATTACHMENTS="+j.AttachmentsDir)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var output cappedBuffer
 	output.limit = maxResultBytes
@@ -143,6 +167,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	pgid := pid
 	startTime, _ := ProcessStartTime(pid)
 	_ = s.Store.RecordJobProcess(ctx, j.ID, pid, pgid, startTime)
+	if cur, err := s.Store.GetJob(ctx, j.ID); err == nil && cur.Status == JobStatusFailed && cur.Result == "stopped" {
+		_, _ = KillProcessGroup(pgid, pid, startTime)
+	}
 
 	lease := s.leaseDuration()
 	hbInterval := lease / 3
@@ -190,6 +217,49 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}
 	_ = s.Store.FinishJob(ctx, j.ID, exitCode, result)
 	_ = s.ProcessWakes(ctx)
+}
+
+func (s *Server) PollRemoteHosts(ctx context.Context) error {
+	pending, err := s.Store.ListUnfinishedRemoteJobs(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	byHost := map[string][]Job{}
+	for _, j := range pending {
+		byHost[j.Host] = append(byHost[j.Host], j)
+	}
+	if s.lastRemotePoll == nil {
+		s.lastRemotePoll = map[string]time.Time{}
+	}
+	now := s.Store.nowTime()
+	interval := s.remotePollInterval()
+	for hostName, jobs := range byHost {
+		if last, ok := s.lastRemotePoll[hostName]; ok && now.Sub(last) < interval {
+			continue
+		}
+		hostCfg, ok := s.Config.Hosts[hostName]
+		if !ok || hostCfg.SSH == "" {
+			continue
+		}
+		s.lastRemotePoll[hostName] = now
+		states, err := PollRemoteHostJobs(ctx, s.sshRunner(), hostCfg)
+		if err != nil {
+			continue
+		}
+		for _, j := range jobs {
+			st, ok := states[j.ID]
+			if !ok {
+				continue
+			}
+			if st.Status != j.Status || st.Result != j.Result || st.HasExit != j.ExitCode.Valid || (st.HasExit && int64(st.ExitCode) != j.ExitCode.Int64) {
+				_ = s.Store.UpdateRemoteJob(ctx, j.ID, st)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) ProcessWakes(ctx context.Context) error {

@@ -1,0 +1,356 @@
+package runner
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type SSHRunner interface {
+	RunSSH(ctx context.Context, destination string, args []string, stdin io.Reader) ([]byte, error)
+}
+
+type ExecSSHRunner struct{}
+
+func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []string, stdin io.Reader) ([]byte, error) {
+	remoteCmd := FormatRemoteCommand(args)
+	cmd := exec.CommandContext(ctx, "ssh", destination, remoteCmd)
+	cmd.Stdin = stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg != "" {
+			return stdout.Bytes(), fmt.Errorf("ssh %s: %w: %s", destination, err, msg)
+		}
+		return stdout.Bytes(), fmt.Errorf("ssh %s: %w", destination, err)
+	}
+	return stdout.Bytes(), nil
+}
+
+func FormatRemoteCommand(args []string) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = shellQuote(a)
+	}
+	return strings.Join(parts, " ")
+}
+
+func JobAttachmentsDir(dbPath, jobID string) string {
+	return filepath.Join(filepath.Dir(dbPath), "attachments", jobID)
+}
+
+func PackAttachmentsTar(paths []string) ([]byte, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return nil, fmt.Errorf("attach %s: %w", p, err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("attach %s: not a regular file", p)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("attach %s: %w", p, err)
+		}
+		name := filepath.Base(p)
+		if name == "" || name == "." || name == ".." {
+			return nil, fmt.Errorf("attach %s: invalid filename", p)
+		}
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(data)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(data); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func ExtractAttachmentsTar(dir string, r io.Reader) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return fmt.Errorf("unsupported attachment entry type %d for %q", hdr.Typeflag, hdr.Name)
+		}
+		name := filepath.Base(hdr.Name)
+		if name == "" || name == "." || name == ".." {
+			return fmt.Errorf("invalid attachment filename %q", hdr.Name)
+		}
+		dstPath := filepath.Join(dir, name)
+		f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(f, tr)
+		closeErr := f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func CopyLocalAttachments(dir string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", p, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("attach %s: not a regular file", p)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", p, err)
+		}
+		name := filepath.Base(p)
+		if name == "" || name == "." || name == ".." {
+			return fmt.Errorf("attach %s: invalid filename", p)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type RemoteJobParams struct {
+	Namespace  string
+	Capability string
+	Command    []string
+	Cwd        string
+	Idempotent bool
+	Tier       string
+	Depth      int
+	SessionID  string
+	Attach     []string
+}
+
+func DispatchRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, p RemoteJobParams) (string, error) {
+	if sshRunner == nil {
+		sshRunner = ExecSSHRunner{}
+	}
+	if host.SSH == "" {
+		return "", fmt.Errorf("host %q has no ssh destination", host.Name)
+	}
+	args := []string{"rel"}
+	if p.Namespace != "" {
+		args = append(args, "--namespace", p.Namespace)
+	}
+	args = append(args, "job", "add", "--capability", p.Capability)
+	if p.Cwd != "" {
+		args = append(args, "--cwd", p.Cwd)
+	}
+	if p.Idempotent {
+		args = append(args, "--idempotent")
+	}
+	if p.Tier != "" {
+		args = append(args, "--tier", p.Tier)
+	}
+	if p.Depth > 0 {
+		args = append(args, "--depth", strconv.Itoa(p.Depth))
+	}
+	if p.SessionID != "" {
+		args = append(args, "--session", p.SessionID)
+	}
+	var stdin io.Reader
+	if len(p.Attach) > 0 {
+		tarData, err := PackAttachmentsTar(p.Attach)
+		if err != nil {
+			return "", err
+		}
+		stdin = bytes.NewReader(tarData)
+		args = append(args, "--attach-tar")
+	}
+	args = append(args, "--")
+	args = append(args, p.Command...)
+
+	out, err := sshRunner.RunSSH(ctx, host.SSH, args, stdin)
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 0 {
+		return "", fmt.Errorf("host %q returned empty job id", host.Name)
+	}
+	jobID := strings.TrimSpace(lines[len(lines)-1])
+	if jobID == "" {
+		return "", fmt.Errorf("host %q returned empty job id", host.Name)
+	}
+	return jobID, nil
+}
+
+func StopRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, jobID string) error {
+	if sshRunner == nil {
+		sshRunner = ExecSSHRunner{}
+	}
+	if host.SSH == "" {
+		return fmt.Errorf("host %q has no ssh destination", host.Name)
+	}
+	_, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "job", "stop", jobID}, nil)
+	return err
+}
+
+type RemoteJobState struct {
+	ID       string
+	Status   string
+	HasExit  bool
+	ExitCode int
+	Result   string
+}
+
+func PollRemoteHostJobs(ctx context.Context, sshRunner SSHRunner, host HostConfig) (map[string]RemoteJobState, error) {
+	if sshRunner == nil {
+		sshRunner = ExecSSHRunner{}
+	}
+	if host.SSH == "" {
+		return nil, fmt.Errorf("host %q has no ssh destination", host.Name)
+	}
+	out, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "--jsonl", "job", "list"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoteJobListJSONL(out), nil
+}
+
+func ParseRemoteJobListJSONL(data []byte) map[string]RemoteJobState {
+	states := map[string]RemoteJobState{}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var f Finding
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			continue
+		}
+		if f.Path == "" || f.Level != LevelNote {
+			continue
+		}
+		status, hasExit, exitCode, result := ParseJobListMessage(f.Message)
+		if status == "" {
+			continue
+		}
+		states[f.Path] = RemoteJobState{
+			ID:       f.Path,
+			Status:   status,
+			HasExit:  hasExit,
+			ExitCode: exitCode,
+			Result:   result,
+		}
+	}
+	return states
+}
+
+func ParseJobListMessage(msg string) (status string, hasExit bool, exitCode int, result string) {
+	i := 0
+	n := len(msg)
+	for i < n {
+		for i < n && msg[i] == ' ' {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		eq := strings.IndexByte(msg[i:], '=')
+		if eq < 0 {
+			break
+		}
+		key := msg[i : i+eq]
+		i += eq + 1
+		var val string
+		if i < n && msg[i] == '"' {
+			end := i + 1
+			escaped := false
+			for end < n {
+				c := msg[end]
+				if escaped {
+					escaped = false
+					end++
+					continue
+				}
+				if c == '\\' {
+					escaped = true
+					end++
+					continue
+				}
+				if c == '"' {
+					end++
+					break
+				}
+				end++
+			}
+			raw := msg[i:end]
+			if unquoted, err := strconv.Unquote(raw); err == nil {
+				val = unquoted
+			} else {
+				val = raw
+			}
+			i = end
+		} else {
+			sp := strings.IndexByte(msg[i:], ' ')
+			if sp < 0 {
+				val = msg[i:]
+				i = n
+			} else {
+				val = msg[i : i+sp]
+				i += sp + 1
+			}
+		}
+		switch key {
+		case "status":
+			status = val
+		case "exit_code":
+			if code, err := strconv.Atoi(val); err == nil {
+				hasExit = true
+				exitCode = code
+			}
+		case "result":
+			result = val
+		}
+	}
+	return status, hasExit, exitCode, result
+}
