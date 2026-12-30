@@ -84,6 +84,13 @@ type Session struct {
 	LastPingAt         int64
 	LastPingEntryCount int
 	LastPingEntryAt    int64
+	StartedByRel       bool
+	PID                sql.NullInt64
+	PGID               sql.NullInt64
+	ProcStartTime      string
+	Cwd                string
+	FirstPrompt        string
+	ExitedAt           sql.NullInt64
 	CreatedAt          int64
 	UpdatedAt          int64
 }
@@ -167,6 +174,13 @@ func migrateStore(db *sql.DB) error {
 			last_ping_at INTEGER NOT NULL DEFAULT 0,
 			last_ping_entry_count INTEGER NOT NULL DEFAULT 0,
 			last_ping_entry_at INTEGER NOT NULL DEFAULT 0,
+			started_by_rel INTEGER NOT NULL DEFAULT 0,
+			pid INTEGER,
+			pgid INTEGER,
+			proc_start_time TEXT NOT NULL DEFAULT '',
+			cwd TEXT NOT NULL DEFAULT '',
+			first_prompt TEXT NOT NULL DEFAULT '',
+			exited_at INTEGER,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
@@ -218,6 +232,52 @@ func migrateStore(db *sql.DB) error {
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
 			return err
+		}
+	}
+	return ensureSessionColumns(db)
+}
+
+func ensureSessionColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"started_by_rel", `ALTER TABLE sessions ADD COLUMN started_by_rel INTEGER NOT NULL DEFAULT 0`},
+		{"pid", `ALTER TABLE sessions ADD COLUMN pid INTEGER`},
+		{"pgid", `ALTER TABLE sessions ADD COLUMN pgid INTEGER`},
+		{"proc_start_time", `ALTER TABLE sessions ADD COLUMN proc_start_time TEXT NOT NULL DEFAULT ''`},
+		{"cwd", `ALTER TABLE sessions ADD COLUMN cwd TEXT NOT NULL DEFAULT ''`},
+		{"first_prompt", `ALTER TABLE sessions ADD COLUMN first_prompt TEXT NOT NULL DEFAULT ''`},
+		{"exited_at", `ALTER TABLE sessions ADD COLUMN exited_at INTEGER`},
+	}
+	for _, add := range additions {
+		if !existing[add.name] {
+			if _, err := db.Exec(add.ddl); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -621,6 +681,10 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			return err
 		}
 	}
+	startedByRel := 0
+	if sess.StartedByRel {
+		startedByRel = 1
+	}
 	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, namespace, harness, transcript, job_id, parent_session_id,
@@ -628,8 +692,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_action, last_entry_at, last_entry_count, state,
 			stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
 			last_ping_at, last_ping_entry_count, last_ping_entry_at,
+			started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -645,12 +710,20 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_entry_at = CASE WHEN excluded.last_entry_at > 0 THEN excluded.last_entry_at ELSE sessions.last_entry_at END,
 			last_entry_count = CASE WHEN excluded.last_entry_count > 0 THEN excluded.last_entry_count ELSE sessions.last_entry_count END,
 			state = CASE WHEN excluded.state != '' THEN excluded.state ELSE sessions.state END,
+			started_by_rel = CASE WHEN excluded.started_by_rel != 0 THEN excluded.started_by_rel ELSE sessions.started_by_rel END,
+			pid = CASE WHEN excluded.pid IS NOT NULL THEN excluded.pid ELSE sessions.pid END,
+			pgid = CASE WHEN excluded.pgid IS NOT NULL THEN excluded.pgid ELSE sessions.pgid END,
+			proc_start_time = CASE WHEN excluded.proc_start_time != '' THEN excluded.proc_start_time ELSE sessions.proc_start_time END,
+			cwd = CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END,
+			first_prompt = CASE WHEN excluded.first_prompt != '' THEN excluded.first_prompt ELSE sessions.first_prompt END,
+			exited_at = CASE WHEN excluded.exited_at IS NOT NULL THEN excluded.exited_at ELSE sessions.exited_at END,
 			updated_at = excluded.updated_at`,
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
 		sess.LastAction, sess.LastEntryAt, sess.LastEntryCount, sess.State,
 		sess.StuckClearedAt, sess.StuckClearedCount, sess.StuckClearedTime,
 		sess.LastPingAt, sess.LastPingEntryCount, sess.LastPingEntryAt,
+		startedByRel, sess.PID, sess.PGID, sess.ProcStartTime, sess.Cwd, sess.FirstPrompt, sess.ExitedAt,
 		now, now,
 	)
 	return err
@@ -661,18 +734,22 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	last_action, last_entry_at, last_entry_count, state,
 	stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
 	last_ping_at, last_ping_entry_count, last_ping_entry_at,
+	started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 	created_at, updated_at`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
+	var startedByRel int
 	err := row.Scan(
 		&sess.ID, &sess.Namespace, &sess.Harness, &sess.Transcript, &sess.JobID, &sess.ParentSessionID,
 		&sess.Family, &sess.Model, &sess.Depth, &sess.Host, &sess.StartedAt, &sess.LastCheckedAt,
 		&sess.LastAction, &sess.LastEntryAt, &sess.LastEntryCount, &sess.State,
 		&sess.StuckClearedAt, &sess.StuckClearedCount, &sess.StuckClearedTime,
 		&sess.LastPingAt, &sess.LastPingEntryCount, &sess.LastPingEntryAt,
+		&startedByRel, &sess.PID, &sess.PGID, &sess.ProcStartTime, &sess.Cwd, &sess.FirstPrompt, &sess.ExitedAt,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
+	sess.StartedByRel = startedByRel != 0
 	return sess, err
 }
 
@@ -773,13 +850,45 @@ func (s *Store) MarkJobWakeSent(ctx context.Context, id string) (bool, error) {
 	return aff > 0, err
 }
 
-func (s *Store) SessionHasEndedJob(ctx context.Context, sessionID, jobID string) (bool, error) {
+func (s *Store) RecordSessionProcess(ctx context.Context, id string, pid, pgid int, startTime string) error {
+	now := s.nowUnix()
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions
+		SET pid = ?, pgid = ?, proc_start_time = ?, updated_at = ?
+		WHERE id = ?`,
+		pid, pgid, startTime, now, id,
+	)
+	return err
+}
+
+func (s *Store) MarkSessionExited(ctx context.Context, id string) error {
+	now := s.nowUnix()
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions
+		SET exited_at = ?, updated_at = ?
+		WHERE id = ?`,
+		now, now, id,
+	)
+	return err
+}
+
+func (s *Store) UpdateSessionTranscript(ctx context.Context, id, transcript string) error {
+	now := s.nowUnix()
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions
+		SET transcript = ?, updated_at = ?
+		WHERE id = ?`,
+		transcript, now, id,
+	)
+	return err
+}
+
+func (s *Store) SessionHasUnfinishedJob(ctx context.Context, sessionID string) (bool, error) {
 	var count int
 	err := s.DB.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM jobs
-		WHERE status IN (?, ?)
-		  AND (parent_session_id = ? OR session_id = ? OR (? != '' AND id = ?))`,
-		JobStatusFinished, JobStatusFailed, sessionID, sessionID, jobID, jobID,
+		WHERE status IN (?, ?) AND parent_session_id = ?`,
+		JobStatusQueued, JobStatusRunning, sessionID,
 	).Scan(&count)
 	return count > 0, err
 }

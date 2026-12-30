@@ -10,14 +10,33 @@ import (
 )
 
 const (
-	DefaultWarnDepth        = 1
-	DefaultWarmAfterMinutes = 55
+	DefaultWarnDepth          = 1
+	DefaultWarmAfterMinutes   = 55
+	DefaultCacheTTLMinutes    = 60
+	DefaultEffort             = "low"
+	DefaultWorkerTools        = "Bash,Read,Edit,Write"
+	DefaultWorkerSystemPrompt = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
 )
+
+func ValidateEffort(effort string) (string, error) {
+	if effort == "" {
+		return DefaultEffort, nil
+	}
+	switch effort {
+	case "low", "medium", "high":
+		return effort, nil
+	case "xhigh", "max":
+		return "", fmt.Errorf("effort %q is refused; allowed values are low, medium, high", effort)
+	default:
+		return "", fmt.Errorf("invalid effort %q; allowed values are low, medium, high", effort)
+	}
+}
 
 type Tier struct {
 	Name       string
 	Harness    string
 	Model      string
+	Effort     string
 	Capability string
 }
 
@@ -140,6 +159,12 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t.Harness = s
 			case "model":
 				t.Model = s
+			case "effort":
+				validated, err := ValidateEffort(s)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: %s.effort: %w", cfg.Path, lineNum, section, err)
+				}
+				t.Effort = validated
 			case "capability":
 				t.Capability = s
 			}

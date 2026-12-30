@@ -3,9 +3,13 @@ package runner
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -13,6 +17,8 @@ const (
 	StateWorking = "working"
 	StateIdle    = "idle"
 	StateStuck   = "stuck"
+	StateGaveUp  = "gave up"
+	StateEnded   = "ended"
 )
 
 const (
@@ -26,23 +32,27 @@ func ValidHarness(h string) bool {
 }
 
 type TranscriptSummary struct {
-	StartedAt   time.Time
-	LastEntryAt time.Time
-	LastAction  string
-	EntryCount  int
-	State       string
-	StuckReason string
+	StartedAt               time.Time
+	LastEntryAt             time.Time
+	LastAction              string
+	FirstPrompt             string
+	EntryCount              int
+	State                   string
+	StuckReason             string
+	HasSuccessfulToolResult bool
 }
 
 type transcriptEvent struct {
-	Time       time.Time
-	Action     string
-	Compaction bool
-	ToolCall   bool
-	ToolKey    string
-	HasResult  bool
-	IsError    bool
-	ErrorText  string
+	Time          time.Time
+	Action        string
+	UserText      string
+	Compaction    bool
+	ToolCall      bool
+	ToolKey       string
+	HasResult     bool
+	IsError       bool
+	SuccessResult bool
+	ErrorText     string
 }
 
 func ParseTranscript(harness, path string, now time.Time, clearedCount int, previouslyStuck bool) (TranscriptSummary, error) {
@@ -91,6 +101,12 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 		}
 		if ev.Action != "" {
 			sum.LastAction = ev.Action
+		}
+		if sum.FirstPrompt == "" && ev.UserText != "" {
+			sum.FirstPrompt = ev.UserText
+		}
+		if ev.SuccessResult {
+			sum.HasSuccessfulToolResult = true
 		}
 	}
 
@@ -220,6 +236,11 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 		return ev
 	}
 	if msg, ok := raw["message"].(map[string]any); ok {
+		if typ == "user" {
+			if s, ok := msg["content"].(string); ok && strings.TrimSpace(s) != "" {
+				ev.UserText = s
+			}
+		}
 		if items, ok := msg["content"].([]any); ok {
 			for _, it := range items {
 				m, ok := it.(map[string]any)
@@ -227,7 +248,11 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 					continue
 				}
 				itType := asString(m["type"])
-				if itType == "tool_use" {
+				if itType == "text" && typ == "user" && ev.UserText == "" {
+					if txt := asString(m["text"]); strings.TrimSpace(txt) != "" {
+						ev.UserText = txt
+					}
+				} else if itType == "tool_use" {
 					name := asString(m["name"])
 					ev.ToolCall = true
 					ev.ToolKey = name + ":" + canonicalJSON(m["input"])
@@ -237,9 +262,11 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 				} else if itType == "tool_result" {
 					ev.HasResult = true
 					isErr, _ := m["is_error"].(bool)
-					ev.IsError = isErr
 					if isErr {
+						ev.IsError = true
 						ev.ErrorText = extractText(m["content"])
+					} else {
+						ev.SuccessResult = true
 					}
 				}
 			}
@@ -247,16 +274,20 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 	}
 	if tur, ok := raw["toolUseResult"]; ok && tur != nil {
 		ev.HasResult = true
+		turErr := false
 		switch v := tur.(type) {
 		case map[string]any:
 			if isErr, ok := v["is_error"].(bool); ok && isErr {
 				ev.IsError = true
+				turErr = true
 			}
 			if isErr, ok := v["isError"].(bool); ok && isErr {
 				ev.IsError = true
+				turErr = true
 			}
 			if errVal, ok := v["error"]; ok && errVal != nil && asString(errVal) != "" {
 				ev.IsError = true
+				turErr = true
 				ev.ErrorText = asString(errVal)
 			}
 			if ev.IsError && ev.ErrorText == "" {
@@ -265,8 +296,12 @@ func extractClaudeEvent(raw map[string]any) transcriptEvent {
 		case string:
 			if strings.Contains(strings.ToLower(v), "error") {
 				ev.IsError = true
+				turErr = true
 				ev.ErrorText = v
 			}
+		}
+		if !turErr {
+			ev.SuccessResult = true
 		}
 	}
 	return ev
@@ -278,15 +313,28 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 	typ := asString(raw["type"])
 	ev.Action = typ
 	payload, _ := raw["payload"].(map[string]any)
+	item, _ := raw["item"].(map[string]any)
 	metadata, _ := raw["metadata"].(map[string]any)
 	pType := asString(payload["type"])
+	itemType := asString(item["type"])
 	if pType != "" {
 		ev.Action = pType
+	} else if itemType != "" {
+		ev.Action = itemType
 	}
 	if strings.Contains(strings.ToLower(typ), "compact") || strings.Contains(strings.ToLower(pType), "compact") {
 		ev.Compaction = true
 		ev.Action = "compaction"
 		return ev
+	}
+	if typ == "user" || typ == "user_message" || pType == "user_message" {
+		if txt := extractText(payload["message"]); txt != "" {
+			ev.UserText = txt
+		} else if txt := extractText(raw["message"]); txt != "" {
+			ev.UserText = txt
+		} else if txt := extractText(payload["content"]); txt != "" {
+			ev.UserText = txt
+		}
 	}
 	if typ == "function_call" || pType == "function_call" || typ == "tool_call" || pType == "tool_call" {
 		name := asString(payload["name"])
@@ -304,7 +352,28 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 		}
 		return ev
 	}
-	if typ == "function_call_output" || pType == "function_call_output" || typ == "tool_result" || pType == "tool_result" {
+	if typ == "item.completed" && (itemType == "command_execution" || itemType == "tool_call" || itemType == "function_call") {
+		ev.HasResult = true
+		if cmd := asString(item["command"]); cmd != "" {
+			ev.Action = "command_execution"
+		}
+		if code, ok := asInt(item["exit_code"]); ok {
+			if code == 0 {
+				ev.SuccessResult = true
+			} else {
+				ev.IsError = true
+				ev.ErrorText = fmt.Sprintf("exit_code=%d", code)
+			}
+			return ev
+		}
+		status := strings.ToLower(asString(item["status"]))
+		if status == "error" || status == "failed" {
+			ev.IsError = true
+			ev.ErrorText = extractText(item["aggregated_output"])
+		}
+		return ev
+	}
+	if typ == "function_call_output" || pType == "function_call_output" || typ == "tool_result" || pType == "tool_result" || typ == "command_output" || pType == "command_output" {
 		ev.HasResult = true
 		status := strings.ToLower(asString(payload["status"]))
 		if status == "error" || status == "failed" {
@@ -325,6 +394,18 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 			if isErr, ok := metadata["is_error"].(bool); ok && isErr {
 				ev.IsError = true
 			}
+		}
+		if code, ok := findExitCode(payload, item, metadata, raw); ok {
+			if code == 0 && !ev.IsError {
+				ev.SuccessResult = true
+			} else if code != 0 {
+				ev.IsError = true
+				if ev.ErrorText == "" {
+					ev.ErrorText = fmt.Sprintf("exit_code=%d", code)
+				}
+			}
+		} else if !ev.IsError {
+			ev.SuccessResult = true
 		}
 		if ev.IsError && ev.ErrorText == "" {
 			ev.ErrorText = extractText(payload["output"])
@@ -351,8 +432,18 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 		ev.Action = "compaction"
 		return ev
 	}
+	if typ == "user" || strings.ToLower(asString(raw["source"])) == "user" {
+		if txt := extractText(raw["content"]); txt != "" {
+			ev.UserText = txt
+		} else if txt := extractText(raw["text"]); txt != "" {
+			ev.UserText = txt
+		} else if txt := extractText(raw["message"]); txt != "" {
+			ev.UserText = txt
+		}
+	}
 	if calls, ok := raw["tool_calls"].([]any); ok && len(calls) > 0 {
 		ev.ToolCall = true
+		itemErr := false
 		if m, ok := calls[0].(map[string]any); ok {
 			name := asString(m["name"])
 			if name == "" {
@@ -374,6 +465,7 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 			if errVal := m["error"]; errVal != nil && asString(errVal) != "" {
 				ev.HasResult = true
 				ev.IsError = true
+				itemErr = true
 				ev.ErrorText = asString(errVal)
 			}
 		}
@@ -389,12 +481,186 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 			if ev.ErrorText == "" {
 				ev.ErrorText = status
 			}
-		} else if status == "ok" || status == "completed" || status == "success" || status == "done" {
+		} else if !itemErr && (status == "ok" || status == "completed" || status == "success" || status == "done") {
 			ev.HasResult = true
 			ev.IsError = false
+			ev.SuccessResult = true
 		}
 	}
 	return ev
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(i), true
+	default:
+		return 0, false
+	}
+}
+
+func findExitCode(maps ...map[string]any) (int, bool) {
+	for _, m := range maps {
+		if m == nil {
+			continue
+		}
+		if code, ok := asInt(m["exit_code"]); ok {
+			return code, true
+		}
+		if code, ok := asInt(m["exitCode"]); ok {
+			return code, true
+		}
+		if out, ok := m["output"].(map[string]any); ok {
+			if code, ok := asInt(out["exit_code"]); ok {
+				return code, true
+			}
+			if code, ok := asInt(out["exitCode"]); ok {
+				return code, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func ExtractCodexThreadID(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "{") {
+		return ""
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		return ""
+	}
+	if asString(raw["type"]) != "thread.started" {
+		return ""
+	}
+	if id, ok := raw["thread_id"].(string); ok && id != "" {
+		return id
+	}
+	return ""
+}
+
+func ExtractAgyConversationID(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "{") {
+		return ""
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		return ""
+	}
+	for _, key := range []string{"conversation_id", "conversationId", "session_id"} {
+		if id, ok := raw[key].(string); ok && id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func FindTranscript(harness, id string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return FindTranscriptInHome(harness, id, home)
+}
+
+func FindTranscriptInHome(harness, id, home string) string {
+	if id == "" || home == "" || !ValidHarness(harness) {
+		return ""
+	}
+	var roots []string
+	switch harness {
+	case HarnessClaude:
+		roots = []string{filepath.Join(home, ".claude", "projects")}
+	case HarnessCodex:
+		roots = []string{filepath.Join(home, ".codex", "sessions")}
+	case HarnessAgy:
+		roots = []string{
+			filepath.Join(home, ".gemini", "antigravity", "brain", id),
+			filepath.Join(home, ".gemini", "antigravity"),
+			filepath.Join(home, ".agy"),
+		}
+	}
+	for _, root := range roots {
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		exact := ""
+		match := ""
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if filepath.Ext(path) != ".jsonl" {
+				return nil
+			}
+			base := d.Name()
+			if base == id+".jsonl" {
+				exact = path
+				return filepath.SkipAll
+			}
+			if match == "" && (strings.Contains(base, id) || strings.Contains(path, string(filepath.Separator)+id+string(filepath.Separator))) {
+				match = path
+			}
+			return nil
+		})
+		if exact != "" {
+			return exact
+		}
+		if match != "" {
+			return match
+		}
+	}
+	return ""
+}
+
+func SessionCacheGone(sess Session, now time.Time) (bool, time.Time) {
+	lastEntryAt := time.Time{}
+	if sess.LastEntryAt > 0 {
+		lastEntryAt = time.Unix(sess.LastEntryAt, 0)
+	}
+	if sess.Transcript != "" {
+		sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, sess.StuckClearedCount, sess.State == StateStuck)
+		if err == nil && !sum.LastEntryAt.IsZero() {
+			lastEntryAt = sum.LastEntryAt
+		}
+	}
+	if lastEntryAt.IsZero() {
+		return false, lastEntryAt
+	}
+	ttl := time.Duration(DefaultCacheTTLMinutes) * time.Minute
+	return now.Sub(lastEntryAt) >= ttl, lastEntryAt
+}
+
+func SessionProcessExited(sess Session) bool {
+	if sess.ExitedAt.Valid && sess.ExitedAt.Int64 > 0 {
+		return true
+	}
+	if sess.PID.Valid && sess.PID.Int64 > 0 {
+		pid := int(sess.PID.Int64)
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return true
+		}
+		if sess.ProcStartTime != "" {
+			actual, err := ProcessStartTime(pid)
+			if err != nil || actual != sess.ProcStartTime {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseTimestamp(v any) time.Time {

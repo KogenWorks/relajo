@@ -412,17 +412,40 @@ func TestResumeAndStartCommands(t *testing.T) {
 	safeCfg := runner.Config{AllowBypass: false}
 	bypassCfg := runner.Config{AllowBypass: true}
 
-	cSafe, err := runner.BuildStartCommand(runner.HarnessClaude, "m1", "hi", "sid-1", safeCfg)
+	cSafe, err := runner.BuildStartCommand(runner.HarnessClaude, "m1", "", "hi", "sid-1", safeCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gotCSafe := cSafe.Format()
-	for _, part := range []string{"ENABLE_PROMPT_CACHING_1H=1", "RELAJO_SESSION=sid-1", "--disallowedTools Agent", "--permission-mode default", "--model m1", "--session-id sid-1"} {
+	for _, part := range []string{
+		"ENABLE_PROMPT_CACHING_1H=1",
+		"RELAJO_SESSION=sid-1",
+		"--tools Bash,Read,Edit,Write",
+		"--strict-mcp-config",
+		"--disable-slash-commands",
+		"--system-prompt",
+		"--disallowedTools Agent",
+		"--permission-mode auto",
+		"--effort low",
+		"--model m1",
+		"--session-id sid-1",
+	} {
 		if !strings.Contains(gotCSafe, part) {
 			t.Fatalf("claude safe command %q missing %q", gotCSafe, part)
 		}
 	}
-	cBypass, err := runner.BuildStartCommand(runner.HarnessClaude, "", "hi", "sid-1", bypassCfg)
+	if strings.Contains(gotCSafe, "CLAUDE_CODE_AUTO_COMPACT_WINDOW") {
+		t.Fatalf("non-haiku claude command should not set compact window: %q", gotCSafe)
+	}
+	cHaiku, err := runner.BuildStartCommand(runner.HarnessClaude, "claude-haiku-4-5", "medium", "hi", "sid-2", safeCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCHaiku := cHaiku.Format()
+	if !strings.Contains(gotCHaiku, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000") || !strings.Contains(gotCHaiku, "--effort medium") {
+		t.Fatalf("claude haiku command = %q", gotCHaiku)
+	}
+	cBypass, err := runner.BuildStartCommand(runner.HarnessClaude, "", "", "hi", "sid-1", bypassCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,34 +453,88 @@ func TestResumeAndStartCommands(t *testing.T) {
 		t.Fatalf("claude bypass command %q missing bypassPermissions", cBypass.Format())
 	}
 
-	xSafe, err := runner.BuildStartCommand(runner.HarnessCodex, "", "hi", "", safeCfg)
+	xSafe, err := runner.BuildStartCommand(runner.HarnessCodex, "", "", "hi", "", safeCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(xSafe.Format(), "features.multi_agent=false") || !strings.Contains(xSafe.Format(), "--ask-for-approval on-request") {
-		t.Fatalf("codex safe command = %q", xSafe.Format())
+	gotXSafe := xSafe.Format()
+	for _, part := range []string{"codex exec --json", "features.multi_agent=false", "model_reasoning_effort=low", "--approve-for-me"} {
+		if !strings.Contains(gotXSafe, part) {
+			t.Fatalf("codex safe command %q missing %q", gotXSafe, part)
+		}
 	}
-	xBypass, err := runner.BuildStartCommand(runner.HarnessCodex, "", "hi", "", bypassCfg)
+	for _, forbidden := range []string{"--tools", "--strict-mcp-config", "--disable-slash-commands", "--system-prompt", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"} {
+		if strings.Contains(gotXSafe, forbidden) {
+			t.Fatalf("codex command should not contain lean flag %q: %q", forbidden, gotXSafe)
+		}
+	}
+	xBypass, err := runner.BuildStartCommand(runner.HarnessCodex, "", "high", "hi", "", bypassCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(xBypass.Format(), "--dangerously-bypass-approvals-and-sandbox") {
+	if !strings.Contains(xBypass.Format(), "--dangerously-bypass-approvals-and-sandbox") || !strings.Contains(xBypass.Format(), "model_reasoning_effort=high") {
 		t.Fatalf("codex bypass command = %q", xBypass.Format())
 	}
 
-	aSafe, err := runner.BuildStartCommand(runner.HarnessAgy, "", "hi", "", safeCfg)
+	aSafe, err := runner.BuildStartCommand(runner.HarnessAgy, "", "", "hi", "", safeCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(aSafe.Format(), "--mode auto") || len(aSafe.Warnings) == 0 {
-		t.Fatalf("agy safe command = %q warnings=%v", aSafe.Format(), aSafe.Warnings)
+	gotASafe := aSafe.Format()
+	for _, part := range []string{"agy --print --output-format stream-json", "--mode auto", "--effort low"} {
+		if !strings.Contains(gotASafe, part) {
+			t.Fatalf("agy safe command %q missing %q", gotASafe, part)
+		}
 	}
-	aBypass, err := runner.BuildStartCommand(runner.HarnessAgy, "", "hi", "", bypassCfg)
+	if len(aSafe.Warnings) == 0 {
+		t.Fatalf("agy safe command missing subagent warning")
+	}
+	for _, forbidden := range []string{"--tools", "--strict-mcp-config", "--disable-slash-commands", "--system-prompt", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"} {
+		if strings.Contains(gotASafe, forbidden) {
+			t.Fatalf("agy command should not contain lean flag %q: %q", forbidden, gotASafe)
+		}
+	}
+	aBypass, err := runner.BuildStartCommand(runner.HarnessAgy, "", "", "hi", "", bypassCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(aBypass.Format(), "--dangerously-skip-permissions") {
 		t.Fatalf("agy bypass command = %q", aBypass.Format())
+	}
+
+	for _, badEffort := range []string{"xhigh", "max"} {
+		for _, h := range []string{runner.HarnessClaude, runner.HarnessCodex, runner.HarnessAgy} {
+			if _, err := runner.BuildStartCommand(h, "", badEffort, "hi", "", safeCfg); err == nil {
+				t.Fatalf("expected error for harness=%s effort=%s, got nil", h, badEffort)
+			}
+		}
+	}
+}
+
+func TestConfigRefusesBadTierEffort(t *testing.T) {
+	for _, bad := range []string{"xhigh", "max"} {
+		t.Run(bad, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "config.toml")
+			content := fmt.Sprintf("[tiers.cheap]\nharness = \"claude\"\nmodel = \"haiku\"\ncapability = \"c\"\neffort = %q\n", bad)
+			if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runner.LoadConfig(cfgPath); err == nil {
+				t.Fatalf("LoadConfig allowed effort=%q, want error", bad)
+			}
+		})
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	content := "[tiers.cheap]\nharness = \"claude\"\nmodel = \"haiku\"\ncapability = \"c\"\neffort = \"high\"\n"
+	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := runner.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig valid error = %v", err)
+	}
+	if got := cfg.Tiers["cheap"].Effort; got != "high" {
+		t.Fatalf("tier effort = %q, want high", got)
 	}
 }
 
@@ -529,42 +606,94 @@ func TestMCPRelajoSpawn(t *testing.T) {
 	}
 }
 
-func TestWakeOnJobEndAndIdlePing(t *testing.T) {
+func TestWakeOnJobEndAndWaitingPingsAndCacheExpiry(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	store.Now = func() time.Time { return now }
 
-	if err := store.AddCapability(ctx, "sh", 2); err != nil {
+	if err := store.AddCapability(ctx, "sh", 4); err != nil {
 		t.Fatal(err)
 	}
 
-	idleTranscript := filepath.Join(t.TempDir(), "idle.jsonl")
-	oldTS := now.Add(-56 * time.Minute).Format(time.RFC3339)
-	if err := os.WriteFile(idleTranscript, []byte(fmt.Sprintf(`{"type":"assistant","timestamp":"%s"}`+"\n", oldTS)), 0o644); err != nil {
+	waitingTranscript := filepath.Join(t.TempDir(), "waiting.jsonl")
+	baseTS := now.Format(time.RFC3339)
+	if err := os.WriteFile(waitingTranscript, []byte(fmt.Sprintf(`{"type":"assistant","timestamp":"%s"}`+"\n", baseTS)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	expiredTranscript := filepath.Join(t.TempDir(), "expired.jsonl")
+	expiredTS := now.Add(-61 * time.Minute).Format(time.RFC3339)
+	if err := os.WriteFile(expiredTranscript, []byte(fmt.Sprintf(`{"type":"user","timestamp":"%s","message":{"content":"original task"}}`+"\n", expiredTS)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	soloTranscript := filepath.Join(t.TempDir(), "solo.jsonl")
+	soloTS := now.Add(-56 * time.Minute).Format(time.RFC3339)
+	if err := os.WriteFile(soloTranscript, []byte(fmt.Sprintf(`{"type":"assistant","timestamp":"%s"}`+"\n", soloTS)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := store.UpsertSession(ctx, runner.Session{
-		ID:         "parent-wake",
+		ID:         "parent-waiting",
 		Harness:    runner.HarnessClaude,
-		Transcript: idleTranscript,
+		Transcript: waitingTranscript,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSession(ctx, runner.Session{
+		ID:          "parent-expired",
+		Harness:     runner.HarnessClaude,
+		Transcript:  expiredTranscript,
+		Cwd:         "/work/repo",
+		FirstPrompt: "fix the widget",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.UpsertSession(ctx, runner.Session{
 		ID:         "solo-idle",
 		Harness:    runner.HarnessClaude,
-		Transcript: idleTranscript,
+		Transcript: soloTranscript,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSession(ctx, runner.Session{
+		ID:         "waiting-expired",
+		Harness:    runner.HarnessClaude,
+		Transcript: expiredTranscript,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	job, err := store.AddJob(ctx, runner.AddJobParams{
+	unfinishedJob, err := store.AddJob(ctx, runner.AddJobParams{
+		Capability:      "sh",
+		Command:         []string{"sleep", "60"},
+		Cwd:             t.TempDir(),
+		ParentSessionID: "parent-waiting",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddJob(ctx, runner.AddJobParams{
+		Capability:      "sh",
+		Command:         []string{"sleep", "60"},
+		Cwd:             t.TempDir(),
+		ParentSessionID: "waiting-expired",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextJob(ctx, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimNextJob(ctx, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	finishedJob, err := store.AddJob(ctx, runner.AddJobParams{
 		Capability:      "sh",
 		Command:         []string{"sh", "-c", "echo done"},
 		Cwd:             t.TempDir(),
-		ParentSessionID: "parent-wake",
+		ParentSessionID: "parent-expired",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -580,33 +709,145 @@ func TestWakeOnJobEndAndIdlePing(t *testing.T) {
 	if err := srv.Tick(ctx, nil); err != nil {
 		t.Fatalf("first Tick error = %v", err)
 	}
-	if err := srv.Tick(ctx, nil); err != nil {
-		t.Fatalf("second Tick error = %v", err)
+	now = now.Add(55 * time.Minute)
+	if err := srv.ProcessIdlePings(ctx); err != nil {
+		t.Fatalf("55m ProcessIdlePings error = %v", err)
 	}
+	replyTS := now.Format(time.RFC3339)
+	if err := os.WriteFile(waitingTranscript, []byte(
+		fmt.Sprintf(`{"type":"assistant","timestamp":"%s"}`+"\n"+`{"type":"assistant","timestamp":"%s"}`+"\n", baseTS, replyTS),
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(54 * time.Minute)
+	if err := srv.ProcessIdlePings(ctx); err != nil {
+		t.Fatalf("109m ProcessIdlePings error = %v", err)
+	}
+	now = now.Add(1 * time.Minute)
+	if err := srv.ProcessIdlePings(ctx); err != nil {
+		t.Fatalf("110m ProcessIdlePings error = %v", err)
+	}
+	_ = unfinishedJob
 
 	calls := waker.Calls()
-	wakeCount := 0
-	pingParent := 0
+	pingWaiting := 0
 	pingSolo := 0
+	pingWaitingExpired := 0
+	expiredResumed := 0
+	freshStarted := 0
 	for _, c := range calls {
 		joined := c.Format()
-		if strings.Contains(joined, "parent-wake") && strings.Contains(joined, job.ID) {
-			wakeCount++
-		}
-		if strings.Contains(joined, "parent-wake") && strings.Contains(joined, "Ping:") {
-			pingParent++
+		if strings.Contains(joined, "parent-waiting") && strings.Contains(joined, "Ping:") {
+			pingWaiting++
 		}
 		if strings.Contains(joined, "solo-idle") && strings.Contains(joined, "Ping:") {
 			pingSolo++
 		}
+		if strings.Contains(joined, "waiting-expired") {
+			pingWaitingExpired++
+		}
+		if strings.Contains(joined, "--resume parent-expired") {
+			expiredResumed++
+		}
+		if strings.Contains(joined, "claude") && strings.Contains(joined, "--session-id") && strings.Contains(joined, finishedJob.ID) {
+			for _, want := range []string{"fix the widget", "/work/repo", expiredTranscript, finishedJob.ID, "done"} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("fresh session prompt missing %q: %s", want, joined)
+				}
+			}
+			freshStarted++
+		}
 	}
-	if wakeCount != 1 {
-		t.Fatalf("parent wake count = %d, want 1 (calls=%v)", wakeCount, calls)
+	if pingWaiting != 2 {
+		t.Fatalf("waiting parent ping count = %d, want 2 (calls=%v)", pingWaiting, calls)
 	}
-	if pingParent != 0 {
-		t.Fatalf("parent with ended job ping count = %d, want 0", pingParent)
+	if pingSolo != 0 {
+		t.Fatalf("solo idle ping count = %d, want 0 (calls=%v)", pingSolo, calls)
 	}
-	if pingSolo != 1 {
-		t.Fatalf("solo idle ping count = %d, want 1", pingSolo)
+	if pingWaitingExpired != 0 {
+		t.Fatalf("waiting expired ping count = %d, want 0 (calls=%v)", pingWaitingExpired, calls)
+	}
+	if expiredResumed != 0 {
+		t.Fatalf("expired parent resumed count = %d, want 0", expiredResumed)
+	}
+	if freshStarted != 1 {
+		t.Fatalf("fresh session start count = %d, want 1 (calls=%v)", freshStarted, calls)
+	}
+}
+
+func TestHasSuccessfulToolResultByHarness(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	ts := now.Format(time.RFC3339)
+
+	cases := []struct {
+		name    string
+		harness string
+		line    string
+		want    bool
+	}{
+		{
+			name:    "claude tool_result without is_error",
+			harness: runner.HarnessClaude,
+			line:    fmt.Sprintf(`{"type":"user","timestamp":"%s","message":{"content":[{"type":"tool_result","content":"ok"}]}}`, ts),
+			want:    true,
+		},
+		{
+			name:    "claude tool_result with is_error",
+			harness: runner.HarnessClaude,
+			line:    fmt.Sprintf(`{"type":"user","timestamp":"%s","message":{"content":[{"type":"tool_result","is_error":true,"content":"fail"}]}}`, ts),
+			want:    false,
+		},
+		{
+			name:    "codex command_execution exit 0",
+			harness: runner.HarnessCodex,
+			line:    fmt.Sprintf(`{"timestamp":"%s","type":"item.completed","item":{"type":"command_execution","command":"ls","exit_code":0,"status":"completed"}}`, ts),
+			want:    true,
+		},
+		{
+			name:    "codex command_execution exit 1",
+			harness: runner.HarnessCodex,
+			line:    fmt.Sprintf(`{"timestamp":"%s","type":"item.completed","item":{"type":"command_execution","command":"false","exit_code":1,"status":"failed"}}`, ts),
+			want:    false,
+		},
+		{
+			name:    "codex function_call_output exit 0",
+			harness: runner.HarnessCodex,
+			line:    fmt.Sprintf(`{"timestamp":"%s","type":"function_call_output","payload":{"exit_code":0,"output":"done"}}`, ts),
+			want:    true,
+		},
+		{
+			name:    "codex function_call_output exit 2",
+			harness: runner.HarnessCodex,
+			line:    fmt.Sprintf(`{"timestamp":"%s","type":"function_call_output","payload":{"exit_code":2,"output":"err"}}`, ts),
+			want:    false,
+		},
+		{
+			name:    "agy DONE with tool_calls",
+			harness: runner.HarnessAgy,
+			line:    fmt.Sprintf(`{"type":"tool","status":"DONE","created_at":"%s","tool_calls":[{"name":"bash"}]}`, ts),
+			want:    true,
+		},
+		{
+			name:    "agy DONE without tool_calls",
+			harness: runner.HarnessAgy,
+			line:    fmt.Sprintf(`{"type":"assistant","status":"DONE","created_at":"%s"}`, ts),
+			want:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "t.jsonl")
+			if err := os.WriteFile(p, []byte(tc.line+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum, err := runner.ParseTranscript(tc.harness, p, now, 0, false)
+			if err != nil {
+				t.Fatalf("ParseTranscript error = %v", err)
+			}
+			if sum.HasSuccessfulToolResult != tc.want {
+				t.Fatalf("HasSuccessfulToolResult = %v, want %v", sum.HasSuccessfulToolResult, tc.want)
+			}
+		})
 	}
 }

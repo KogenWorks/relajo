@@ -197,6 +197,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	now := s.Store.nowTime()
 	for _, j := range jobs {
 		sess, err := s.Store.GetSession(ctx, j.ParentSessionID)
 		if err != nil {
@@ -209,6 +210,29 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 		exitCode := -1
 		if j.ExitCode.Valid {
 			exitCode = int(j.ExitCode.Int64)
+		}
+		if gone, _ := SessionCacheGone(sess, now); gone {
+			firstPrompt := sess.FirstPrompt
+			if firstPrompt == "" && sess.Transcript != "" {
+				if sum, parseErr := ParseTranscript(sess.Harness, sess.Transcript, now, 0, false); parseErr == nil {
+					firstPrompt = sum.FirstPrompt
+				}
+			}
+			dir := sess.Cwd
+			if dir == "" {
+				dir = j.Cwd
+			}
+			msg := fmt.Sprintf(
+				"Previous session %s cache expired. Continuing in a fresh session.\nFirst prompt: %s\nDirectory: %s\nOld transcript: %s\nJob ID: %s\nJob status: %s (exit %d)\nResult: %s",
+				sess.ID, firstPrompt, dir, sess.Transcript, j.ID, j.Status, exitCode, j.Result,
+			)
+			hc, err := BuildStartCommand(sess.Harness, sess.Model, "", msg, "", s.Config)
+			if err != nil {
+				continue
+			}
+			_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "fresh_start", msg)
+			_ = s.wakeRunner().RunResume(ctx, hc)
+			continue
 		}
 		msg := fmt.Sprintf("Job %s %s (exit %d)", j.ID, j.Status, exitCode)
 		if j.Result != "" {
@@ -237,8 +261,8 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 		return err
 	}
 	for _, sess := range sessions {
-		hasEnded, err := s.Store.SessionHasEndedJob(ctx, sess.ID, sess.JobID)
-		if err != nil || hasEnded {
+		waiting, err := s.Store.SessionHasUnfinishedJob(ctx, sess.ID)
+		if err != nil || !waiting {
 			continue
 		}
 		entryCount := sess.LastEntryCount
@@ -261,14 +285,19 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 		if now.Sub(lastEntryAt) < threshold {
 			continue
 		}
+		if gone, _ := SessionCacheGone(sess, now); gone {
+			continue
+		}
 		lastEntryUnix := lastEntryAt.Unix()
 		if sess.LastPingAt > 0 && entryCount <= sess.LastPingEntryCount && lastEntryUnix <= sess.LastPingEntryAt {
-			continue
+			if now.Sub(time.Unix(sess.LastPingAt, 0)) < threshold {
+				continue
+			}
 		}
 		if err := s.Store.MarkSessionPinged(ctx, sess.ID, entryCount, lastEntryUnix); err != nil {
 			continue
 		}
-		msg := "Ping: session has been idle. Please give a short reply."
+		msg := "Ping: waiting on an unfinished job. Please give a short reply."
 		hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg)
 		if err != nil {
 			continue

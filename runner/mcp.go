@@ -201,6 +201,10 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 	if tier.Capability == "" {
 		return fmt.Sprintf("tier %q is missing capability in %s", tierName, m.Config.Path), true
 	}
+	effort, err := ValidateEffort(tier.Effort)
+	if err != nil {
+		return fmt.Sprintf("tier %q has invalid effort in %s: %s", tierName, m.Config.Path, err.Error()), true
+	}
 	if _, err := m.Store.GetCapability(ctx, tier.Capability); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Sprintf("tier %q capability %q is not registered", tierName, tier.Capability), true
@@ -244,7 +248,7 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 	if ns == "" {
 		ns = DefaultNamespace
 	}
-	cmd = append(cmd, "--namespace", ns, "session", "start", tier.Harness)
+	cmd = append(cmd, "--namespace", ns, "session", "start", tier.Harness, "--effort", effort)
 	if tier.Model != "" {
 		cmd = append(cmd, "--model", tier.Model)
 	}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -329,11 +331,43 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("session", err.Error())
 			}
+			now := time.Now()
 			r := opts.report(opts.out)
 			for _, s := range sessions {
-				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d", s.Harness, s.Namespace, s.Host, s.State, s.StartedAt)
-				if s.LastAction != "" {
-					msg += " last_action=" + s.LastAction
+				transcript := s.Transcript
+				if transcript == "" {
+					if found := runner.FindTranscript(s.Harness, s.ID); found != "" {
+						transcript = found
+						_ = store.UpdateSessionTranscript(cmd.Context(), s.ID, found)
+					}
+				}
+				state := s.State
+				lastAction := s.LastAction
+				lastEntryAt := s.LastEntryAt
+				hasSuccess := false
+				if transcript != "" {
+					if sum, parseErr := runner.ParseTranscript(s.Harness, transcript, now, s.StuckClearedCount, s.State == runner.StateStuck); parseErr == nil {
+						state = sum.State
+						lastAction = sum.LastAction
+						if !sum.LastEntryAt.IsZero() {
+							lastEntryAt = sum.LastEntryAt.Unix()
+						}
+						hasSuccess = sum.HasSuccessfulToolResult
+					}
+				}
+				if s.StartedByRel && runner.SessionProcessExited(s) {
+					if hasSuccess {
+						state = runner.StateEnded
+					} else {
+						state = runner.StateGaveUp
+					}
+				}
+				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d", s.Harness, s.Namespace, s.Host, state, s.StartedAt)
+				if lastAction != "" {
+					msg += " last_action=" + lastAction
+				}
+				if lastEntryAt > 0 {
+					msg += " time=" + time.Unix(lastEntryAt, 0).UTC().Format(time.RFC3339)
 				}
 				if s.JobID != "" {
 					msg += " job=" + s.JobID
@@ -343,6 +377,43 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				}
 				r.Note(s.ID, msg)
 			}
+			return r.Flush()
+		},
+	}
+
+	stopCmd := &cobra.Command{
+		Use:   "stop <session>",
+		Short: "Stop a started worker session and its process group",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sessID := args[0]
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			defer store.Close()
+			sess, err := store.GetSession(cmd.Context(), sessID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(sessID, "session not found")
+				}
+				return opts.fail(sessID, err.Error())
+			}
+			if sess.PID.Valid || sess.PGID.Valid {
+				pid := int(sess.PID.Int64)
+				pgid := int(sess.PGID.Int64)
+				if pgid <= 0 {
+					pgid = pid
+				}
+				if _, err := runner.KillProcessGroup(pgid, pid, sess.ProcStartTime); err != nil {
+					return opts.fail(sessID, err.Error())
+				}
+			}
+			if err := store.MarkSessionExited(cmd.Context(), sessID); err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(sessID, "stopped")
 			return r.Flush()
 		},
 	}
@@ -404,6 +475,9 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				}
 				return opts.fail(sessID, err.Error())
 			}
+			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone {
+				return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago)", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes))
+			}
 			hc, err := runner.BuildResumeCommand(sess.Harness, sess.ID, message)
 			if err != nil {
 				return opts.fail(sessID, err.Error())
@@ -427,7 +501,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
 
-	var startModel, startPermMode string
+	var startModel, startEffort, startPermMode string
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
@@ -454,7 +528,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if !runner.ValidHarness(h) {
 				return opts.fail(h, fmt.Sprintf("unsupported harness %q", h))
 			}
-			hc, err := runner.BuildStartCommand(h, startModel, prompt, "", cfg)
+			hc, err := runner.BuildStartCommand(h, startModel, startEffort, prompt, "", cfg)
 			if err != nil {
 				return opts.fail(h, err.Error())
 			}
@@ -480,52 +554,135 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				_ = r.Flush()
 			}
 
-			if h == runner.HarnessClaude && hc.Session != "" {
-				_, _, store, err := opts.openEnv()
-				if err == nil {
-					host, _ := os.Hostname()
-					parentID, _ := os.LookupEnv("RELAJO_SESSION")
-					depth := 0
-					if parentID != "" {
-						if parent, perr := store.GetSession(cmd.Context(), parentID); perr == nil {
-							depth = parent.Depth + 1
-						} else {
-							depth = 1
-						}
-					}
-					_ = store.UpsertSession(cmd.Context(), runner.Session{
-						ID:              hc.Session,
-						Namespace:       opts.namespace,
-						Harness:         h,
-						Model:           startModel,
-						ParentSessionID: parentID,
-						Depth:           depth,
-						Host:            host,
-						StartedAt:       time.Now().Unix(),
-					})
-					_ = store.Close()
+			cwd, _ := os.Getwd()
+			host, _ := os.Hostname()
+			parentID, _ := os.LookupEnv("RELAJO_SESSION")
+			startedAt := time.Now().Unix()
+			recordedID := hc.Session
+
+			registerSession := func(ctx context.Context, id string, pid, pgid int, procStart string) {
+				_, _, store, openErr := opts.openEnv()
+				if openErr != nil {
+					return
 				}
+				defer store.Close()
+				depth := 0
+				if parentID != "" {
+					if parent, perr := store.GetSession(ctx, parentID); perr == nil {
+						depth = parent.Depth + 1
+					} else {
+						depth = 1
+					}
+				}
+				sess := runner.Session{
+					ID:              id,
+					Namespace:       opts.namespace,
+					Harness:         h,
+					Transcript:      runner.FindTranscript(h, id),
+					Model:           startModel,
+					ParentSessionID: parentID,
+					Depth:           depth,
+					Host:            host,
+					StartedAt:       startedAt,
+					StartedByRel:    true,
+					Cwd:             cwd,
+					FirstPrompt:     prompt,
+					ProcStartTime:   procStart,
+				}
+				if pid > 0 {
+					sess.PID = sql.NullInt64{Int64: int64(pid), Valid: true}
+					sess.PGID = sql.NullInt64{Int64: int64(pgid), Valid: true}
+				}
+				_ = store.UpsertSession(ctx, sess)
 			}
 
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
 			execCmd.Env = append(os.Environ(), hc.Env...)
+			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			execCmd.Stdin = os.Stdin
-			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut
-			if err := execCmd.Run(); err != nil {
+
+			var stdoutPipe io.ReadCloser
+			if h == runner.HarnessCodex || h == runner.HarnessAgy {
+				stdoutPipe, err = execCmd.StdoutPipe()
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+			} else {
+				execCmd.Stdout = opts.out
+			}
+
+			if recordedID != "" {
+				registerSession(cmd.Context(), recordedID, 0, 0, "")
+			}
+
+			if err := execCmd.Start(); err != nil {
+				if recordedID != "" {
+					if _, _, store, openErr := opts.openEnv(); openErr == nil {
+						_ = store.MarkSessionExited(cmd.Context(), recordedID)
+						_ = store.Close()
+					}
+				}
 				return opts.fail(h, err.Error())
+			}
+
+			pid := execCmd.Process.Pid
+			pgid := pid
+			procStart, _ := runner.ProcessStartTime(pid)
+
+			if recordedID != "" {
+				if _, _, store, openErr := opts.openEnv(); openErr == nil {
+					_ = store.RecordSessionProcess(cmd.Context(), recordedID, pid, pgid, procStart)
+					_ = store.Close()
+				}
+			}
+
+			if stdoutPipe != nil {
+				scanner := bufio.NewScanner(stdoutPipe)
+				scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+				for scanner.Scan() {
+					line := scanner.Text()
+					_, _ = fmt.Fprintln(opts.out, line)
+					if recordedID == "" {
+						var foundID string
+						if h == runner.HarnessCodex {
+							foundID = runner.ExtractCodexThreadID(line)
+						} else if h == runner.HarnessAgy {
+							foundID = runner.ExtractAgyConversationID(line)
+						}
+						if foundID != "" {
+							recordedID = foundID
+							registerSession(cmd.Context(), recordedID, pid, pgid, procStart)
+						}
+					}
+				}
+			}
+
+			runErr := execCmd.Wait()
+			if recordedID != "" {
+				if _, _, store, openErr := opts.openEnv(); openErr == nil {
+					if found := runner.FindTranscript(h, recordedID); found != "" {
+						_ = store.UpdateSessionTranscript(cmd.Context(), recordedID, found)
+					}
+					_ = store.MarkSessionExited(cmd.Context(), recordedID)
+					_ = store.Close()
+				}
+			}
+			if runErr != nil {
+				return opts.fail(h, runErr.Error())
 			}
 			return nil
 		},
 	}
 	startCmd.Flags().StringVar(&startModel, "model", "", "model name")
+	startCmd.Flags().StringVar(&startEffort, "effort", "", "reasoning effort (low, medium, high)")
 	startCmd.Flags().BoolVar(&startPrint, "print", false, "print command without running")
 	startCmd.Flags().BoolVar(&startBypass, "bypass", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSandbox, "dangerously-bypass-approvals-and-sandbox", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSkip, "dangerously-skip-permissions", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().StringVar(&startPermMode, "permission-mode", "", "refused when bypassPermissions")
 
-	sc.AddCommand(addCmd, listCmd, checkedCmd, resumeCmd, startCmd)
+	sc.AddCommand(addCmd, listCmd, stopCmd, checkedCmd, resumeCmd, startCmd)
 	return sc
 }
 

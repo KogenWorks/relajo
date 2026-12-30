@@ -35,7 +35,7 @@ func shellQuote(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=') {
+			c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == ',') {
 			safe = false
 			break
 		}
@@ -89,9 +89,13 @@ func BuildResumeCommand(harness, sessionID, message string) (HarnessCommand, err
 	return HarnessCommand{Args: args}, nil
 }
 
-func BuildStartCommand(harness, model, prompt, sessionID string, cfg Config) (HarnessCommand, error) {
+func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Config) (HarnessCommand, error) {
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	level, err := ValidateEffort(effort)
+	if err != nil {
+		return HarnessCommand{}, err
 	}
 	var hc HarnessCommand
 	switch harness {
@@ -101,41 +105,57 @@ func BuildStartCommand(harness, model, prompt, sessionID string, cfg Config) (Ha
 		}
 		hc.Session = sessionID
 		hc.Env = append(hc.Env, "ENABLE_PROMPT_CACHING_1H=1", "RELAJO_SESSION="+sessionID)
-		hc.Args = []string{"claude", "--disallowedTools", "Agent"}
+		if strings.Contains(strings.ToLower(model), "haiku") {
+			hc.Env = append(hc.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000")
+		}
+		hc.Args = []string{
+			"claude",
+			"--tools", DefaultWorkerTools,
+			"--strict-mcp-config",
+			"--disable-slash-commands",
+			"--system-prompt", DefaultWorkerSystemPrompt,
+			"--disallowedTools", "Agent",
+		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--permission-mode", "bypassPermissions")
 		} else {
-			hc.Args = append(hc.Args, "--permission-mode", "default")
+			hc.Args = append(hc.Args, "--permission-mode", "auto")
 		}
+		hc.Args = append(hc.Args, "--effort", level)
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
 		hc.Args = append(hc.Args, "--session-id", sessionID, prompt)
 	case HarnessCodex:
-		hc.Args = []string{"codex", "-c", "features.multi_agent=false"}
+		hc.Args = []string{
+			"codex",
+			"exec",
+			"--json",
+			"-c", "features.multi_agent=false",
+			"-c", "model_reasoning_effort=" + level,
+		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-bypass-approvals-and-sandbox")
 		} else {
-			hc.Args = append(hc.Args, "--ask-for-approval", "on-request")
+			hc.Args = append(hc.Args, "--approve-for-me")
 		}
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
 		hc.Args = append(hc.Args, prompt)
-		hc.Notes = append(hc.Notes, "codex session must be added by hand with rel session add")
 	case HarnessAgy:
-		hc.Args = []string{"agy"}
+		hc.Args = []string{"agy", "--print", "--output-format", "stream-json"}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-skip-permissions")
 		} else {
 			hc.Args = append(hc.Args, "--mode", "auto")
 		}
+		hc.Args = append(hc.Args, "--effort", level)
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
 		hc.Args = append(hc.Args, prompt)
 		hc.Warnings = append(hc.Warnings, "agy has no switch to disable subagents")
-		hc.Notes = append(hc.Notes, "agy session must be added by hand with rel session add")
 	}
 	return hc, nil
 }
