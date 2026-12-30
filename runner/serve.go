@@ -1,0 +1,300 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	DefaultLeaseDuration = 60 * time.Second
+	DefaultPollInterval  = 100 * time.Millisecond
+	maxResultBytes       = 4096
+)
+
+type ResumeRunner interface {
+	RunResume(ctx context.Context, hc HarnessCommand) error
+}
+
+type ExecResumeRunner struct{}
+
+func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error {
+	if len(hc.Args) == 0 {
+		return errors.New("empty resume command")
+	}
+	cmd := exec.CommandContext(ctx, hc.Args[0], hc.Args[1:]...)
+	if len(hc.Env) > 0 {
+		cmd.Env = append(os.Environ(), hc.Env...)
+	}
+	return cmd.Run()
+}
+
+type Server struct {
+	Store         *Store
+	Config        Config
+	LeaseDuration time.Duration
+	PollInterval  time.Duration
+	WakeRunner    ResumeRunner
+}
+
+func (s *Server) leaseDuration() time.Duration {
+	if s.LeaseDuration > 0 {
+		return s.LeaseDuration
+	}
+	return DefaultLeaseDuration
+}
+
+func (s *Server) pollInterval() time.Duration {
+	if s.PollInterval > 0 {
+		return s.PollInterval
+	}
+	return DefaultPollInterval
+}
+
+func (s *Server) wakeRunner() ResumeRunner {
+	if s.WakeRunner != nil {
+		return s.WakeRunner
+	}
+	return ExecResumeRunner{}
+}
+
+func (s *Server) Run(ctx context.Context) error {
+	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	ticker := time.NewTicker(s.pollInterval())
+	defer ticker.Stop()
+
+	if err := s.Tick(ctx, &wg); err != nil {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := s.Tick(ctx, &wg); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
+	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
+		return err
+	}
+	for {
+		job, err := s.Store.ClaimNextJob(ctx, s.leaseDuration())
+		if err != nil {
+			return err
+		}
+		if job == nil {
+			break
+		}
+		if wg != nil {
+			wg.Add(1)
+			go func(j Job) {
+				defer wg.Done()
+				s.runJob(ctx, j)
+			}(*job)
+		} else {
+			s.runJob(ctx, *job)
+		}
+	}
+	if err := s.ProcessWakes(ctx); err != nil {
+		return err
+	}
+	if err := s.ProcessIdlePings(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) runJob(ctx context.Context, j Job) {
+	if len(j.Command) == 0 {
+		_ = s.Store.FinishJob(ctx, j.ID, 1, "empty command")
+		return
+	}
+	cmd := exec.Command(j.Command[0], j.Command[1:]...)
+	cmd.Dir = j.Cwd
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var output cappedBuffer
+	output.limit = maxResultBytes
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+
+	if err := cmd.Start(); err != nil {
+		_ = s.Store.FinishJob(ctx, j.ID, 127, err.Error())
+		return
+	}
+
+	pid := cmd.Process.Pid
+	pgid := pid
+	startTime, _ := ProcessStartTime(pid)
+	_ = s.Store.RecordJobProcess(ctx, j.ID, pid, pgid, startTime)
+
+	lease := s.leaseDuration()
+	hbInterval := lease / 3
+	if hbInterval < 50*time.Millisecond {
+		hbInterval = 50 * time.Millisecond
+	}
+	if hbInterval > 20*time.Second {
+		hbInterval = 20 * time.Second
+	}
+
+	hbStop := make(chan struct{})
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		t := time.NewTicker(hbInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-hbStop:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_ = s.Store.RenewJobLease(ctx, j.ID, lease)
+			}
+		}
+	}()
+
+	err := cmd.Wait()
+	close(hbStop)
+	<-hbDone
+
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+	result := strings.TrimSpace(output.buf.String())
+	if result == "" && err != nil && exitCode != 0 {
+		result = err.Error()
+	}
+	_ = s.Store.FinishJob(ctx, j.ID, exitCode, result)
+	_ = s.ProcessWakes(ctx)
+}
+
+func (s *Server) ProcessWakes(ctx context.Context) error {
+	jobs, err := s.Store.JobsNeedingWake(ctx)
+	if err != nil {
+		return err
+	}
+	for _, j := range jobs {
+		sess, err := s.Store.GetSession(ctx, j.ParentSessionID)
+		if err != nil {
+			continue
+		}
+		marked, err := s.Store.MarkJobWakeSent(ctx, j.ID)
+		if err != nil || !marked {
+			continue
+		}
+		exitCode := -1
+		if j.ExitCode.Valid {
+			exitCode = int(j.ExitCode.Int64)
+		}
+		msg := fmt.Sprintf("Job %s %s (exit %d)", j.ID, j.Status, exitCode)
+		if j.Result != "" {
+			msg += ": " + j.Result
+		}
+		hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg)
+		if err != nil {
+			continue
+		}
+		_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "wake", msg)
+		_ = s.wakeRunner().RunResume(ctx, hc)
+	}
+	return nil
+}
+
+func (s *Server) ProcessIdlePings(ctx context.Context) error {
+	warmAfter := s.Config.WarmAfterMinutes
+	if warmAfter <= 0 {
+		warmAfter = DefaultWarmAfterMinutes
+	}
+	threshold := time.Duration(warmAfter) * time.Minute
+	now := s.Store.nowTime()
+
+	sessions, err := s.Store.ListSessions(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, sess := range sessions {
+		hasEnded, err := s.Store.SessionHasEndedJob(ctx, sess.ID, sess.JobID)
+		if err != nil || hasEnded {
+			continue
+		}
+		entryCount := sess.LastEntryCount
+		lastEntryAt := time.Time{}
+		if sess.LastEntryAt > 0 {
+			lastEntryAt = time.Unix(sess.LastEntryAt, 0)
+		}
+		if sess.Transcript != "" {
+			sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, sess.StuckClearedCount, sess.State == StateStuck)
+			if err == nil {
+				entryCount = sum.EntryCount
+				if !sum.LastEntryAt.IsZero() {
+					lastEntryAt = sum.LastEntryAt
+				}
+			}
+		}
+		if lastEntryAt.IsZero() {
+			continue
+		}
+		if now.Sub(lastEntryAt) < threshold {
+			continue
+		}
+		lastEntryUnix := lastEntryAt.Unix()
+		if sess.LastPingAt > 0 && entryCount <= sess.LastPingEntryCount && lastEntryUnix <= sess.LastPingEntryAt {
+			continue
+		}
+		if err := s.Store.MarkSessionPinged(ctx, sess.ID, entryCount, lastEntryUnix); err != nil {
+			continue
+		}
+		msg := "Ping: session has been idle. Please give a short reply."
+		hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg)
+		if err != nil {
+			continue
+		}
+		_ = s.Store.RecordMessage(ctx, sess.Namespace, sess.ID, "", "ping", msg)
+		_ = s.wakeRunner().RunResume(ctx, hc)
+	}
+	return nil
+}
+
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.limit <= 0 {
+		return c.buf.Write(p)
+	}
+	remaining := c.limit - c.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			_, _ = c.buf.Write(p[:remaining])
+		} else {
+			_, _ = c.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}

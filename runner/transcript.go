@@ -1,0 +1,492 @@
+package runner
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	StateWorking = "working"
+	StateIdle    = "idle"
+	StateStuck   = "stuck"
+)
+
+const (
+	HarnessClaude = "claude"
+	HarnessCodex  = "codex"
+	HarnessAgy    = "agy"
+)
+
+func ValidHarness(h string) bool {
+	return h == HarnessClaude || h == HarnessCodex || h == HarnessAgy
+}
+
+type TranscriptSummary struct {
+	StartedAt   time.Time
+	LastEntryAt time.Time
+	LastAction  string
+	EntryCount  int
+	State       string
+	StuckReason string
+}
+
+type transcriptEvent struct {
+	Time       time.Time
+	Action     string
+	Compaction bool
+	ToolCall   bool
+	ToolKey    string
+	HasResult  bool
+	IsError    bool
+	ErrorText  string
+}
+
+func ParseTranscript(harness, path string, now time.Time, clearedCount int, previouslyStuck bool) (TranscriptSummary, error) {
+	if !ValidHarness(harness) {
+		return TranscriptSummary{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return TranscriptSummary{}, err
+	}
+	defer f.Close()
+
+	var events []transcriptEvent
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			return TranscriptSummary{}, fmt.Errorf("%s:%d: invalid json: %w", path, lineNum, err)
+		}
+		ev := extractEvent(harness, raw)
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		return TranscriptSummary{}, err
+	}
+
+	var sum TranscriptSummary
+	sum.EntryCount = len(events)
+	if len(events) == 0 {
+		sum.State = StateIdle
+		return sum, nil
+	}
+	for _, ev := range events {
+		if !ev.Time.IsZero() {
+			if sum.StartedAt.IsZero() {
+				sum.StartedAt = ev.Time
+			}
+			sum.LastEntryAt = ev.Time
+		}
+		if ev.Action != "" {
+			sum.LastAction = ev.Action
+		}
+	}
+
+	startIdx := 0
+	if clearedCount > 0 && clearedCount <= len(events) {
+		startIdx = clearedCount
+	}
+
+	stuck := previouslyStuck
+	stuckReason := ""
+	if stuck {
+		stuckReason = "previously stuck"
+	}
+	compactionStreak := 0
+	lastToolErrKey := ""
+	consecutiveSameToolErr := 0
+	lastPendingToolKey := ""
+
+	for i := startIdx; i < len(events); i++ {
+		ev := events[i]
+		if ev.Compaction {
+			compactionStreak++
+			if compactionStreak >= 3 {
+				stuck = true
+				stuckReason = "3 compactions with no tool call between"
+			}
+			continue
+		}
+		if ev.ToolCall {
+			compactionStreak = 0
+			if ev.ToolKey != "" {
+				lastPendingToolKey = ev.ToolKey
+			}
+			if ev.HasResult {
+				if ev.IsError {
+					key := ev.ToolKey
+					if key == "" {
+						key = lastPendingToolKey
+					}
+					errKey := key + "\x00" + ev.ErrorText
+					if errKey == lastToolErrKey {
+						consecutiveSameToolErr++
+					} else {
+						lastToolErrKey = errKey
+						consecutiveSameToolErr = 1
+					}
+					if consecutiveSameToolErr >= 3 {
+						stuck = true
+						stuckReason = "same tool call and error 3 times in a row"
+					}
+				} else {
+					consecutiveSameToolErr = 0
+					lastToolErrKey = ""
+					stuck = false
+					stuckReason = ""
+				}
+			}
+			continue
+		}
+		if ev.HasResult {
+			compactionStreak = 0
+			if ev.IsError {
+				key := ev.ToolKey
+				if key == "" {
+					key = lastPendingToolKey
+				}
+				errKey := key + "\x00" + ev.ErrorText
+				if errKey == lastToolErrKey {
+					consecutiveSameToolErr++
+				} else {
+					lastToolErrKey = errKey
+					consecutiveSameToolErr = 1
+				}
+				if consecutiveSameToolErr >= 3 {
+					stuck = true
+					stuckReason = "same tool call and error 3 times in a row"
+				}
+			} else {
+				consecutiveSameToolErr = 0
+				lastToolErrKey = ""
+				stuck = false
+				stuckReason = ""
+			}
+			continue
+		}
+	}
+
+	if stuck {
+		sum.State = StateStuck
+		sum.StuckReason = stuckReason
+		return sum, nil
+	}
+	if !sum.LastEntryAt.IsZero() && now.Sub(sum.LastEntryAt) < 5*time.Minute {
+		sum.State = StateWorking
+		return sum, nil
+	}
+	sum.State = StateIdle
+	return sum, nil
+}
+
+func extractEvent(harness string, raw map[string]any) transcriptEvent {
+	switch harness {
+	case HarnessClaude:
+		return extractClaudeEvent(raw)
+	case HarnessCodex:
+		return extractCodexEvent(raw)
+	case HarnessAgy:
+		return extractAgyEvent(raw)
+	default:
+		return transcriptEvent{}
+	}
+}
+
+func extractClaudeEvent(raw map[string]any) transcriptEvent {
+	var ev transcriptEvent
+	ev.Time = parseTimestamp(raw["timestamp"])
+	typ := asString(raw["type"])
+	subtype := asString(raw["subtype"])
+	if typ != "" && subtype != "" {
+		ev.Action = typ + ":" + subtype
+	} else {
+		ev.Action = typ
+	}
+	if strings.Contains(strings.ToLower(typ), "compact") || strings.Contains(strings.ToLower(subtype), "compact") {
+		ev.Compaction = true
+		ev.Action = "compaction"
+		return ev
+	}
+	if msg, ok := raw["message"].(map[string]any); ok {
+		if items, ok := msg["content"].([]any); ok {
+			for _, it := range items {
+				m, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				itType := asString(m["type"])
+				if itType == "tool_use" {
+					name := asString(m["name"])
+					ev.ToolCall = true
+					ev.ToolKey = name + ":" + canonicalJSON(m["input"])
+					if name != "" {
+						ev.Action = name
+					}
+				} else if itType == "tool_result" {
+					ev.HasResult = true
+					isErr, _ := m["is_error"].(bool)
+					ev.IsError = isErr
+					if isErr {
+						ev.ErrorText = extractText(m["content"])
+					}
+				}
+			}
+		}
+	}
+	if tur, ok := raw["toolUseResult"]; ok && tur != nil {
+		ev.HasResult = true
+		switch v := tur.(type) {
+		case map[string]any:
+			if isErr, ok := v["is_error"].(bool); ok && isErr {
+				ev.IsError = true
+			}
+			if isErr, ok := v["isError"].(bool); ok && isErr {
+				ev.IsError = true
+			}
+			if errVal, ok := v["error"]; ok && errVal != nil && asString(errVal) != "" {
+				ev.IsError = true
+				ev.ErrorText = asString(errVal)
+			}
+			if ev.IsError && ev.ErrorText == "" {
+				ev.ErrorText = extractText(v)
+			}
+		case string:
+			if strings.Contains(strings.ToLower(v), "error") {
+				ev.IsError = true
+				ev.ErrorText = v
+			}
+		}
+	}
+	return ev
+}
+
+func extractCodexEvent(raw map[string]any) transcriptEvent {
+	var ev transcriptEvent
+	ev.Time = parseTimestamp(raw["timestamp"])
+	typ := asString(raw["type"])
+	ev.Action = typ
+	payload, _ := raw["payload"].(map[string]any)
+	metadata, _ := raw["metadata"].(map[string]any)
+	pType := asString(payload["type"])
+	if pType != "" {
+		ev.Action = pType
+	}
+	if strings.Contains(strings.ToLower(typ), "compact") || strings.Contains(strings.ToLower(pType), "compact") {
+		ev.Compaction = true
+		ev.Action = "compaction"
+		return ev
+	}
+	if typ == "function_call" || pType == "function_call" || typ == "tool_call" || pType == "tool_call" {
+		name := asString(payload["name"])
+		if name == "" {
+			name = asString(raw["name"])
+		}
+		args := payload["arguments"]
+		if args == nil {
+			args = payload["input"]
+		}
+		ev.ToolCall = true
+		ev.ToolKey = name + ":" + canonicalJSON(args)
+		if name != "" {
+			ev.Action = name
+		}
+		return ev
+	}
+	if typ == "function_call_output" || pType == "function_call_output" || typ == "tool_result" || pType == "tool_result" {
+		ev.HasResult = true
+		status := strings.ToLower(asString(payload["status"]))
+		if status == "error" || status == "failed" {
+			ev.IsError = true
+		}
+		if isErr, ok := payload["is_error"].(bool); ok && isErr {
+			ev.IsError = true
+		}
+		if errVal := payload["error"]; errVal != nil && asString(errVal) != "" {
+			ev.IsError = true
+			ev.ErrorText = asString(errVal)
+		}
+		if errVal := metadata["error"]; errVal != nil && asString(errVal) != "" {
+			ev.IsError = true
+			ev.ErrorText = asString(errVal)
+		}
+		if !ev.IsError {
+			if isErr, ok := metadata["is_error"].(bool); ok && isErr {
+				ev.IsError = true
+			}
+		}
+		if ev.IsError && ev.ErrorText == "" {
+			ev.ErrorText = extractText(payload["output"])
+		}
+		return ev
+	}
+	return ev
+}
+
+func extractAgyEvent(raw map[string]any) transcriptEvent {
+	var ev transcriptEvent
+	ev.Time = parseTimestamp(raw["created_at"])
+	if ev.Time.IsZero() {
+		ev.Time = parseTimestamp(raw["timestamp"])
+	}
+	typ := asString(raw["type"])
+	status := strings.ToLower(asString(raw["status"]))
+	ev.Action = typ
+	if status != "" && typ != "" {
+		ev.Action = typ + ":" + status
+	}
+	if strings.Contains(strings.ToLower(typ), "compact") {
+		ev.Compaction = true
+		ev.Action = "compaction"
+		return ev
+	}
+	if calls, ok := raw["tool_calls"].([]any); ok && len(calls) > 0 {
+		ev.ToolCall = true
+		if m, ok := calls[0].(map[string]any); ok {
+			name := asString(m["name"])
+			if name == "" {
+				if fn, ok := m["function"].(map[string]any); ok {
+					name = asString(fn["name"])
+				}
+			}
+			args := m["arguments"]
+			if args == nil {
+				args = m["args"]
+			}
+			if args == nil {
+				args = m["input"]
+			}
+			ev.ToolKey = name + ":" + canonicalJSON(args)
+			if name != "" {
+				ev.Action = name
+			}
+			if errVal := m["error"]; errVal != nil && asString(errVal) != "" {
+				ev.HasResult = true
+				ev.IsError = true
+				ev.ErrorText = asString(errVal)
+			}
+		}
+		if status == "error" || status == "failed" {
+			ev.HasResult = true
+			ev.IsError = true
+			if ev.ErrorText == "" {
+				ev.ErrorText = extractText(raw["error"])
+			}
+			if ev.ErrorText == "" {
+				ev.ErrorText = extractText(raw["output"])
+			}
+			if ev.ErrorText == "" {
+				ev.ErrorText = status
+			}
+		} else if status == "ok" || status == "completed" || status == "success" || status == "done" {
+			ev.HasResult = true
+			ev.IsError = false
+		}
+	}
+	return ev
+}
+
+func parseTimestamp(v any) time.Time {
+	switch t := v.(type) {
+	case string:
+		if t == "" {
+			return time.Time{}
+		}
+		if parsed, err := time.Parse(time.RFC3339Nano, t); err == nil {
+			return parsed
+		}
+		if parsed, err := time.Parse(time.RFC3339, t); err == nil {
+			return parsed
+		}
+	case float64:
+		if t > 1e12 {
+			return time.UnixMilli(int64(t))
+		}
+		if t > 0 {
+			return time.Unix(int64(t), 0)
+		}
+	case int64:
+		if t > 1e12 {
+			return time.UnixMilli(t)
+		}
+		if t > 0 {
+			return time.Unix(t, 0)
+		}
+	}
+	return time.Time{}
+}
+
+func asString(v any) string {
+	switch s := v.(type) {
+	case string:
+		return s
+	case fmt.Stringer:
+		return s.String()
+	default:
+		if v == nil {
+			return ""
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
+}
+
+func canonicalJSON(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func extractText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		var parts []string
+		for _, it := range x {
+			if m, ok := it.(map[string]any); ok {
+				if txt := asString(m["text"]); txt != "" {
+					parts = append(parts, txt)
+				}
+			} else if s, ok := it.(string); ok {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, " ")
+	case map[string]any:
+		if txt := asString(x["error"]); txt != "" {
+			return txt
+		}
+		if txt := asString(x["message"]); txt != "" {
+			return txt
+		}
+		if txt := asString(x["text"]); txt != "" {
+			return txt
+		}
+		return canonicalJSON(x)
+	default:
+		return ""
+	}
+}
