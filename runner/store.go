@@ -36,6 +36,18 @@ type CheckResult struct {
 	ExitCode int    `json:"exit_code"`
 }
 
+type Message struct {
+	ID              string
+	Namespace       string
+	SenderSessionID string
+	SessionID       string
+	JobID           string
+	Kind            string
+	Body            string
+	CreatedAt       int64
+	DeliveredAt     sql.NullInt64
+}
+
 type Promise struct {
 	ID        string
 	Namespace string
@@ -109,6 +121,7 @@ type Session struct {
 	StuckClearedAt     int64
 	StuckClearedCount  int
 	StuckClearedTime   int64
+	StuckNotifiedAt    int64
 	LastPingAt         int64
 	LastPingEntryCount int
 	LastPingEntryAt    int64
@@ -202,6 +215,7 @@ func migrateStore(db *sql.DB) error {
 			stuck_cleared_at INTEGER NOT NULL DEFAULT 0,
 			stuck_cleared_count INTEGER NOT NULL DEFAULT 0,
 			stuck_cleared_entry_at INTEGER NOT NULL DEFAULT 0,
+			stuck_notified_at INTEGER NOT NULL DEFAULT 0,
 			last_ping_at INTEGER NOT NULL DEFAULT 0,
 			last_ping_entry_count INTEGER NOT NULL DEFAULT 0,
 			last_ping_entry_at INTEGER NOT NULL DEFAULT 0,
@@ -251,11 +265,13 @@ func migrateStore(db *sql.DB) error {
 		`CREATE TABLE IF NOT EXISTS messages (
 			id TEXT PRIMARY KEY,
 			namespace TEXT NOT NULL DEFAULT 'default',
+			sender_session_id TEXT NOT NULL DEFAULT '',
 			session_id TEXT NOT NULL DEFAULT '',
 			job_id TEXT NOT NULL DEFAULT '',
 			kind TEXT NOT NULL,
 			body TEXT NOT NULL,
-			created_at INTEGER NOT NULL
+			created_at INTEGER NOT NULL,
+			delivered_at INTEGER
 		)`,
 		`CREATE TABLE IF NOT EXISTS promises (
 			id TEXT PRIMARY KEY,
@@ -276,7 +292,10 @@ func migrateStore(db *sql.DB) error {
 	if err := ensureSessionColumns(db); err != nil {
 		return err
 	}
-	return ensureJobColumns(db)
+	if err := ensureJobColumns(db); err != nil {
+		return err
+	}
+	return ensureMessageColumns(db)
 }
 
 func ensureJobColumns(db *sql.DB) error {
@@ -361,6 +380,48 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"last_compacted_at", `ALTER TABLE sessions ADD COLUMN last_compacted_at INTEGER NOT NULL DEFAULT 0`},
 		{"is_base", `ALTER TABLE sessions ADD COLUMN is_base INTEGER NOT NULL DEFAULT 0`},
 		{"forked_from", `ALTER TABLE sessions ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
+		{"stuck_notified_at", `ALTER TABLE sessions ADD COLUMN stuck_notified_at INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, add := range additions {
+		if !existing[add.name] {
+			if _, err := db.Exec(add.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ensureMessageColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"sender_session_id", `ALTER TABLE messages ADD COLUMN sender_session_id TEXT NOT NULL DEFAULT ''`},
+		{"delivered_at", `ALTER TABLE messages ADD COLUMN delivered_at INTEGER`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -867,12 +928,12 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			id, namespace, harness, transcript, job_id, parent_session_id,
 			family, model, depth, host, started_at, last_checked_at,
 			last_action, last_entry_at, last_entry_count, state,
-			stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
+			stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at, stuck_notified_at,
 			last_ping_at, last_ping_entry_count, last_ping_entry_at,
 			started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 			last_compacted_at, is_base, forked_from,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -902,7 +963,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
 		sess.LastAction, sess.LastEntryAt, sess.LastEntryCount, sess.State,
-		sess.StuckClearedAt, sess.StuckClearedCount, sess.StuckClearedTime,
+		sess.StuckClearedAt, sess.StuckClearedCount, sess.StuckClearedTime, sess.StuckNotifiedAt,
 		sess.LastPingAt, sess.LastPingEntryCount, sess.LastPingEntryAt,
 		startedByRel, sess.PID, sess.PGID, sess.ProcStartTime, sess.Cwd, sess.FirstPrompt, sess.ExitedAt,
 		sess.LastCompactedAt, isBase, sess.ForkedFrom,
@@ -914,7 +975,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 const sessionColumns = `id, namespace, harness, transcript, job_id, parent_session_id,
 	family, model, depth, host, started_at, last_checked_at,
 	last_action, last_entry_at, last_entry_count, state,
-	stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at,
+	stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at, stuck_notified_at,
 	last_ping_at, last_ping_entry_count, last_ping_entry_at,
 	started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 	last_compacted_at, is_base, forked_from,
@@ -927,7 +988,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.ID, &sess.Namespace, &sess.Harness, &sess.Transcript, &sess.JobID, &sess.ParentSessionID,
 		&sess.Family, &sess.Model, &sess.Depth, &sess.Host, &sess.StartedAt, &sess.LastCheckedAt,
 		&sess.LastAction, &sess.LastEntryAt, &sess.LastEntryCount, &sess.State,
-		&sess.StuckClearedAt, &sess.StuckClearedCount, &sess.StuckClearedTime,
+		&sess.StuckClearedAt, &sess.StuckClearedCount, &sess.StuckClearedTime, &sess.StuckNotifiedAt,
 		&sess.LastPingAt, &sess.LastPingEntryCount, &sess.LastPingEntryAt,
 		&startedByRel, &sess.PID, &sess.PGID, &sess.ProcStartTime, &sess.Cwd, &sess.FirstPrompt, &sess.ExitedAt,
 		&sess.LastCompactedAt, &isBase, &sess.ForkedFrom,
@@ -981,7 +1042,7 @@ func (s *Store) ClearSessionStuck(ctx context.Context, id string, clearedCount i
 	now := s.nowUnix()
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE sessions
-		SET state = 'idle', stuck_cleared_at = ?, stuck_cleared_count = ?, stuck_cleared_entry_at = ?, last_checked_at = ?, updated_at = ?
+		SET state = 'idle', stuck_cleared_at = ?, stuck_cleared_count = ?, stuck_cleared_entry_at = ?, stuck_notified_at = 0, last_checked_at = ?, updated_at = ?
 		WHERE id = ?`,
 		now, clearedCount, clearedEntryAt, now, now, id,
 	)
@@ -1078,6 +1139,20 @@ func (s *Store) SessionHasUnfinishedJob(ctx context.Context, sessionID string) (
 	return count > 0, err
 }
 
+func (s *Store) MarkSessionStuckNotified(ctx context.Context, id string) (bool, error) {
+	now := s.nowUnix()
+	res, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions SET stuck_notified_at = ?, updated_at = ?
+		WHERE id = ? AND stuck_notified_at = 0`,
+		now, now, id,
+	)
+	if err != nil {
+		return false, err
+	}
+	aff, err := res.RowsAffected()
+	return aff > 0, err
+}
+
 func (s *Store) RecordMessage(ctx context.Context, namespace, sessionID, jobID, kind, body string) error {
 	id, err := NewID("msg")
 	if err != nil {
@@ -1086,12 +1161,177 @@ func (s *Store) RecordMessage(ctx context.Context, namespace, sessionID, jobID, 
 	if namespace == "" {
 		namespace = DefaultNamespace
 	}
+	now := s.nowUnix()
 	_, err = s.DB.ExecContext(ctx, `
-		INSERT INTO messages (id, namespace, session_id, job_id, kind, body, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, namespace, sessionID, jobID, kind, body, s.nowUnix(),
+		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at)
+		VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)`,
+		id, namespace, sessionID, jobID, kind, body, now, now,
 	)
 	return err
+}
+
+func (s *Store) SendMessage(ctx context.Context, namespace, senderSessionID, sessionID, jobID, kind, body string) (Message, error) {
+	if sessionID == "" {
+		return Message{}, errors.New("receiver session id is required")
+	}
+	if body == "" {
+		return Message{}, errors.New("message text is required")
+	}
+	id, err := NewID("msg")
+	if err != nil {
+		return Message{}, err
+	}
+	if namespace == "" {
+		namespace = DefaultNamespace
+	}
+	if kind == "" {
+		kind = "message"
+	}
+	now := s.nowUnix()
+	_, err = s.DB.ExecContext(ctx, `
+		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		id, namespace, senderSessionID, sessionID, jobID, kind, body, now,
+	)
+	if err != nil {
+		return Message{}, err
+	}
+	return Message{
+		ID:              id,
+		Namespace:       namespace,
+		SenderSessionID: senderSessionID,
+		SessionID:       sessionID,
+		JobID:           jobID,
+		Kind:            kind,
+		Body:            body,
+		CreatedAt:       now,
+	}, nil
+}
+
+func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
+	var rows *sql.Rows
+	var err error
+	if sessionID != "" {
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+			FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC`, sessionID)
+	} else {
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+			FROM messages ORDER BY created_at ASC, rowid ASC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID, &m.Kind, &m.Body, &m.CreatedAt, &m.DeliveredAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MarkMessageDelivered(ctx context.Context, id string) error {
+	now := s.nowUnix()
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE messages SET delivered_at = ?
+		WHERE id = ? AND delivered_at IS NULL`,
+		now, id,
+	)
+	return err
+}
+
+func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) ([]Message, error) {
+	if sessionID == "" {
+		return nil, nil
+	}
+	now := s.nowUnix()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+		FROM messages
+		WHERE session_id = ? AND delivered_at IS NULL
+		ORDER BY created_at ASC, rowid ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Message
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID, &m.Kind, &m.Body, &m.CreatedAt, &m.DeliveredAt); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	for i := range out {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE messages SET delivered_at = ?
+			WHERE id = ? AND delivered_at IS NULL`, now, out[i].ID); err != nil {
+			return nil, err
+		}
+		out[i].DeliveredAt = sql.NullInt64{Int64: now, Valid: true}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Session, string, error) {
+	if target == "" {
+		return Session{}, "", errors.New("session or job id is required")
+	}
+	sess, err := s.GetSession(ctx, target)
+	if err == nil {
+		return sess, sess.JobID, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Session{}, "", err
+	}
+	job, err := s.GetJob(ctx, target)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Session{}, "", fmt.Errorf("session or job %q not found", target)
+		}
+		return Session{}, "", err
+	}
+	if job.SessionID != "" {
+		sess, err := s.GetSession(ctx, job.SessionID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return Session{}, "", fmt.Errorf("session %q for job %q not found", job.SessionID, target)
+			}
+			return Session{}, "", err
+		}
+		return sess, job.ID, nil
+	}
+	row := s.DB.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE job_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, job.ID)
+	sess, err = scanSession(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Session{}, "", fmt.Errorf("job %q has no session", target)
+		}
+		return Session{}, "", err
+	}
+	return sess, job.ID, nil
 }
 
 func (s *Store) RecordJobChecks(ctx context.Context, jobID, status string, results []CheckResult) error {

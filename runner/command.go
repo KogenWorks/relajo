@@ -11,6 +11,7 @@ import (
 type HarnessCommand struct {
 	Args     []string
 	Env      []string
+	Dir      string
 	Warnings []string
 	Notes    []string
 	Session  string

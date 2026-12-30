@@ -80,6 +80,7 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
 	root.AddCommand(sessionCmd(opts))
+	root.AddCommand(messageCmd(opts))
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
 	root.AddCommand(checkCmd(opts))
@@ -1030,29 +1031,35 @@ func hookCmd(opts *appOpts) *cobra.Command {
 	}
 
 	installCmd := &cobra.Command{
-		Use:   "install <claude>",
+		Use:   "install <claude|agy>",
 		Short: "Install hooks for a harness in the current project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			harness := args[0]
-			if harness != runner.HarnessClaude {
-				return opts.fail("hook", fmt.Sprintf("unsupported hook harness %q (want claude)", harness))
-			}
 			cwd, err := os.Getwd()
 			if err != nil {
 				return opts.fail("hook", err.Error())
 			}
-			if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
-				return opts.fail("hook", err.Error())
+			switch harness {
+			case runner.HarnessClaude:
+				if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
+					return opts.fail("hook", err.Error())
+				}
+			case runner.HarnessAgy:
+				if err := runner.InstallAgyHooks(cwd, "", opts.dbPath); err != nil {
+					return opts.fail("hook", err.Error())
+				}
+			default:
+				return opts.fail("hook", fmt.Sprintf("unsupported hook harness %q (want claude or agy)", harness))
 			}
 			r := opts.report(opts.out)
-			r.Note("hook", "installed claude hooks")
+			r.Note("hook", "installed "+harness+" hooks")
 			return r.Flush()
 		},
 	}
 
 	runCmd := &cobra.Command{
-		Use:   "run <pre-tool-use|post-tool-use|pre-compact|stop>",
+		Use:   "run <pre-tool-use|post-tool-use|pre-compact|stop|user-prompt-submit|pre-invocation>",
 		Short: "Run a hook handler reading JSON from stdin",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1067,6 +1074,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", fmt.Sprintf("invalid hook input: %v", err))
 				}
 			}
+			envSession := os.Getenv("RELAJO_SESSION")
 			switch event {
 			case runner.HookPreToolUse:
 				out, err := runner.HandlePreToolUse(in, os.Getenv("RELAJO_ROLE"))
@@ -1084,6 +1092,51 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				out, err := runner.HandlePostToolUse(in, cfg, "")
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+					if _, _, store, openErr := opts.openEnv(); openErr == nil {
+						msgs, msgErr := store.TakeUndeliveredMessages(cmd.Context(), sessID)
+						_ = store.Close()
+						if msgErr != nil {
+							return opts.fail("hook", msgErr.Error())
+						}
+						if len(msgs) > 0 {
+							out, err = runner.AppendPostToolUseMessages(out, runner.FormatMessages(msgs))
+							if err != nil {
+								return opts.fail("hook", err.Error())
+							}
+						}
+					}
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
+				}
+				return nil
+			case runner.HookUserPromptSubmit:
+				_, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				out, err := runner.HandleUserPromptSubmit(cmd.Context(), store, in, envSession)
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
+				}
+				return nil
+			case runner.HookPreInvocation:
+				_, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				out, err := runner.HandlePreInvocation(cmd.Context(), store, in, envSession)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1116,6 +1169,14 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				if err := runner.HandleStop(cmd.Context(), store, in); err != nil {
 					return opts.fail("hook", err.Error())
 				}
+				out, err := runner.HandleStopMessages(cmd.Context(), store, in, envSession)
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
+				}
 				return nil
 			default:
 				return opts.fail("hook", fmt.Sprintf("unsupported hook event %q", event))
@@ -1125,6 +1186,87 @@ func hookCmd(opts *appOpts) *cobra.Command {
 
 	hc.AddCommand(installCmd, runCmd)
 	return hc
+}
+
+func messageCmd(opts *appOpts) *cobra.Command {
+	mc := &cobra.Command{
+		Use:   "message",
+		Short: "Send and list messages between sessions",
+	}
+
+	var wake bool
+	sendCmd := &cobra.Command{
+		Use:   "send <session or job id> <text>",
+		Short: "Send a message to a session or a job's session",
+		Args:  cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target := args[0]
+			text := strings.Join(args[1:], " ")
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("message", err.Error())
+			}
+			defer store.Close()
+			sess, jobID, err := store.ResolveSessionTarget(cmd.Context(), target)
+			if err != nil {
+				return opts.fail(target, err.Error())
+			}
+			sender := os.Getenv("RELAJO_SESSION")
+			msg, err := store.SendMessage(cmd.Context(), sess.Namespace, sender, sess.ID, jobID, "message", text)
+			if err != nil {
+				return opts.fail(target, err.Error())
+			}
+			if _, err := fmt.Fprintln(opts.out, msg.ID); err != nil {
+				return err
+			}
+			if sess.Harness == runner.HarnessCodex {
+				fmt.Fprintln(opts.errOut, "codex has no message delivery yet")
+				return nil
+			}
+			if wake {
+				if err := runner.WakeSessionForMessage(cmd.Context(), store, cfg, runner.ExecResumeRunner{}, sess, msg, time.Now()); err != nil {
+					return opts.fail(sess.ID, err.Error())
+				}
+			}
+			return nil
+		},
+	}
+	sendCmd.Flags().BoolVar(&wake, "wake", false, "resume an idle session with the message, or start a fresh session if its cache expired")
+
+	var sessionFilter string
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List messages",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("message", err.Error())
+			}
+			defer store.Close()
+			msgs, err := store.ListMessages(cmd.Context(), sessionFilter)
+			if err != nil {
+				return opts.fail("message", err.Error())
+			}
+			r := opts.report(opts.out)
+			for _, m := range msgs {
+				status := "undelivered"
+				if m.DeliveredAt.Valid {
+					status = "delivered"
+				}
+				sender := m.SenderSessionID
+				if sender == "" {
+					sender = "-"
+				}
+				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s status=%s text=%q", sender, m.SessionID, status, m.Body))
+			}
+			return r.Flush()
+		},
+	}
+	listCmd.Flags().StringVar(&sessionFilter, "session", "", "filter messages by receiver session id")
+
+	mc.AddCommand(sendCmd, listCmd)
+	return mc
 }
 
 func promiseCmd(opts *appOpts) *cobra.Command {

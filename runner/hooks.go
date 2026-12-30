@@ -13,19 +13,32 @@ import (
 )
 
 const (
-	HookPreToolUse  = "pre-tool-use"
-	HookPostToolUse = "post-tool-use"
-	HookPreCompact  = "pre-compact"
-	HookStop        = "stop"
+	HookPreToolUse       = "pre-tool-use"
+	HookPostToolUse      = "post-tool-use"
+	HookPreCompact       = "pre-compact"
+	HookStop             = "stop"
+	HookUserPromptSubmit = "user-prompt-submit"
+	HookPreInvocation    = "pre-invocation"
 )
 
 type HookInput struct {
-	SessionID     string         `json:"session_id"`
-	Cwd           string         `json:"cwd"`
-	HookEventName string         `json:"hook_event_name"`
-	ToolName      string         `json:"tool_name"`
-	ToolInput     map[string]any `json:"tool_input"`
-	ToolResponse  any            `json:"tool_response"`
+	SessionID      string         `json:"session_id"`
+	ConversationID string         `json:"conversation_id"`
+	Cwd            string         `json:"cwd"`
+	HookEventName  string         `json:"hook_event_name"`
+	ToolName       string         `json:"tool_name"`
+	ToolInput      map[string]any `json:"tool_input"`
+	ToolResponse   any            `json:"tool_response"`
+}
+
+func (in HookInput) EffectiveSessionID(fallback string) string {
+	if in.SessionID != "" {
+		return in.SessionID
+	}
+	if in.ConversationID != "" {
+		return in.ConversationID
+	}
+	return fallback
 }
 
 type hookResponse struct {
@@ -54,7 +67,37 @@ type claudeHookEntry struct {
 	Hooks   []claudeHookDef `json:"hooks"`
 }
 
+type additionalContextOutput struct {
+	HookEventName     string `json:"hookEventName"`
+	AdditionalContext string `json:"additionalContext"`
+}
+
+type hookSpec struct {
+	eventName string
+	matcher   string
+	subcmd    string
+}
+
 func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
+	desired := []hookSpec{
+		{"PreToolUse", "Bash", HookPreToolUse},
+		{"PostToolUse", "*", HookPostToolUse},
+		{"PreCompact", "", HookPreCompact},
+		{"Stop", "", HookStop},
+		{"UserPromptSubmit", "", HookUserPromptSubmit},
+	}
+	return installProjectHooks(projectDir, filepath.Join(".claude", "settings.local.json"), relBin, dbPath, desired)
+}
+
+func InstallAgyHooks(projectDir, relBin, dbPath string) error {
+	desired := []hookSpec{
+		{"PreInvocation", "", HookPreInvocation},
+		{"Stop", "", HookStop},
+	}
+	return installProjectHooks(projectDir, filepath.Join(".agents", "hooks.json"), relBin, dbPath, desired)
+}
+
+func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []hookSpec) error {
 	if projectDir == "" {
 		var err error
 		projectDir, err = os.Getwd()
@@ -69,7 +112,7 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 			return err
 		}
 	}
-	settingsPath := filepath.Join(projectDir, ".claude", "settings.local.json")
+	settingsPath := filepath.Join(projectDir, relPath)
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
 		return err
 	}
@@ -97,17 +140,6 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 		}
 		parts = append(parts, "hook", "run", event)
 		return strings.Join(parts, " ")
-	}
-
-	desired := []struct {
-		eventName string
-		matcher   string
-		subcmd    string
-	}{
-		{"PreToolUse", "Bash", HookPreToolUse},
-		{"PostToolUse", "*", HookPostToolUse},
-		{"PreCompact", "", HookPreCompact},
-		{"Stop", "", HookStop},
 	}
 
 	for _, d := range desired {
@@ -279,6 +311,79 @@ func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.
 		b.WriteByte('\n')
 	}
 	return b.String(), nil
+}
+
+func FormatMessages(msgs []Message) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Messages:\n")
+	for _, m := range msgs {
+		sender := m.SenderSessionID
+		if sender == "" {
+			sender = "unknown"
+		}
+		fmt.Fprintf(&b, "- [%s] from %s: %s\n", m.ID, sender, m.Body)
+	}
+	return b.String()
+}
+
+func deliverMessagesForHook(ctx context.Context, store *Store, eventName, sessionID string) ([]byte, error) {
+	if store == nil || sessionID == "" {
+		return nil, nil
+	}
+	msgs, err := store.TakeUndeliveredMessages(ctx, sessionID)
+	if err != nil || len(msgs) == 0 {
+		return nil, err
+	}
+	return json.Marshal(hookResponse{
+		HookSpecificOutput: additionalContextOutput{
+			HookEventName:     eventName,
+			AdditionalContext: FormatMessages(msgs),
+		},
+	})
+}
+
+func HandleUserPromptSubmit(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {
+	return deliverMessagesForHook(ctx, store, "UserPromptSubmit", in.EffectiveSessionID(envSession))
+}
+
+func HandlePreInvocation(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {
+	return deliverMessagesForHook(ctx, store, "PreInvocation", in.EffectiveSessionID(envSession))
+}
+
+func HandleStopMessages(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {
+	return deliverMessagesForHook(ctx, store, "Stop", in.EffectiveSessionID(envSession))
+}
+
+func AppendPostToolUseMessages(existing []byte, msgText string) ([]byte, error) {
+	if msgText == "" {
+		return existing, nil
+	}
+	if len(existing) == 0 {
+		return json.Marshal(hookResponse{
+			HookSpecificOutput: postToolUseOutput{
+				HookEventName:     "PostToolUse",
+				AdditionalContext: msgText,
+			},
+		})
+	}
+	var parsed struct {
+		HookSpecificOutput postToolUseOutput `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(existing, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.HookSpecificOutput.HookEventName == "" {
+		parsed.HookSpecificOutput.HookEventName = "PostToolUse"
+	}
+	if parsed.HookSpecificOutput.AdditionalContext != "" {
+		parsed.HookSpecificOutput.AdditionalContext += "\n" + msgText
+	} else {
+		parsed.HookSpecificOutput.AdditionalContext = msgText
+	}
+	return json.Marshal(hookResponse{HookSpecificOutput: parsed.HookSpecificOutput})
 }
 
 func HandleStop(ctx context.Context, store *Store, in HookInput) error {

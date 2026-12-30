@@ -14,10 +14,11 @@ import (
 )
 
 const (
-	DefaultLeaseDuration      = 60 * time.Second
-	DefaultPollInterval       = 100 * time.Millisecond
-	DefaultRemotePollInterval = time.Minute
-	maxResultBytes            = 4096
+	DefaultLeaseDuration       = 60 * time.Second
+	DefaultPollInterval        = 100 * time.Millisecond
+	DefaultRemotePollInterval  = time.Minute
+	DefaultWorkerCheckInterval = time.Minute
+	maxResultBytes             = 4096
 )
 
 type ResumeRunner interface {
@@ -31,6 +32,9 @@ func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error 
 		return errors.New("empty resume command")
 	}
 	cmd := exec.CommandContext(ctx, hc.Args[0], hc.Args[1:]...)
+	if hc.Dir != "" {
+		cmd.Dir = hc.Dir
+	}
 	if len(hc.Env) > 0 {
 		cmd.Env = append(os.Environ(), hc.Env...)
 	}
@@ -38,14 +42,16 @@ func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error 
 }
 
 type Server struct {
-	Store              *Store
-	Config             Config
-	LeaseDuration      time.Duration
-	PollInterval       time.Duration
-	RemotePollInterval time.Duration
-	WakeRunner         ResumeRunner
-	SSHRunner          SSHRunner
-	lastRemotePoll     map[string]time.Time
+	Store               *Store
+	Config              Config
+	LeaseDuration       time.Duration
+	PollInterval        time.Duration
+	RemotePollInterval  time.Duration
+	WorkerCheckInterval time.Duration
+	WakeRunner          ResumeRunner
+	SSHRunner           SSHRunner
+	lastRemotePoll      map[string]time.Time
+	lastWorkerCheck     time.Time
 }
 
 func (s *Server) leaseDuration() time.Duration {
@@ -67,6 +73,13 @@ func (s *Server) remotePollInterval() time.Duration {
 		return s.RemotePollInterval
 	}
 	return DefaultRemotePollInterval
+}
+
+func (s *Server) workerCheckInterval() time.Duration {
+	if s.WorkerCheckInterval > 0 {
+		return s.WorkerCheckInterval
+	}
+	return DefaultWorkerCheckInterval
 }
 
 func (s *Server) sshRunner() SSHRunner {
@@ -137,6 +150,9 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 		return err
 	}
 	if err := s.ProcessIdlePings(ctx); err != nil {
+		return err
+	}
+	if err := s.CheckRunningWorkers(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -376,6 +392,117 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
 	return nil
+}
+
+func (s *Server) CheckRunningWorkers(ctx context.Context) error {
+	now := s.Store.nowTime()
+	interval := s.workerCheckInterval()
+	if !s.lastWorkerCheck.IsZero() && now.Sub(s.lastWorkerCheck) < interval {
+		return nil
+	}
+	s.lastWorkerCheck = now
+
+	sessions, err := s.Store.ListSessions(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, sess := range sessions {
+		if sess.ParentSessionID == "" {
+			continue
+		}
+		transcript := sess.Transcript
+		if transcript == "" {
+			transcript = FindTranscript(sess.Harness, sess.ID)
+			if transcript != "" {
+				_ = s.Store.UpdateSessionTranscript(ctx, sess.ID, transcript)
+			}
+		}
+		state := sess.State
+		lastAction := sess.LastAction
+		lastEntryAt := sess.LastEntryAt
+		lastEntryCount := sess.LastEntryCount
+		hasSuccess := false
+		if transcript != "" {
+			if sum, err := ParseTranscript(sess.Harness, transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
+				state = sum.State
+				lastAction = sum.LastAction
+				lastEntryCount = sum.EntryCount
+				if !sum.LastEntryAt.IsZero() {
+					lastEntryAt = sum.LastEntryAt.Unix()
+				}
+				hasSuccess = sum.HasSuccessfulToolResult
+			}
+		}
+		if sess.StartedByRel && SessionProcessExited(sess) {
+			if hasSuccess {
+				state = StateEnded
+			} else {
+				state = StateGaveUp
+			}
+		}
+		_ = s.Store.UpdateSessionCheck(ctx, sess.ID, lastAction, state, lastEntryAt, lastEntryCount)
+		if state != StateStuck && state != StateGaveUp {
+			continue
+		}
+		marked, err := s.Store.MarkSessionStuckNotified(ctx, sess.ID)
+		if err != nil || !marked {
+			continue
+		}
+		action := lastAction
+		if action == "" {
+			action = "unknown"
+		}
+		body := fmt.Sprintf("Worker session %s is %s (last action: %s).", sess.ID, state, action)
+		_, _ = s.Store.SendMessage(ctx, sess.Namespace, sess.ID, sess.ParentSessionID, sess.JobID, "stuck", body)
+	}
+	return nil
+}
+
+func WakeSessionForMessage(ctx context.Context, store *Store, cfg Config, wr ResumeRunner, sess Session, msg Message, now time.Time) error {
+	if sess.Harness == HarnessCodex {
+		return nil
+	}
+	if wr == nil {
+		wr = ExecResumeRunner{}
+	}
+	if gone, _ := SessionCacheGone(sess, now); gone {
+		firstPrompt := sess.FirstPrompt
+		if firstPrompt == "" && sess.Transcript != "" {
+			if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, 0, false); err == nil {
+				firstPrompt = sum.FirstPrompt
+			}
+		}
+		prompt := fmt.Sprintf(
+			"Previous session %s cache expired. Continuing in a fresh session.\nFirst prompt: %s\nDirectory: %s\nOld transcript: %s\nMessage: %s",
+			sess.ID, firstPrompt, sess.Cwd, sess.Transcript, msg.Body,
+		)
+		hc, err := BuildStartCommand(sess.Harness, sess.Model, "", prompt, "", cfg)
+		if err != nil {
+			return err
+		}
+		hc.Dir = sess.Cwd
+		if err := wr.RunResume(ctx, hc); err != nil {
+			return err
+		}
+		return store.MarkMessageDelivered(ctx, msg.ID)
+	}
+	state := sess.State
+	if sess.Transcript != "" {
+		if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
+			state = sum.State
+		}
+	}
+	if state == StateWorking {
+		return nil
+	}
+	hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg.Body)
+	if err != nil {
+		return err
+	}
+	if err := wr.RunResume(ctx, hc); err != nil {
+		return err
+	}
+	return store.MarkMessageDelivered(ctx, msg.ID)
 }
 
 type cappedBuffer struct {
