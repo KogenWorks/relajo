@@ -568,6 +568,12 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 	if err != nil {
 		return PeerMessageResult{}, err
 	}
+	if opts.Sender, err = store.ResolveAlias(ctx, opts.Sender); err != nil {
+		return PeerMessageResult{}, err
+	}
+	if opts.ThenNotify, err = store.ResolveAlias(ctx, opts.ThenNotify); err != nil {
+		return PeerMessageResult{}, err
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()

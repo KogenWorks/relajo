@@ -371,6 +371,12 @@ func migrateStore(db *sql.DB) error {
 			finished_at INTEGER,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS session_aliases (
+			name TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL,
+			updated_at INTEGER NOT NULL,
+			cleared INTEGER NOT NULL DEFAULT 0
+		)`,
 		`CREATE TABLE IF NOT EXISTS session_hosts (
 			session_id TEXT PRIMARY KEY,
 			host TEXT NOT NULL,
@@ -1888,7 +1894,7 @@ type targetNotFoundError struct {
 }
 
 func (e targetNotFoundError) Error() string {
-	return fmt.Sprintf("session or job %q not found", e.target)
+	return MissingSessionMessage(e.target, fmt.Sprintf("session or job %q not found", e.target))
 }
 
 func (e targetNotFoundError) Is(target error) bool {

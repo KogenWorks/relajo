@@ -46,6 +46,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if cmd.Flags().Changed("namespace") {
 				filter.Namespace = opts.namespace
 			}
+			if filter.ParentID, err = store.ResolveAlias(cmd.Context(), filter.ParentID); err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			now := time.Now()
 			sessions, err := store.ListSessionsFiltered(cmd.Context(), filter, cfg, now)
 			if err != nil {
@@ -65,6 +68,11 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				if s.JobID != "" {
 					msg += " job=" + s.JobID
 				}
+				alias, err := store.AliasField(cmd.Context(), "alias", s.ID)
+				if err != nil {
+					return opts.fail(s.ID, err.Error())
+				}
+				msg += alias
 				if s.Family != "" {
 					msg += " family=" + s.Family
 				}
@@ -180,7 +188,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			s, err := runner.FindSession(cmd.Context(), store, cfg, nil, id)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(id, "session not found")
+					return opts.fail(id, runner.MissingSessionMessage(id, "session not found"))
 				}
 				return opts.fail(id, err.Error())
 			}
@@ -194,16 +202,22 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if view.LastActionAt > 0 {
 				lastActionAt = time.Unix(view.LastActionAt, 0).UTC().Format(time.RFC3339)
 			}
+			aliases, err := store.SessionAliasNames(cmd.Context(), s.ID)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
 			row := runner.SessionToCatalogRow(s)
 			row.State = view.State
 			payload := struct {
 				runner.CatalogRow
-				LastAction        string `json:"last_action,omitempty"`
-				LastActionAt      string `json:"last_action_at,omitempty"`
-				DerivedCacheState string `json:"cache_state"`
-				LiveRuntimeState  string `json:"live_runtime_state"`
+				Aliases           []string `json:"aliases,omitempty"`
+				LastAction        string   `json:"last_action,omitempty"`
+				LastActionAt      string   `json:"last_action_at,omitempty"`
+				DerivedCacheState string   `json:"cache_state"`
+				LiveRuntimeState  string   `json:"live_runtime_state"`
 			}{
 				CatalogRow:        row,
+				Aliases:           aliases,
 				LastAction:        view.LastAction,
 				LastActionAt:      lastActionAt,
 				DerivedCacheState: runner.DeriveCacheState(s, cfg, now),
@@ -229,6 +243,10 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail(id, err.Error())
+			}
+			if id, err = store.ResolveAlias(cmd.Context(), id); err != nil {
+				_ = store.Close()
+				return opts.fail(args[0], err.Error())
 			}
 			if bgSummarize {
 				_ = store.Close()
@@ -269,11 +287,15 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
+			if id, err = store.ResolveAlias(cmd.Context(), id); err != nil {
+				_ = store.Close()
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), id)
 			_ = store.Close()
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(id, "session not found")
+					return opts.fail(id, runner.MissingSessionMessage(id, "session not found"))
 				}
 				return opts.fail(id, err.Error())
 			}
@@ -339,6 +361,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				rows = runner.CatalogRowsSince(rows, since)
 			}
 			if exportID != "" {
+				if exportID, err = store.ResolveAlias(cmd.Context(), exportID); err != nil {
+					return opts.fail("sessions", err.Error())
+				}
 				if rows, err = ownedRows(rows, exportID); err != nil {
 					return opts.fail(exportID, err.Error())
 				}
@@ -416,7 +441,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	syncCmd.Flags().BoolVar(&syncPull, "pull", false, "pull remote catalog rows into local store")
 
 	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
-	sc.AddCommand(sessionOpenCmd(opts))
+	sc.AddCommand(sessionOpenCmd(opts), sessionAliasCmd(opts))
 	sc.AddCommand(sessionLifecycleCmds(opts)...)
 	return sc
 }

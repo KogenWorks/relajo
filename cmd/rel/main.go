@@ -609,10 +609,13 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return opts.fail(sessID, err.Error())
 			}
 			defer store.Close()
+			if sessID, err = store.ResolveAlias(cmd.Context(), sessID); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(sessID, "session not found")
+					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
 				}
 				return opts.fail(sessID, err.Error())
 			}
@@ -649,9 +652,12 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return opts.fail(sessID, err.Error())
 			}
 			defer store.Close()
+			if sessID, err = store.ResolveAlias(cmd.Context(), sessID); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
 			if err != nil {
-				return opts.fail(sessID, err.Error())
+				return opts.fail(sessID, runner.MissingSessionMessage(sessID, err.Error()))
 			}
 			clearedCount := sess.LastEntryCount
 			clearedAt := sess.LastEntryAt
@@ -684,11 +690,15 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
+			if sessID, err = store.ResolveAlias(cmd.Context(), sessID); err != nil {
+				_ = store.Close()
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
 			_ = store.Close()
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(sessID, "session not found")
+					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
 				}
 				return opts.fail(sessID, err.Error())
 			}
@@ -729,6 +739,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
 	var startBackground bool
+	var startAlias string
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
@@ -754,6 +765,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			}
 			if !runner.ValidHarness(h) {
 				return opts.fail(h, fmt.Sprintf("unsupported harness %q", h))
+			}
+			if startAlias != "" {
+				if err := runner.ValidateAliasName(startAlias); err != nil {
+					return opts.fail(h, err.Error())
+				}
 			}
 			var tier runner.Tier
 			if startTier != "" {
@@ -800,6 +816,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					Tier:    startTier,
 					Cwd:     workDir,
 					Route:   route,
+					Alias:   startAlias,
 				})
 				if err != nil {
 					return opts.fail(h, err.Error())
@@ -931,6 +948,19 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 			}
 
+			var aliasErr error
+			nameSession := func(id string) {
+				if startAlias == "" {
+					return
+				}
+				_, _, store, openErr := opts.openEnv()
+				if openErr != nil {
+					aliasErr = openErr
+					return
+				}
+				aliasErr = errors.Join(store.SetAlias(cmd.Context(), startAlias, id), store.Close())
+			}
+
 			if recordedID != "" {
 				registerSession(cmd.Context(), recordedID, 0, 0, "")
 			}
@@ -954,6 +984,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					_ = store.RecordSessionProcess(cmd.Context(), recordedID, pid, pgid, procStart)
 					_ = store.Close()
 				}
+				nameSession(recordedID)
 			}
 
 			if stdoutPipe != nil {
@@ -990,6 +1021,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 						if foundID != "" {
 							recordedID = foundID
 							registerSession(cmd.Context(), recordedID, pid, pgid, procStart)
+							nameSession(recordedID)
 						}
 					}
 				}
@@ -1006,8 +1038,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					_ = runner.SpawnBackgroundSummarize("", dbPath, recordedID, "exit")
 				}
 			}
-			if runErr != nil {
-				return opts.fail(h, runErr.Error())
+			if startAlias != "" && recordedID == "" {
+				aliasErr = fmt.Errorf("alias %q not assigned: %s reported no session id", startAlias, h)
+			}
+			if err := errors.Join(runErr, aliasErr); err != nil {
+				return opts.fail(h, err.Error())
 			}
 			return nil
 		},
@@ -1023,6 +1058,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	startCmd.Flags().StringVar(&startCapability, "capability", "", "capability the session needs")
 	startCmd.Flags().StringVar(&startHost, "host", "", "configured host to run on")
 	startCmd.Flags().StringVar(&startTier, "tier", "", "tier supplying model, effort and capability")
+	startCmd.Flags().StringVar(&startAlias, "alias", "", "name the session with this alias; a name in use moves to it")
 	startCmd.Flags().BoolVar(&startBackground, "background", false, "queue as a detached job and print its id")
 
 	baseCmd := &cobra.Command{
@@ -1036,10 +1072,13 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return opts.fail(sessID, err.Error())
 			}
 			defer store.Close()
+			if sessID, err = store.ResolveAlias(cmd.Context(), sessID); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(sessID, "session not found")
+					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
 				}
 				return opts.fail(sessID, err.Error())
 			}
@@ -1077,11 +1116,15 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
+			if sessID, err = store.ResolveAlias(cmd.Context(), sessID); err != nil {
+				_ = store.Close()
+				return opts.fail(args[0], err.Error())
+			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
 			if err != nil {
 				_ = store.Close()
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(sessID, "session not found")
+					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
 				}
 				return opts.fail(sessID, err.Error())
 			}
@@ -1150,7 +1193,7 @@ func checkCmd(opts *appOpts) *cobra.Command {
 			sess, err := runner.FindSession(cmd.Context(), store, cfg, nil, sessID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(sessID, "session not found")
+					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
 				}
 				return opts.fail(sessID, err.Error())
 			}
@@ -1194,6 +1237,11 @@ func checkCmd(opts *appOpts) *cobra.Command {
 			if sum.StuckReason != "" {
 				msg += " reason=" + sum.StuckReason
 			}
+			alias, err := store.AliasField(cmd.Context(), "alias", sessID)
+			if err != nil {
+				return opts.fail(sessID, err.Error())
+			}
+			msg += alias
 			if summary := runner.ActivitySummary(cmd.Context(), sess, sess.Transcript); summary != "" {
 				msg += fmt.Sprintf(" summary=%q", summary)
 			}
@@ -1263,7 +1311,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 func mcpCmd(opts *appOpts) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
-		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message, relajo_sessions and relajo_fleet",
+		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message, relajo_sessions, relajo_fleet and relajo_alias",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, dbPath, store, err := opts.openEnv()
@@ -1630,9 +1678,9 @@ func messageCmd(opts *appOpts) *cobra.Command {
 	sendCmd.Flags().BoolVar(&wake, "wake", false, "wake an idle or interactive session safely using its harness transport")
 	sendCmd.Flags().StringArrayVar(&attachments, "attach", nil, "file to attach with the message (repeatable)")
 	sendCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
-	sendCmd.Flags().StringVar(&thenNotify, "then-notify", "", "session UUID to notify automatically when this handoff is marked done")
+	sendCmd.Flags().StringVar(&thenNotify, "then-notify", "", "session UUID or alias to notify automatically when this handoff is marked done")
 	sendCmd.Flags().BoolVar(&needsOwner, "needs-owner", false, "mark message as requiring owner approval in rel message inbox --owner")
-	sendCmd.Flags().StringVar(&fromSession, "from", "", "sender session UUID override")
+	sendCmd.Flags().StringVar(&fromSession, "from", "", "sender session UUID or alias override")
 	sendCmd.Flags().StringVar(&messageID, "message-id", "", "explicit message identifier")
 
 	var sessionFilter string
@@ -1646,6 +1694,9 @@ func messageCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("message", err.Error())
 			}
 			defer store.Close()
+			if sessionFilter, err = store.ResolveAlias(cmd.Context(), sessionFilter); err != nil {
+				return opts.fail("message", err.Error())
+			}
 			msgs, err := store.ListMessages(cmd.Context(), sessionFilter)
 			if err != nil {
 				return opts.fail("message", err.Error())
@@ -1660,7 +1711,11 @@ func messageCmd(opts *appOpts) *cobra.Command {
 				if sender == "" {
 					sender = "-"
 				}
-				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s status=%s text=%q", sender, m.SessionID, status, m.Body))
+				alias, err := store.AliasField(cmd.Context(), "receiver_alias", m.SessionID)
+				if err != nil {
+					return opts.fail("message", err.Error())
+				}
+				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s%s status=%s text=%q", sender, m.SessionID, alias, status, m.Body))
 			}
 			return r.Flush()
 		},

@@ -43,6 +43,7 @@ type SpawnRequest struct {
 	Tier    string
 	Cwd     string
 	Route   Route
+	Alias   string
 }
 
 type SpawnResult struct {
@@ -201,6 +202,11 @@ func (s Spawner) depth(ctx context.Context) (int, error) {
 }
 
 func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, error) {
+	if req.Alias != "" {
+		if err := ValidateAliasName(req.Alias); err != nil {
+			return SpawnResult{}, err
+		}
+	}
 	depth, err := s.depth(ctx)
 	if err != nil {
 		return SpawnResult{}, err
@@ -238,6 +244,9 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 	}
 	if req.Model != "" {
 		command = append(command, "--model", req.Model)
+	}
+	if req.Alias != "" {
+		command = append(command, "--alias", req.Alias)
 	}
 	command = append(command, "--", req.Task)
 

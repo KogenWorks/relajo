@@ -785,6 +785,8 @@ type CatalogRow struct {
 	ExitedAt        int64    `json:"exited_at,omitempty"`
 	IsBase          bool     `json:"is_base,omitempty"`
 	UpdatedAt       int64    `json:"updated_at,omitempty"`
+
+	AliasRecords []CatalogAlias `json:"alias_records,omitempty"`
 }
 
 var secretPatterns = []*regexp.Regexp{
@@ -861,6 +863,9 @@ func (s *Store) ExportCatalogRows(ctx context.Context, namespace string) ([]Cata
 	for _, sess := range sessions {
 		rows = append(rows, SessionToCatalogRow(sess))
 	}
+	if err := s.attachAliasRecords(ctx, rows); err != nil {
+		return nil, err
+	}
 	return rows, nil
 }
 
@@ -913,6 +918,9 @@ func (s *Store) ImportCatalogRows(ctx context.Context, rows []CatalogRow) (int, 
 			IsBase:          r.IsBase,
 		}
 		if err := s.importSession(ctx, sess); err != nil {
+			return count, err
+		}
+		if err := s.importAliases(ctx, r.ID, r.AliasRecords); err != nil {
 			return count, err
 		}
 		count++

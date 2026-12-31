@@ -43,9 +43,26 @@ rel sessions open codex --mode direct --print
 
 For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. Running `claude`, `codex` or `agy` yourself works as before.
 
+### Session aliases
+
+Give a long-lived session a short name and use it instead of its UUID:
+
+```sh
+rel sessions open claude --mode orchestrator --alias outreach
+rel sessions start claude --alias distribution -- "plan the next release"
+rel sessions alias set factory-manager <session or job id>
+rel sessions alias list
+rel sessions alias clear outreach
+rel message send factory-manager "status?"
+```
+
+An alias names one session; giving it to another session moves it. It starts with a lowercase letter, has up to 64 lowercase letters, digits, `-` or `_`, is not a UUID and does not start with `job-`. The `rel check`, `rel sessions`, `rel message` and `rel commitment` commands and the MCP tools accept an alias where they take a session id, and `rel fleet` shows `alias=<name>`. `--alias` on `sessions open` works for `claude` only, because other harnesses have no session id at launch. Agents use `relajo_alias`, or the `alias` argument of `relajo_spawn`.
+
+Aliases travel with `rel sessions export`, `import` and `sync`; after a sync every host resolves a name to the same session and its owning host, and the most recent change wins.
+
 ### Workers
 
-The MCP server gives agents six tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message`, `relajo_sessions` and `relajo_fleet`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. A tier may set a short `description = "..."` saying what to use it for; the `relajo_spawn` tool description and `rel fleet` show it. Without a running service, each spawned job gets its own detached executor. From a shell:
+The MCP server gives agents seven tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message`, `relajo_sessions`, `relajo_fleet` and `relajo_alias`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. A tier may set a short `description = "..."` saying what to use it for; the `relajo_spawn` tool description and `rel fleet` show it. Without a running service, each spawned job gets its own detached executor. From a shell:
 
 ```sh
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
@@ -81,7 +98,7 @@ The command runs with `/bin/sh`, gets `RELAJO_ACCOUNT` (and `CLAUDE_CONFIG_DIR` 
 
 ### Fleet state
 
-`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
+`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless they have an alias or a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
 
 ### More machines (optional)
 

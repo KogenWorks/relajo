@@ -19,6 +19,7 @@ const (
 	toolMessage          = "relajo_message"
 	toolSessions         = "relajo_sessions"
 	toolFleet            = "relajo_fleet"
+	toolAlias            = "relajo_alias"
 	defaultSessionsLimit = 20
 	promptPreviewRunes   = 80
 	recentJobsLimit      = 10
@@ -56,6 +57,7 @@ func (m *MCPServer) tools() []mcpTool {
 				{name: "cwd", kind: "string", description: "Existing directory the worker runs in (default: the tool server's directory)"},
 				{name: "capability", kind: "string", description: "Capability override; runs on the configured remote host offering it when this machine lacks it"},
 				{name: "host", kind: "string", description: "Configured [hosts.<name>] to run on"},
+				{name: "alias", kind: "string", description: "Short name given to the worker's session when it starts; a name already in use moves to it"},
 			},
 			call: m.spawn,
 		},
@@ -64,7 +66,7 @@ func (m *MCPServer) tools() []mcpTool {
 			description: fmt.Sprintf("Show the live status of worker jobs or a session, including workers of any tier (%s). Synchronous: with one id returns key=value lines with status, exit_code, session, last_action, followed by the output or result. With several ids returns one compact entry per job with its final answer. Without any id returns active and recent jobs, one line each.",
 				tiers),
 			parameters: []toolParameter{
-				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, or a session UUID"},
+				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, a session UUID or a session alias"},
 				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn, checked in one call"},
 			},
 			call: m.status,
@@ -83,7 +85,7 @@ func (m *MCPServer) tools() []mcpTool {
 			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.",
 				tiers),
 			parameters: []toolParameter{
-				{name: "session", kind: "string", description: "Receiving session UUID, or the job id of a worker", required: true},
+				{name: "session", kind: "string", description: "Receiving session UUID or alias, or the job id of a worker", required: true},
 				{name: "message", kind: "string", description: "Message text", required: true},
 			},
 			call: m.message,
@@ -102,6 +104,15 @@ func (m *MCPServer) tools() []mcpTool {
 			name:        toolFleet,
 			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.",
 			call:        m.fleet,
+		},
+		{
+			name:        toolAlias,
+			description: "Name a session with a short alias usable wherever a session id is accepted, and synced across hosts with the session catalog. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.",
+			parameters: []toolParameter{
+				{name: "name", kind: "string", description: "Alias such as outreach or factory-manager", required: true},
+				{name: "session", kind: "string", description: "Session UUID, alias or worker job id to name; omit to clear the alias"},
+			},
+			call: m.alias,
 		},
 	}
 }
@@ -272,6 +283,7 @@ func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, err
 		Tier:    tierName,
 		Cwd:     cwd,
 		Route:   route,
+		Alias:   stringArgument(args, "alias"),
 	})
 	if err != nil {
 		return "", err
@@ -310,7 +322,7 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	if errors.Is(err, sql.ErrNoRows) {
 		sess, err := FindSession(ctx, m.Store, m.Config, m.SSHRunner, id)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", fmt.Errorf("job or session %q not found", id)
+			return "", errors.New(MissingSessionMessage(id, fmt.Sprintf("job or session %q not found", id)))
 		}
 		if err != nil {
 			return "", err
@@ -319,7 +331,9 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 		if handled || err != nil {
 			return text, err
 		}
-		text = m.describeSession(ctx, sess)
+		if text, err = m.describeSession(ctx, sess); err != nil {
+			return "", err
+		}
 		if sess.JobID != "" {
 			if job, err := m.Store.GetJob(ctx, sess.JobID); err == nil {
 				text += "\n" + describeJob(job)
@@ -350,7 +364,11 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	}
 	var lines []string
 	for _, sess := range sessions {
-		lines = append(lines, m.describeSession(ctx, sess))
+		line, err := m.describeSession(ctx, sess)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, line)
 	}
 	if len(sessions) == 0 && job.Host != "" && job.SessionID != "" {
 		text, _, err := m.describeOwningHost(ctx, Session{ID: job.SessionID, Host: job.Host})
@@ -495,14 +513,15 @@ func describeJob(job Job) string {
 	return text
 }
 
-func (m *MCPServer) describeSession(ctx context.Context, sess Session) string {
+func (m *MCPServer) describeSession(ctx context.Context, sess Session) (string, error) {
 	view := ViewSession(ctx, m.Store, sess, time.Now())
 	text := fmt.Sprintf("session=%s harness=%s session_state=%s host=%s cwd=%s last_action=%s",
 		sess.ID, sess.Harness, cmp.Or(view.State, "unknown"), sess.Host, sess.Cwd, cmp.Or(view.LastAction, "unknown"))
 	if view.LastEntryAt > 0 {
 		text += " time=" + time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
 	}
-	return text
+	alias, err := m.Store.AliasField(ctx, "alias", sess.ID)
+	return text + alias, err
 }
 
 func (m *MCPServer) describeOwningHost(ctx context.Context, sess Session) (string, bool, error) {
@@ -519,6 +538,11 @@ func (m *MCPServer) describeOwningHost(ctx context.Context, sess Session) (strin
 	}
 	text := fmt.Sprintf("session=%s harness=%s session_state=%s host=%s cwd=%s last_action=%s",
 		sess.ID, shown.Harness, cmp.Or(shown.State, "unknown"), sess.Host, shown.Cwd, cmp.Or(shown.LastAction, "unknown"))
+	alias, err := m.Store.AliasField(ctx, "alias", sess.ID)
+	if err != nil {
+		return "", false, err
+	}
+	text += alias
 	if shown.Summary != "" {
 		text += "\nsummary:\n" + shown.Summary
 	}
@@ -538,6 +562,13 @@ func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, e
 		return "", err
 	}
 	text := result.Message.ID
+	alias, err := m.Store.AliasField(ctx, "alias", result.TargetSession.ID)
+	if err != nil {
+		return "", err
+	}
+	if alias != "" {
+		text += "\nreceiver=" + result.TargetSession.ID + alias
+	}
 	if result.TargetSession.Harness == HarnessCodex && !result.Remote {
 		text += "\nwarning: codex has no message delivery yet"
 	}
@@ -550,6 +581,21 @@ func (m *MCPServer) fleet(ctx context.Context, _ map[string]any) (string, error)
 		return "", err
 	}
 	return snapshot.Text(), nil
+}
+
+func (m *MCPServer) alias(ctx context.Context, args map[string]any) (string, error) {
+	name, target := stringArgument(args, "name"), stringArgument(args, "session")
+	if target == "" {
+		if err := m.Store.ClearAlias(ctx, name); err != nil {
+			return "", err
+		}
+		return "alias=" + name + " cleared", nil
+	}
+	sess, err := AssignAlias(ctx, m.Store, m.Config, m.SSHRunner, name, target)
+	if err != nil {
+		return "", err
+	}
+	return "alias=" + name + " session=" + sess.ID, nil
 }
 
 func singleLinePreview(text string, limit int) string {
@@ -582,8 +628,12 @@ func (m *MCPServer) sessions(ctx context.Context, args map[string]any) (string, 
 	}
 	var lines []string
 	for _, sess := range sessions[:min(limit, len(sessions))] {
-		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s prompt=%q",
-			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, singleLinePreview(sess.FirstPrompt, promptPreviewRunes)))
+		alias, err := m.Store.AliasField(ctx, "alias", sess.ID)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s%s prompt=%q",
+			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, alias, singleLinePreview(sess.FirstPrompt, promptPreviewRunes)))
 	}
 	return strings.Join(lines, "\n"), nil
 }

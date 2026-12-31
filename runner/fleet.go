@@ -82,6 +82,7 @@ type FleetNode struct {
 	WaitReason string `json:"wait_reason,omitempty"`
 	AgeSeconds int64  `json:"age_seconds"`
 	SessionID  string `json:"session_id,omitempty"`
+	Alias      string `json:"alias,omitempty"`
 	FinishedAt int64  `json:"finished_at,omitempty"`
 }
 
@@ -156,6 +157,17 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		selected = all
 	}
 	snapshot.Nodes = linkFleetNodes(selected, sessions)
+	aliases, err := q.Store.ListAliases(ctx)
+	if err != nil {
+		return FleetSnapshot{}, err
+	}
+	for i, node := range snapshot.Nodes {
+		sessionID := node.ID
+		if node.Kind == fleetKindJob {
+			sessionID = node.SessionID
+		}
+		snapshot.Nodes[i].Alias = mergeFleetAliases(aliases, sessionID, node.Alias)
+	}
 	return snapshot, nil
 }
 
@@ -386,13 +398,17 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 		}
 		wanted = append(wanted, job.Parent)
 	}
+	aliasNames, err := q.Store.AliasNames(ctx)
+	if err != nil {
+		return nil, err
+	}
 	recent := 0
 	for _, sess := range stored {
 		fresh := recentlyActive(sess, now)
 		running := fresh && !sess.ExitedAt.Valid && sess.State != StateEnded && sess.State != StateGaveUp
 		_, linked := jobByID[sess.JobID]
 		switch {
-		case running || linked:
+		case running || linked || len(aliasNames[sess.ID]) > 0:
 			wanted = append(wanted, sess.ID)
 		case fresh && recent < recentSessionsLimit:
 			recent++
@@ -614,7 +630,7 @@ func fleetTreeLines(nodes []FleetNode) []string {
 		written[node.ID] = true
 		line := strings.Repeat("  ", level) + node.Kind + " " + node.ID
 		for _, field := range [][2]string{
-			{"role", node.Role}, {"host", node.Host}, {"tier", node.Tier}, {"model", node.Model},
+			{"alias", node.Alias}, {"role", node.Role}, {"host", node.Host}, {"tier", node.Tier}, {"model", node.Model},
 			{"capability", node.Capability}, {"status", node.Status},
 		} {
 			if field[1] != "" {

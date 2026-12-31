@@ -130,7 +130,11 @@ func inboxCmd(opts *appOpts) *cobra.Command {
 				} else if m.DeliveredAt.Valid {
 					status = "delivered"
 				}
-				msg := fmt.Sprintf("sender=%s receiver=%s status=%s needs_owner=%t text=%q", sender, m.SessionID, status, m.NeedsOwner, m.Body)
+				alias, err := store.AliasField(cmd.Context(), "receiver_alias", m.SessionID)
+				if err != nil {
+					return opts.fail("inbox", err.Error())
+				}
+				msg := fmt.Sprintf("sender=%s receiver=%s%s status=%s needs_owner=%t text=%q", sender, m.SessionID, alias, status, m.NeedsOwner, m.Body)
 				r.Note(m.ID, msg)
 			}
 			return r.Flush()

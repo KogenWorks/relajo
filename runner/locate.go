@@ -13,6 +13,10 @@ import (
 var ErrNoSessionElsewhere = errors.New("no other host to search for the session")
 
 func FindSession(ctx context.Context, store *Store, cfg Config, sshRunner SSHRunner, target string) (Session, error) {
+	target, err := store.ResolveAlias(ctx, target)
+	if err != nil {
+		return Session{}, err
+	}
 	sess, err := store.GetSession(ctx, target)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return sess, err
@@ -22,11 +26,15 @@ func FindSession(ctx context.Context, store *Store, cfg Config, sshRunner SSHRun
 }
 
 func resolveTargetAcrossHosts(ctx context.Context, store *Store, cfg Config, sshRunner SSHRunner, target string) (Session, string, error) {
+	target, err := store.ResolveAlias(ctx, target)
+	if err != nil {
+		return Session{}, "", err
+	}
 	sess, jobID, localErr := store.ResolveSessionTarget(ctx, target)
 	if localErr == nil || target == "" {
 		return sess, jobID, localErr
 	}
-	sess, jobID, err := findSessionElsewhere(ctx, store, cfg, sshRunner, target)
+	sess, jobID, err = findSessionElsewhere(ctx, store, cfg, sshRunner, target)
 	if errors.Is(err, ErrNoSessionElsewhere) {
 		return Session{}, "", localErr
 	}
@@ -110,10 +118,14 @@ func probeHostsForSession(ctx context.Context, cfg Config, sshRunner SSHRunner, 
 	if !searched {
 		return Session{}, ErrNoSessionElsewhere
 	}
-	if len(unreachable) > 0 {
-		return Session{}, fmt.Errorf("session %q not found on any reachable host: %w", id, errors.Join(unreachable...))
+	subject := fmt.Sprintf("session %q", id)
+	if IsAliasName(id) {
+		subject = fmt.Sprintf("unknown alias %q: session", id)
 	}
-	return Session{}, fmt.Errorf("session %q not found on this machine or any configured host", id)
+	if len(unreachable) > 0 {
+		return Session{}, fmt.Errorf("%s not found on any reachable host: %w", subject, errors.Join(unreachable...))
+	}
+	return Session{}, fmt.Errorf("%s not found on this machine or any configured host", subject)
 }
 
 func probeHostForSession(ctx context.Context, sshRunner SSHRunner, destination, id string) (CatalogRow, bool, error) {

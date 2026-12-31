@@ -33,6 +33,9 @@ func commitmentCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("commitment", err.Error())
 			}
 			defer store.Close()
+			if sessionID, err = store.ResolveAlias(cmd.Context(), sessionID); err != nil {
+				return opts.fail("commitment", err.Error())
+			}
 			var items []runner.Commitment
 			if includeAll {
 				items, err = store.ListCommitments(cmd.Context(), sessionID)
@@ -77,6 +80,9 @@ func commitmentCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(id, err.Error())
 			}
 			defer store.Close()
+			if id, err = store.ResolveAlias(cmd.Context(), id); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
 			added, err := runner.ExtractSessionCommitments(cmd.Context(), store, cfg, nil, id, runner.ExtractCommitmentsOptions{
 				TranscriptPath: transcriptPath,
 				Trigger:        "manual",
@@ -156,6 +162,9 @@ func commitmentCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(id, err.Error())
 			}
 			defer store.Close()
+			if id, err = store.ResolveAlias(cmd.Context(), id); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
 			active, err := store.ListActiveCommitments(cmd.Context(), id)
 			if err != nil {
 				return opts.fail(id, err.Error())
