@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -267,20 +268,12 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			defer store.Close()
 			_, _ = store.ReapExpiredLeases(cmd.Context())
 
-			_, capErr := store.GetLocalCapability(cmd.Context(), capName)
-			if errors.Is(capErr, sql.ErrNoRows) && runner.ValidHarness(capName) {
-				if _, offeredRemotely := runner.FindHostForCapability(cfg, capName); !offeredRemotely {
-					capErr = store.EnsureCapability(cmd.Context(), capName)
-				}
+			route, err := runner.Spawner{Store: store, Config: cfg}.Route(cmd.Context(), capName, "")
+			if err != nil {
+				return opts.fail("job", err.Error())
 			}
-			if capErr != nil {
-				if !errors.Is(capErr, sql.ErrNoRows) {
-					return opts.fail("job", capErr.Error())
-				}
-				host, ok := runner.FindHostForCapability(cfg, capName)
-				if !ok {
-					return opts.fail("job", fmt.Sprintf("unknown capability %q", capName))
-				}
+			if route.Remote {
+				host := route.Host
 				remoteID, err := runner.DispatchRemoteJob(cmd.Context(), nil, host, runner.RemoteJobParams{
 					Namespace:  opts.namespace,
 					Capability: capName,
@@ -313,12 +306,6 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				}
 				_, err = fmt.Fprintln(opts.out, j.ID)
 				return err
-			}
-
-			if capName == runner.DefaultLocalCapability {
-				if err := store.EnsureCapability(cmd.Context(), capName); err != nil {
-					return opts.fail("job", err.Error())
-				}
 			}
 
 			params := runner.AddJobParams{
@@ -446,21 +433,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(id, err.Error())
 			}
 			defer store.Close()
-			_, _ = store.ReapExpiredLeases(cmd.Context())
-			existing, err := store.GetJob(cmd.Context(), id)
-			if err != nil {
-				return opts.fail(id, err.Error())
-			}
-			if existing.Host != "" {
-				host, ok := cfg.Hosts[existing.Host]
-				if !ok || host.SSH == "" {
-					return opts.fail(id, fmt.Sprintf("host %q is not configured with ssh", existing.Host))
-				}
-				if err := runner.StopRemoteJob(cmd.Context(), nil, host, id); err != nil {
-					return opts.fail(id, err.Error())
-				}
-			}
-			j, err := store.StopJob(cmd.Context(), id)
+			j, err := runner.StopJobAnywhere(cmd.Context(), store, cfg, nil, id)
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
@@ -861,7 +834,8 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			for _, n := range hc.Notes {
 				r.Note(h, n)
 			}
-			if len(r.Findings) > 0 {
+			jobID, insideJob := os.LookupEnv(runner.JobEnvKey)
+			if !insideJob && len(r.Findings) > 0 {
 				_ = r.Flush()
 			}
 
@@ -878,7 +852,6 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			}
 			host, _ := os.Hostname()
 			parentID, _ := os.LookupEnv("RELAJO_SESSION")
-			jobID, _ := os.LookupEnv(runner.JobEnvKey)
 			startedAt := time.Now().Unix()
 			recordedID := hc.Session
 
@@ -922,10 +895,13 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				_ = store.UpsertSession(ctx, sess)
 			}
 
-			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+			harnessCtx, stopForwarding := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stopForwarding()
+			execCmd := exec.CommandContext(harnessCtx, hc.Args[0], hc.Args[1:]...)
 			execCmd.Env = append(os.Environ(), hc.Env...)
 			execCmd.Dir = cwd
 			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			execCmd.Cancel = func() error { return syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL) }
 			execCmd.Stdin = os.Stdin
 			execCmd.Stderr = opts.errOut
 
@@ -1268,6 +1244,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 				Config:        cfg,
 				LeaseDuration: lease,
 				PollInterval:  poll,
+				Logger:        log.New(opts.errOut, "rel serve: ", log.LstdFlags),
 			}
 			if err := srv.Run(ctx); err != nil {
 				return opts.fail("serve", err.Error())
@@ -1283,7 +1260,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 func mcpCmd(opts *appOpts) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
-		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_message and relajo_sessions",
+		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message and relajo_sessions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, dbPath, store, err := opts.openEnv()

@@ -45,7 +45,7 @@ For Claude Code the hooks are passed to that session only, so no settings file i
 
 ### Workers
 
-The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo_message` and `relajo_sessions`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
+The MCP server gives agents five tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message` and `relajo_sessions`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
 
 ```sh
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
@@ -53,7 +53,7 @@ rel sessions start claude --background --tier cheap --cwd /path/to/project -- "f
 
 Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
-`--capability` and `--host` send the work to a configured remote host.
+`--capability` and `--host` send the work to a configured remote host. A capability that neither this machine nor a configured host offers is refused with the registered names. A queued job records why it is waiting, and `rel serve` logs startup, dispatch, waits and job ends to stderr.
 
 ### More machines (optional)
 

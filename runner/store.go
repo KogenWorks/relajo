@@ -1361,9 +1361,9 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 	}
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE jobs
-		SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), updated_at = ?
+		SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), wait_reason = ?, updated_at = ?
 		WHERE id = ? AND status IN (?, ?)`,
-		state.Status, exitCode, state.Result, state.SessionID, now, id, JobStatusQueued, JobStatusRunning,
+		state.Status, exitCode, state.Result, state.SessionID, state.WaitReason, now, id, JobStatusQueued, JobStatusRunning,
 	)
 	return err
 }

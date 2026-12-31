@@ -173,9 +173,18 @@ func modelSelectionArgs(harness, model, effort string) []string {
 	case harness == HarnessCodex:
 		args = append(args, "-c", "model_reasoning_effort="+effort)
 	default:
-		args = append(args, "--effort", effort)
+		args = append(args, effortFlagArgs(model, effort)...)
 	}
 	return args
+}
+
+func effortFlagArgs(model, effort string) []string {
+	for _, suffix := range []string{"-low", "-medium", "-high", "-xhigh"} {
+		if strings.HasSuffix(model, suffix) {
+			return nil
+		}
+	}
+	return []string{"--effort", effort}
 }
 
 func BuildForkCommand(harness, sessionID, newSessionID string) (HarnessCommand, error) {
@@ -243,7 +252,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		} else {
 			hc.Args = append(hc.Args, "--permission-mode", "auto")
 		}
-		hc.Args = append(hc.Args, "--effort", level)
+		hc.Args = append(hc.Args, effortFlagArgs(model, level)...)
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
@@ -273,7 +282,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		} else {
 			hc.Args = append(hc.Args, "--mode", "auto")
 		}
-		hc.Args = append(hc.Args, "--effort", level)
+		hc.Args = append(hc.Args, effortFlagArgs(model, level)...)
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}

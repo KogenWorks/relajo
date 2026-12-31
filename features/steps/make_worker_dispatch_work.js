@@ -196,7 +196,7 @@ When('the dispatch user starts a background session in another directory', funct
 
 Then('the tool list has the four described tools with input schemas', function () {
   const { tools } = rpc(this.dispatch, 'tools/list', {});
-  assert.deepStrictEqual(tools.map((entry) => entry.name).sort(), ['relajo_message', 'relajo_sessions', 'relajo_spawn', 'relajo_status']);
+  assert.deepStrictEqual(tools.map((entry) => entry.name).sort(), ['relajo_message', 'relajo_sessions', 'relajo_spawn', 'relajo_status', 'relajo_stop']);
   for (const entry of tools) {
     assert.ok(/cheap/.test(entry.description) && /synchronous/i.test(entry.description) && /returns/i.test(entry.description), entry.description);
     assert.strictEqual(entry.inputSchema.type, 'object');

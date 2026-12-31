@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"slices"
@@ -21,6 +22,7 @@ const (
 	DefaultRemotePollInterval  = time.Minute
 	DefaultWorkerCheckInterval = time.Minute
 	maxResultBytes             = 4096
+	logPreviewRunes            = 200
 )
 
 type ResumeRunner interface {
@@ -56,6 +58,8 @@ type Server struct {
 	SSHRunner           SSHRunner
 	AgyUsageRunner      AgyUsageRunner
 	ResourceReader      ResourceReader
+	Logger              *log.Logger
+	announcedWaits      map[string]bool
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
 	lastUsagePoll       time.Time
@@ -134,12 +138,34 @@ func (s *Server) wakeRunner() ResumeRunner {
 	return ExecResumeRunner{}
 }
 
+func (s *Server) logf(format string, args ...any) {
+	if s.Logger != nil {
+		s.Logger.Printf(format, args...)
+	}
+}
+
+func (s *Server) holdQueuedJob(ctx context.Context, job Job, reason string) {
+	if err := s.Store.SetJobWaitReason(ctx, job.ID, reason); err != nil {
+		s.logf("job %s: record wait reason: %v", job.ID, err)
+	}
+	if s.announcedWaits[job.ID] {
+		return
+	}
+	if s.announcedWaits == nil {
+		s.announcedWaits = map[string]bool{}
+	}
+	s.announcedWaits[job.ID] = true
+	s.logf("job %s waiting: %s", job.ID, reason)
+}
+
 func (s *Server) Run(ctx context.Context) error {
 	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
 		return err
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
+
+	s.logf("started host=%s poll=%s", s.localHost(), s.pollInterval())
 
 	ticker := time.NewTicker(s.pollInterval())
 	defer ticker.Stop()
@@ -210,7 +236,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				res, resErr := s.resourceReader().ReadResources(ctx, candidate.Cwd)
 				if resErr != nil {
 					reason := fmt.Sprintf("unable to read live host resources: %v", resErr)
-					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, reason)
+					s.holdQueuedJob(ctx, candidate, reason)
 					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
 						Host:       hostName,
 						JobID:      candidate.ID,
@@ -232,7 +258,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				}
 				dec := CheckHostHeadroom(s.Config, res, true)
 				if !dec.Allowed {
-					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, dec.Reason)
+					s.holdQueuedJob(ctx, candidate, dec.Reason)
 					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
 						Host:       hostName,
 						JobID:      candidate.ID,
@@ -258,7 +284,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			if harness != "" {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
-					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, dec.WaitReason)
+					s.holdQueuedJob(ctx, candidate, dec.WaitReason)
 					_, _ = s.Store.RecordEvent(ctx, Event{
 						Namespace: candidate.Namespace,
 						JobID:     candidate.ID,
@@ -278,8 +304,17 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				return err
 			}
 			if job == nil {
+				reason, err := s.Store.claimBlocker(ctx, hostName, candidate)
+				if err != nil {
+					return err
+				}
+				if reason != "" {
+					s.holdQueuedJob(ctx, candidate, reason)
+				}
 				continue
 			}
+			delete(s.announcedWaits, job.ID)
+			s.logf("job %s dispatched capability=%s tier=%s", job.ID, job.Capability, job.Tier)
 			if wg != nil {
 				wg.Add(1)
 				go func(j Job) {
@@ -376,7 +411,7 @@ func (s *Server) accountForName(name string) (AccountConfig, bool) {
 
 func (s *Server) runJob(ctx context.Context, j Job) {
 	if len(j.Command) == 0 {
-		_ = s.Store.FinishJob(ctx, j.ID, 1, "empty command")
+		s.finishJob(ctx, j.ID, 1, "empty command")
 		return
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
@@ -413,7 +448,7 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	cmd.Stderr = &output
 
 	if err := cmd.Start(); err != nil {
-		_ = s.Store.FinishJob(ctx, j.ID, 127, err.Error())
+		s.finishJob(ctx, j.ID, 127, err.Error())
 		return
 	}
 
@@ -482,8 +517,32 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	if result == "" && rateWriter.sawEvent {
 		result = "no final answer found in worker output"
 	}
-	_ = s.Store.FinishJob(ctx, j.ID, exitCode, result)
+	s.finishJob(ctx, j.ID, exitCode, result)
 	_ = s.ProcessWakes(ctx)
+}
+
+func (s *Server) finishJob(ctx context.Context, id string, exitCode int, result string) {
+	if err := s.Store.FinishJob(ctx, id, exitCode, result); err != nil {
+		s.logf("job %s: record result: %v", id, err)
+		return
+	}
+	job, err := s.Store.GetJob(ctx, id)
+	if err != nil {
+		s.logf("job %s: read result: %v", id, err)
+		return
+	}
+	s.logJobEnd(job)
+}
+
+func (s *Server) logJobEnd(job Job) {
+	switch {
+	case job.Status == JobStatusFinished:
+		s.logf("job %s finished", job.ID)
+	case job.Result == "stopped":
+		s.logf("job %s stopped", job.ID)
+	default:
+		s.logf("job %s failed exit=%d: %s", job.ID, job.ExitCode.Int64, singleLinePreview(job.Result, logPreviewRunes))
+	}
 }
 
 func (s *Server) PollRemoteHosts(ctx context.Context) error {
@@ -509,11 +568,13 @@ func (s *Server) PollRemoteHosts(ctx context.Context) error {
 		}
 		hostCfg, ok := s.Config.Hosts[hostName]
 		if !ok || hostCfg.SSH == "" {
+			s.holdRemoteJobs(ctx, jobs, fmt.Sprintf("host %q is not configured with ssh", hostName))
 			continue
 		}
 		s.lastRemotePoll[hostName] = now
 		states, err := PollRemoteHostJobs(ctx, s.sshRunner(), hostCfg)
 		if err != nil {
+			s.holdRemoteJobs(ctx, jobs, fmt.Sprintf("host %q is unreachable: %v", hostName, err))
 			continue
 		}
 		for _, j := range jobs {
@@ -521,12 +582,35 @@ func (s *Server) PollRemoteHosts(ctx context.Context) error {
 			if !ok {
 				continue
 			}
-			if st.Status != j.Status || (st.SessionID != "" && st.SessionID != j.SessionID) || st.Result != j.Result || st.HasExit != j.ExitCode.Valid || (st.HasExit && int64(st.ExitCode) != j.ExitCode.Int64) {
-				_ = s.Store.UpdateRemoteJob(ctx, j.ID, st)
+			if st.Status != j.Status || (st.SessionID != "" && st.SessionID != j.SessionID) || st.Result != j.Result || st.WaitReason != j.WaitReason || st.HasExit != j.ExitCode.Valid || (st.HasExit && int64(st.ExitCode) != j.ExitCode.Int64) {
+				s.updateRemoteJob(ctx, j, st)
 			}
 		}
 	}
 	return nil
+}
+
+func (s *Server) holdRemoteJobs(ctx context.Context, jobs []Job, reason string) {
+	for _, job := range jobs {
+		if job.Status == JobStatusQueued {
+			s.holdQueuedJob(ctx, job, reason)
+		}
+	}
+}
+
+func (s *Server) updateRemoteJob(ctx context.Context, job Job, state RemoteJobState) {
+	if err := s.Store.UpdateRemoteJob(ctx, job.ID, state); err != nil {
+		s.logf("job %s: record remote state: %v", job.ID, err)
+		return
+	}
+	if state.Status == JobStatusQueued && state.WaitReason != "" {
+		s.holdQueuedJob(ctx, job, state.WaitReason)
+	}
+	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
+		job.Status, job.Result = state.Status, state.Result
+		job.ExitCode = sql.NullInt64{Int64: int64(state.ExitCode), Valid: state.HasExit}
+		s.logJobEnd(job)
+	}
 }
 
 func (s *Server) ProcessWakes(ctx context.Context) error {

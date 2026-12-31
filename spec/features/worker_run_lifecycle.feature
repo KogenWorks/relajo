@@ -35,3 +35,20 @@ Feature: Worker run lifecycle
     Given an ended job with a known parent session
     When the runner processes wakes twice
     Then the parent session is woken once
+
+  Scenario: A held queued job says why it has not started
+    Given a capability with as many running local jobs as its maximum
+    And a queued local job for that capability
+    When the runner tries to dispatch the job
+    Then the job stays queued with a wait reason naming the capability
+
+  Scenario: A queued job is stopped by its id
+    Given a queued job
+    When it is stopped with the job command or the stop tool
+    Then the job is failed with the result "stopped"
+
+  Scenario: An unknown capability is refused before a job is queued
+    Given a capability that neither this machine nor a configured host offers
+    When a job or worker asks for it
+    Then the request fails naming the registered capabilities
+    And no job is queued

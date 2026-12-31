@@ -512,6 +512,28 @@ func (s *Store) SetJobWaitReason(ctx context.Context, id, reason string) error {
 	return err
 }
 
+func (s *Store) claimBlocker(ctx context.Context, host string, job Job) (string, error) {
+	limit, err := s.GetHostCapability(ctx, host, job.Capability)
+	if errors.Is(err, sql.ErrNoRows) {
+		limit, err = s.GetCapability(ctx, job.Capability)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Sprintf("capability %q is not registered on host %s", job.Capability, host), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var running int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE capability = ? AND status = ? AND host = ''`,
+		job.Capability, JobStatusRunning).Scan(&running); err != nil {
+		return "", err
+	}
+	if running < limit.MaxConcurrent {
+		return "", nil
+	}
+	return fmt.Sprintf("waiting for capacity: capability %q has %d of %d jobs running", job.Capability, running, limit.MaxConcurrent), nil
+}
+
 func (s *Store) ListQueuedLocalJobs(ctx context.Context) ([]Job, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT `+jobColumns+` FROM jobs

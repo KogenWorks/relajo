@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,13 +241,37 @@ func StopRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, jo
 	return err
 }
 
+func StopJobAnywhere(ctx context.Context, store *Store, cfg Config, sshRunner SSHRunner, id string) (Job, error) {
+	if _, err := store.ReapExpiredLeases(ctx); err != nil {
+		return Job{}, err
+	}
+	existing, err := store.GetJob(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, fmt.Errorf("job %q not found", id)
+	}
+	if err != nil {
+		return Job{}, err
+	}
+	if existing.Host != "" {
+		host, ok := cfg.Hosts[existing.Host]
+		if !ok || host.SSH == "" {
+			return Job{}, fmt.Errorf("host %q is not configured with ssh", existing.Host)
+		}
+		if err := StopRemoteJob(ctx, sshRunner, host, id); err != nil {
+			return Job{}, err
+		}
+	}
+	return store.StopJob(ctx, id)
+}
+
 type RemoteJobState struct {
-	ID        string
-	Status    string
-	HasExit   bool
-	ExitCode  int
-	Result    string
-	SessionID string
+	ID         string
+	Status     string
+	HasExit    bool
+	ExitCode   int
+	Result     string
+	SessionID  string
+	WaitReason string
 }
 
 func PollRemoteHostJobs(ctx context.Context, sshRunner SSHRunner, host HostConfig) (map[string]RemoteJobState, error) {
@@ -354,6 +379,8 @@ func ParseJobListMessage(msg string) (state RemoteJobState) {
 			state.Result = val
 		case "session_id":
 			state.SessionID = val
+		case "reason":
+			state.WaitReason = val
 		}
 	}
 	return state

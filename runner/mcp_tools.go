@@ -15,6 +15,7 @@ import (
 const (
 	toolSpawn            = "relajo_spawn"
 	toolStatus           = "relajo_status"
+	toolStop             = "relajo_stop"
 	toolMessage          = "relajo_message"
 	toolSessions         = "relajo_sessions"
 	defaultSessionsLimit = 20
@@ -64,6 +65,15 @@ func (m *MCPServer) tools() []mcpTool {
 				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn, checked in one call"},
 			},
 			call: m.status,
+		},
+		{
+			name: toolStop,
+			description: fmt.Sprintf("Stop a running or queued worker of any tier (%s), like `rel job stop`. Synchronous: ends its processes and returns the job id with its status.",
+				tiers),
+			parameters: []toolParameter{
+				{name: "id", kind: "string", description: "Job id returned by relajo_spawn", required: true},
+			},
+			call: m.stop,
 		},
 		{
 			name: toolMessage,
@@ -261,6 +271,14 @@ func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, err
 	return result.Text(), nil
 }
 
+func (m *MCPServer) stop(ctx context.Context, args map[string]any) (string, error) {
+	job, err := StopJobAnywhere(ctx, m.Store, m.Config, m.SSHRunner, stringArgument(args, "id"))
+	if err != nil {
+		return "", err
+	}
+	return describeJob(job), nil
+}
+
 func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, error) {
 	id := stringArgument(args, "id")
 	if _, err := m.Store.ReapExpiredLeases(ctx); err != nil {
@@ -382,8 +400,7 @@ func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
 	for _, job := range append(active, ended[:min(len(ended), recentJobsLimit)]...) {
 		line := compactJobHeader(job)
 		if job.Result != "" {
-			preview := []rune(strings.Join(strings.Fields(job.Result), " "))
-			line += fmt.Sprintf(" result=%q", string(preview[:min(len(preview), promptPreviewRunes)]))
+			line += fmt.Sprintf(" result=%q", singleLinePreview(job.Result, promptPreviewRunes))
 		}
 		lines = append(lines, line)
 	}
@@ -519,6 +536,11 @@ func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, e
 	return text, nil
 }
 
+func singleLinePreview(text string, limit int) string {
+	runes := []rune(strings.Join(strings.Fields(text), " "))
+	return string(runes[:min(len(runes), limit)])
+}
+
 func lastSeen(sess Session) int64 {
 	return max(sess.LastActivityAt, sess.LastEntryAt, sess.StartedAt, sess.CreatedAt)
 }
@@ -544,9 +566,8 @@ func (m *MCPServer) sessions(ctx context.Context, args map[string]any) (string, 
 	}
 	var lines []string
 	for _, sess := range sessions[:min(limit, len(sessions))] {
-		prompt := []rune(strings.Join(strings.Fields(sess.FirstPrompt), " "))
 		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s prompt=%q",
-			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, string(prompt[:min(len(prompt), promptPreviewRunes)])))
+			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, singleLinePreview(sess.FirstPrompt, promptPreviewRunes)))
 	}
 	return strings.Join(lines, "\n"), nil
 }

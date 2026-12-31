@@ -127,7 +127,38 @@ func (s Spawner) Route(ctx context.Context, capability, host string) (Route, err
 	if ValidHarness(route.Capability) {
 		return route, s.Store.EnsureCapability(ctx, route.Capability)
 	}
-	return Route{}, fmt.Errorf("capability %q is not registered on this machine or any configured host", route.Capability)
+	registered, err := s.registeredCapabilities(ctx, localName)
+	if err != nil {
+		return Route{}, err
+	}
+	return Route{}, fmt.Errorf("capability %q is not registered on this machine or any configured host (registered capabilities: %s)",
+		route.Capability, registered)
+}
+
+func (s Spawner) registeredCapabilities(ctx context.Context, localName string) (string, error) {
+	var names []string
+	for _, host := range []string{"", localName} {
+		local, err := s.Store.ListHostCapabilities(ctx, host)
+		if err != nil {
+			return "", err
+		}
+		for _, capability := range local {
+			names = append(names, capability.Name)
+		}
+	}
+	for name, host := range s.Config.Hosts {
+		if host.SSH == "" {
+			continue
+		}
+		for _, capability := range host.Capabilities {
+			names = append(names, fmt.Sprintf("%s (host %s)", capability, name))
+		}
+	}
+	if len(names) == 0 {
+		return "none", nil
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), ", "), nil
 }
 
 func (s *Store) EnsureCapability(ctx context.Context, name string) error {
