@@ -16,6 +16,7 @@ const (
 	HookPreToolUse       = "pre-tool-use"
 	HookPostToolUse      = "post-tool-use"
 	HookPreCompact       = "pre-compact"
+	HookPostCompact      = "post-compact"
 	HookStop             = "stop"
 	HookUserPromptSubmit = "user-prompt-submit"
 	HookPreInvocation    = "pre-invocation"
@@ -38,6 +39,7 @@ type HookInput struct {
 	Provider       string         `json:"provider,omitempty"`
 	CacheMode      string         `json:"cache_mode,omitempty"`
 	Prompt         string         `json:"prompt,omitempty"`
+	Source         string         `json:"source,omitempty"`
 	InputTokens    int64          `json:"input_tokens,omitempty"`
 	OutputTokens   int64          `json:"output_tokens,omitempty"`
 	ContextTokens  int64          `json:"context_tokens,omitempty"`
@@ -95,6 +97,7 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 		{"PreToolUse", "Bash", HookPreToolUse},
 		{"PostToolUse", "*", HookPostToolUse},
 		{"PreCompact", "", HookPreCompact},
+		{"SessionStart", "compact", HookPostCompact},
 		{"Stop", "", HookStop},
 		{"UserPromptSubmit", "", HookUserPromptSubmit},
 	}
@@ -342,10 +345,39 @@ func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, 
 	return store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false)
 }
 
+func HandlePostCompact(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, in HookInput, envSession string) ([]byte, error) {
+	sessID := in.EffectiveSessionID(envSession)
+	if store == nil || sessID == "" {
+		return nil, nil
+	}
+	reminder, err := BuildPostCompactionReminder(ctx, store, cfg, extractor, sessID, in.TranscriptPath)
+	if err != nil || reminder == "" {
+		return nil, err
+	}
+	eventName := "SessionStart"
+	if in.HookEventName != "" {
+		eventName = in.HookEventName
+	}
+	return json.Marshal(hookResponse{
+		HookSpecificOutput: additionalContextOutput{
+			HookEventName:     eventName,
+			AdditionalContext: reminder,
+		},
+	})
+}
+
 func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.Time) (string, error) {
 	if in.SessionID != "" {
 		if err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
 			return "", err
+		}
+		cfg, cfgErr := LoadConfig("")
+		if cfgErr == nil {
+			_, _ = ExtractSessionCommitments(ctx, store, cfg, nil, in.SessionID, ExtractCommitmentsOptions{
+				TranscriptPath: in.TranscriptPath,
+				Trigger:        "pre-compact",
+				Now:            now,
+			})
 		}
 	}
 	jobID, err := store.FindJobForSession(ctx, in.SessionID)
@@ -410,6 +442,52 @@ func HandleUserPromptSubmit(ctx context.Context, store *Store, in HookInput, env
 
 func HandlePreInvocation(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {
 	return deliverMessagesForHook(ctx, store, "PreInvocation", in.EffectiveSessionID(envSession))
+}
+
+func HandlePreTurnWithCommitments(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, eventName string, in HookInput, envSession string) ([]byte, error) {
+	sessID := in.EffectiveSessionID(envSession)
+	if store == nil || sessID == "" {
+		return nil, nil
+	}
+	var sections []string
+	sess, err := store.GetSession(ctx, sessID)
+	if err == nil {
+		transcriptPath := in.TranscriptPath
+		if transcriptPath == "" {
+			transcriptPath = sess.Transcript
+		}
+		if pending, _ := HasPendingCompactionInjection(sess, transcriptPath); pending {
+			reminder, remErr := BuildPostCompactionReminder(ctx, store, cfg, extractor, sessID, transcriptPath)
+			if remErr != nil {
+				return nil, remErr
+			}
+			if reminder != "" {
+				sections = append(sections, reminder)
+			}
+		} else if transcriptPath != "" {
+			_, _ = ExtractSessionCommitments(ctx, store, cfg, extractor, sessID, ExtractCommitmentsOptions{
+				TranscriptPath: transcriptPath,
+				Trigger:        "delta",
+				Now:            time.Now(),
+			})
+		}
+	}
+	msgs, err := store.TakeUndeliveredMessages(ctx, sessID)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) > 0 {
+		sections = append(sections, FormatMessages(msgs))
+	}
+	if len(sections) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(hookResponse{
+		HookSpecificOutput: additionalContextOutput{
+			HookEventName:     eventName,
+			AdditionalContext: strings.Join(sections, "\n"),
+		},
+	})
 }
 
 func HandleStopMessages(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {

@@ -19,6 +19,7 @@ const (
 	DefaultCacheMaxTokens          = int64(150000)
 	DefaultSummarizeDeltaBytes     = int64(32 * 1024)
 	DefaultSummarizeIdleMinutes    = 15
+	DefaultCommitmentDeltaBytes    = int64(32 * 1024)
 	DefaultEffort                  = "low"
 	DefaultWorkerTools             = "Bash,Read,Edit,Write"
 	DefaultWorkerSystemPrompt      = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
@@ -67,26 +68,29 @@ type CacheTTLConfig struct {
 }
 
 type Config struct {
-	Path                     string
-	DB                       string
-	AllowBypass              bool
-	WarnDepth                int
-	WarmAfterMinutes         int
-	SpoolBytes               int64
-	MinRemaining             float64
-	HasMinRemaining          bool
-	MinFreeDiskBytes         int64
-	MinFreeMemoryBytes       int64
-	MaxLocalModelMemoryBytes int64
-	CacheMaxTokens           int64
-	SummarizeDeltaBytes      int64
-	SummarizeIdleMinutes     int
-	SummarizerCommand        string
-	Prefer                   []string
-	Tiers                    map[string]Tier
-	Hosts                    map[string]HostConfig
-	Accounts                 map[string]AccountConfig
-	CacheTTLs                map[string]CacheTTLConfig
+	Path                       string
+	DB                         string
+	AllowBypass                bool
+	WarnDepth                  int
+	WarmAfterMinutes           int
+	SpoolBytes                 int64
+	MinRemaining               float64
+	HasMinRemaining            bool
+	MinFreeDiskBytes           int64
+	MinFreeMemoryBytes         int64
+	MaxLocalModelMemoryBytes   int64
+	CacheMaxTokens             int64
+	SummarizeDeltaBytes        int64
+	SummarizeIdleMinutes       int
+	SummarizerCommand          string
+	CommitmentDeltaBytes       int64
+	CommitmentExtractorCommand string
+	StandingOrdersPointers     []string
+	Prefer                     []string
+	Tiers                      map[string]Tier
+	Hosts                      map[string]HostConfig
+	Accounts                   map[string]AccountConfig
+	CacheTTLs                  map[string]CacheTTLConfig
 }
 
 func DefaultConfigPath() (string, error) {
@@ -123,6 +127,7 @@ func LoadConfig(path string) (Config, error) {
 		CacheMaxTokens:       DefaultCacheMaxTokens,
 		SummarizeDeltaBytes:  DefaultSummarizeDeltaBytes,
 		SummarizeIdleMinutes: DefaultSummarizeIdleMinutes,
+		CommitmentDeltaBytes: DefaultCommitmentDeltaBytes,
 		Tiers:                map[string]Tier{},
 		Hosts:                map[string]HostConfig{},
 		Accounts:             map[string]AccountConfig{},
@@ -329,6 +334,27 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					return cfg, fmt.Errorf("%s:%d: summarizer_command: %w", cfg.Path, lineNum, err)
 				}
 				cfg.SummarizerCommand = s
+			case "commitment_delta_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: commitment_delta_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n <= 0 {
+					return cfg, fmt.Errorf("%s:%d: commitment_delta_bytes must be positive, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.CommitmentDeltaBytes = n
+			case "commitment_extractor_command":
+				s, err := parseTOMLString(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: commitment_extractor_command: %w", cfg.Path, lineNum, err)
+				}
+				cfg.CommitmentExtractorCommand = s
+			case "standing_orders_pointers":
+				ptrs, err := parseTOMLStringArray(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: standing_orders_pointers: %w", cfg.Path, lineNum, err)
+				}
+				cfg.StandingOrdersPointers = ptrs
 			case "prefer":
 				names, err := parseTOMLStringArray(val)
 				if err != nil {

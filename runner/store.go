@@ -105,63 +105,67 @@ type Job struct {
 }
 
 type Session struct {
-	ID                        string
-	Namespace                 string
-	Harness                   string
-	Transcript                string
-	JobID                     string
-	ParentSessionID           string
-	Family                    string
-	Model                     string
-	Depth                     int
-	Host                      string
-	StartedAt                 int64
-	LastCheckedAt             int64
-	LastAction                string
-	LastEntryAt               int64
-	LastEntryCount            int
-	State                     string
-	StuckClearedAt            int64
-	StuckClearedCount         int
-	StuckClearedTime          int64
-	StuckNotifiedAt           int64
-	LastPingAt                int64
-	LastPingEntryCount        int
-	LastPingEntryAt           int64
-	StartedByRel              bool
-	PID                       sql.NullInt64
-	PGID                      sql.NullInt64
-	ProcStartTime             string
-	Cwd                       string
-	FirstPrompt               string
-	ExitedAt                  sql.NullInt64
-	LastCompactedAt           int64
-	IsBase                    bool
-	ForkedFrom                string
-	Kind                      string
-	RuntimeState              string
-	WakeupCount               int
-	CompactionCount           int
-	UserTurnCount             int
-	InputTokens               int64
-	OutputTokens              int64
-	ContextTokens             int64
-	Provider                  string
-	CacheMode                 string
-	ModelSwitchedAt           int64
-	PlannerExecutorSwitchedAt int64
-	Summary                   string
-	Outcome                   string
-	Pointers                  []string
-	SummaryOffset             int64
-	SummaryUpdatedAt          int64
-	SummaryNotifiedAt         int64
-	SummaryVersion            int
-	LastToolAt                int64
-	LastTurnStopAt            int64
-	LastActivityAt            int64
-	CreatedAt                 int64
-	UpdatedAt                 int64
+	ID                          string
+	Namespace                   string
+	Harness                     string
+	Transcript                  string
+	JobID                       string
+	ParentSessionID             string
+	Family                      string
+	Model                       string
+	Depth                       int
+	Host                        string
+	StartedAt                   int64
+	LastCheckedAt               int64
+	LastAction                  string
+	LastEntryAt                 int64
+	LastEntryCount              int
+	State                       string
+	StuckClearedAt              int64
+	StuckClearedCount           int
+	StuckClearedTime            int64
+	StuckNotifiedAt             int64
+	LastPingAt                  int64
+	LastPingEntryCount          int
+	LastPingEntryAt             int64
+	StartedByRel                bool
+	PID                         sql.NullInt64
+	PGID                        sql.NullInt64
+	ProcStartTime               string
+	Cwd                         string
+	FirstPrompt                 string
+	ExitedAt                    sql.NullInt64
+	LastCompactedAt             int64
+	IsBase                      bool
+	ForkedFrom                  string
+	Kind                        string
+	RuntimeState                string
+	WakeupCount                 int
+	CompactionCount             int
+	UserTurnCount               int
+	InputTokens                 int64
+	OutputTokens                int64
+	ContextTokens               int64
+	Provider                    string
+	CacheMode                   string
+	ModelSwitchedAt             int64
+	PlannerExecutorSwitchedAt   int64
+	Summary                     string
+	Outcome                     string
+	Pointers                    []string
+	SummaryOffset               int64
+	SummaryUpdatedAt            int64
+	SummaryNotifiedAt           int64
+	SummaryVersion              int
+	LastToolAt                  int64
+	LastTurnStopAt              int64
+	LastActivityAt              int64
+	CommitmentOffset            int64
+	CommitmentLine              int
+	LastInjectedCompactionCount int
+	LastInjectedCompactionAt    int64
+	CreatedAt                   int64
+	UpdatedAt                   int64
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -306,6 +310,10 @@ func migrateStore(db *sql.DB) error {
 			last_tool_at INTEGER NOT NULL DEFAULT 0,
 			last_turn_stop_at INTEGER NOT NULL DEFAULT 0,
 			last_activity_at INTEGER NOT NULL DEFAULT 0,
+			commitment_offset INTEGER NOT NULL DEFAULT 0,
+			commitment_line INTEGER NOT NULL DEFAULT 0,
+			last_injected_compaction_count INTEGER NOT NULL DEFAULT 0,
+			last_injected_compaction_at INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
@@ -376,6 +384,26 @@ func migrateStore(db *sql.DB) error {
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS commitments (
+			id TEXT PRIMARY KEY,
+			namespace TEXT NOT NULL DEFAULT 'default',
+			session_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'open',
+			verbatim TEXT NOT NULL,
+			topic TEXT NOT NULL DEFAULT '',
+			locator_path TEXT NOT NULL DEFAULT '',
+			locator_line INTEGER NOT NULL DEFAULT 0,
+			locator_offset INTEGER NOT NULL DEFAULT 0,
+			source_role TEXT NOT NULL DEFAULT 'user',
+			superseded_by TEXT NOT NULL DEFAULT '',
+			proof_type TEXT NOT NULL DEFAULT '',
+			proof_ref TEXT NOT NULL DEFAULT '',
+			proof_note TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_commitments_session_status ON commitments(session_id, status)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -501,6 +529,10 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"last_tool_at", `ALTER TABLE sessions ADD COLUMN last_tool_at INTEGER NOT NULL DEFAULT 0`},
 		{"last_turn_stop_at", `ALTER TABLE sessions ADD COLUMN last_turn_stop_at INTEGER NOT NULL DEFAULT 0`},
 		{"last_activity_at", `ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0`},
+		{"commitment_offset", `ALTER TABLE sessions ADD COLUMN commitment_offset INTEGER NOT NULL DEFAULT 0`},
+		{"commitment_line", `ALTER TABLE sessions ADD COLUMN commitment_line INTEGER NOT NULL DEFAULT 0`},
+		{"last_injected_compaction_count", `ALTER TABLE sessions ADD COLUMN last_injected_compaction_count INTEGER NOT NULL DEFAULT 0`},
+		{"last_injected_compaction_at", `ALTER TABLE sessions ADD COLUMN last_injected_compaction_at INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -1315,8 +1347,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			model_switched_at, planner_executor_switched_at,
 			summary, outcome, pointers_json, summary_offset, summary_updated_at,
 			summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
+			commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -1364,6 +1397,10 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_tool_at = CASE WHEN excluded.last_tool_at > sessions.last_tool_at THEN excluded.last_tool_at ELSE sessions.last_tool_at END,
 			last_turn_stop_at = CASE WHEN excluded.last_turn_stop_at > sessions.last_turn_stop_at THEN excluded.last_turn_stop_at ELSE sessions.last_turn_stop_at END,
 			last_activity_at = CASE WHEN excluded.last_activity_at > sessions.last_activity_at THEN excluded.last_activity_at ELSE sessions.last_activity_at END,
+			commitment_offset = CASE WHEN excluded.commitment_offset > sessions.commitment_offset THEN excluded.commitment_offset ELSE sessions.commitment_offset END,
+			commitment_line = CASE WHEN excluded.commitment_line > sessions.commitment_line THEN excluded.commitment_line ELSE sessions.commitment_line END,
+			last_injected_compaction_count = CASE WHEN excluded.last_injected_compaction_count > sessions.last_injected_compaction_count THEN excluded.last_injected_compaction_count ELSE sessions.last_injected_compaction_count END,
+			last_injected_compaction_at = CASE WHEN excluded.last_injected_compaction_at > sessions.last_injected_compaction_at THEN excluded.last_injected_compaction_at ELSE sessions.last_injected_compaction_at END,
 			updated_at = excluded.updated_at`,
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
@@ -1377,6 +1414,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.ModelSwitchedAt, sess.PlannerExecutorSwitchedAt,
 		sess.Summary, sess.Outcome, string(pointersJSON), sess.SummaryOffset, sess.SummaryUpdatedAt,
 		sess.SummaryNotifiedAt, sess.SummaryVersion, sess.LastToolAt, sess.LastTurnStopAt, sess.LastActivityAt,
+		sess.CommitmentOffset, sess.CommitmentLine, sess.LastInjectedCompactionCount, sess.LastInjectedCompactionAt,
 		now, now,
 	)
 	if err != nil {
@@ -1397,6 +1435,7 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	model_switched_at, planner_executor_switched_at,
 	summary, outcome, pointers_json, summary_offset, summary_updated_at,
 	summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
+	commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
 	created_at, updated_at`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
@@ -1416,6 +1455,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.ModelSwitchedAt, &sess.PlannerExecutorSwitchedAt,
 		&sess.Summary, &sess.Outcome, &pointersJSON, &sess.SummaryOffset, &sess.SummaryUpdatedAt,
 		&sess.SummaryNotifiedAt, &sess.SummaryVersion, &sess.LastToolAt, &sess.LastTurnStopAt, &sess.LastActivityAt,
+		&sess.CommitmentOffset, &sess.CommitmentLine, &sess.LastInjectedCompactionCount, &sess.LastInjectedCompactionAt,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
 	sess.StartedByRel = startedByRel != 0

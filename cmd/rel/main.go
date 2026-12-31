@@ -87,6 +87,7 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
+	root.AddCommand(commitmentCmd(opts))
 	root.AddCommand(reviewCmd(opts))
 	root.AddCommand(checkCmd(opts))
 	root.AddCommand(serveCmd(opts))
@@ -1202,7 +1203,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 	}
 
 	runCmd := &cobra.Command{
-		Use:   "run <pre-tool-use|post-tool-use|pre-compact|stop|user-prompt-submit|pre-invocation>",
+		Use:   "run <pre-tool-use|post-tool-use|pre-compact|post-compact|stop|user-prompt-submit|pre-invocation>",
 		Short: "Run a hook handler reading JSON from stdin",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1220,13 +1221,38 @@ func hookCmd(opts *appOpts) *cobra.Command {
 			envSession := os.Getenv("RELAJO_SESSION")
 			switch event {
 			case runner.HookSessionStart:
-				_, _, store, err := opts.openEnv()
+				cfg, _, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
 				if err := runner.HandleSessionStart(cmd.Context(), store, in, envSession); err != nil {
 					return opts.fail("hook", err.Error())
+				}
+				if in.Source == "compact" {
+					out, err := runner.HandlePostCompact(cmd.Context(), store, cfg, nil, in, envSession)
+					if err != nil {
+						return opts.fail("hook", err.Error())
+					}
+					if len(out) > 0 {
+						_, err = fmt.Fprintln(opts.out, string(out))
+						return err
+					}
+				}
+				return nil
+			case runner.HookPostCompact:
+				cfg, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				out, err := runner.HandlePostCompact(cmd.Context(), store, cfg, nil, in, envSession)
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if len(out) > 0 {
+					_, err = fmt.Fprintln(opts.out, string(out))
+					return err
 				}
 				return nil
 			case runner.HookSessionEnd:
@@ -1290,13 +1316,13 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookUserPromptSubmit:
-				_, _, store, err := opts.openEnv()
+				cfg, _, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
-				out, err := runner.HandleUserPromptSubmit(cmd.Context(), store, in, envSession)
+				out, err := runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "UserPromptSubmit", in, envSession)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1306,13 +1332,13 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookPreInvocation:
-				_, _, store, err := opts.openEnv()
+				cfg, _, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
-				out, err := runner.HandlePreInvocation(cmd.Context(), store, in, envSession)
+				out, err := runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "PreInvocation", in, envSession)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
