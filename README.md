@@ -1,8 +1,43 @@
 # Relajo
 
-Relajo is a tool for running and tracking coding agent sessions on your own machines: one Go binary, `rel`, and a library.
+Relajo is a local-first tool for running, delegating and tracking AI agent sessions across harnesses (Claude Code, Codex, Antigravity) and your own machines, for any kind of work: one Go binary, `rel`, and a library.
 
-It is early and not ready for use. There is nothing to install yet.
+It is at an early stage: expect rough edges and breaking changes.
+
+## Quickstart
+
+1. Install from source. This needs Go 1.27.2; make sure `$(go env GOPATH)/bin` is on your `PATH`.
+
+   ```sh
+   git clone https://github.com/KogenWorks/relajo
+   cd relajo
+   go install ./cmd/rel
+   ```
+
+2. Set up this machine. Preview first if you like.
+
+   ```sh
+   rel init --dry-run
+   rel init
+   ```
+
+   `rel init` writes a default `~/.config/relajo/config.toml` (an existing one is kept), probes this host, and for each harness found on `PATH` registers the Relajo MCP server. It also installs hooks for Claude Code and Antigravity; `rel` has no Codex hooks. A harness config file is backed up next to the original before it is changed. It then indexes existing sessions and prints a readiness summary. Running it again is safe.
+
+3. Verify, then chat in your harness as you normally do.
+
+   ```sh
+   rel sessions list
+   ```
+
+### More machines (optional)
+
+Install `rel` on each machine, then name the others in `~/.config/relajo/config.toml`:
+
+```toml
+[hosts.studio]
+ssh = "you@studio.local"
+capabilities = ["ollama"]
+```
 
 ## Development
 

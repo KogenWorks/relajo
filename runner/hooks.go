@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -183,26 +186,32 @@ func installNamedHook(settingsPath, relBin, dbPath string, desired []hookSpec) e
 	if err != nil {
 		return err
 	}
+	if err := mergeNamedHook(root, relBin, dbPath, desired); err != nil {
+		return err
+	}
+	return writeHookSettings(settingsPath, root)
+}
+
+func mergeNamedHook(root map[string]any, relBin, dbPath string, desired []hookSpec) error {
 	events := map[string]any{}
 	for _, d := range desired {
 		events[d.eventName] = []claudeHookDef{{Type: "command", Command: hookCommand(relBin, dbPath, d.subcmd)}}
 	}
 	root[relNamedHook] = events
-	removeMatcherStyleRelHooks(root, desired)
-	return writeHookSettings(settingsPath, root)
+	return removeMatcherStyleRelHooks(root, relBin, desired)
 }
 
-func removeMatcherStyleRelHooks(root map[string]any, desired []hookSpec) {
-	hooksMap, ok := root["hooks"].(map[string]any)
-	if !ok {
-		return
+func removeMatcherStyleRelHooks(root map[string]any, relBin string, desired []hookSpec) error {
+	hooksMap, err := objectAt(root, "hooks")
+	if err != nil || len(hooksMap) == 0 {
+		return err
 	}
 	for _, d := range desired {
 		rawList, ok := hooksMap[d.eventName].([]any)
 		if !ok {
 			continue
 		}
-		kept := withoutRelHookEntries(rawList, d.subcmd)
+		kept := replaceRelHooks(rawList, relBin, d.subcmd, nil)
 		if len(kept) == 0 {
 			delete(hooksMap, d.eventName)
 		} else {
@@ -212,16 +221,75 @@ func removeMatcherStyleRelHooks(root map[string]any, desired []hookSpec) {
 	if len(hooksMap) == 0 {
 		delete(root, "hooks")
 	}
+	return nil
 }
 
-func withoutRelHookEntries(entries []any, subcmd string) []any {
+func objectAt(root map[string]any, key string) (map[string]any, error) {
+	raw, present := root[key]
+	if !present || raw == nil {
+		return map[string]any{}, nil
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%q: got %T, want an object", key, raw)
+	}
+	return object, nil
+}
+
+func replaceRelHooks(entries []any, relBin, subcmd string, replacement *claudeHookEntry) []any {
 	var kept []any
+	placed := replacement == nil
 	for _, item := range entries {
-		if !isRelHookEntry(item, subcmd) {
+		entry, ok := item.(map[string]any)
+		if !ok {
 			kept = append(kept, item)
+			continue
+		}
+		hooks, _ := entry["hooks"].([]any)
+		var others []any
+		for _, hook := range hooks {
+			if !isRelHook(hook, relBin, subcmd) {
+				others = append(others, hook)
+			}
+		}
+		switch {
+		case len(others) == len(hooks):
+			kept = append(kept, item)
+		case len(others) > 0:
+			trimmed := maps.Clone(entry)
+			trimmed["hooks"] = others
+			kept = append(kept, trimmed)
+		case !placed:
+			kept = append(kept, *replacement)
+			placed = true
 		}
 	}
+	if !placed {
+		kept = append(kept, *replacement)
+	}
 	return kept
+}
+
+func isRelHook(hook any, relBin, subcmd string) bool {
+	m, ok := hook.(map[string]any)
+	if !ok {
+		return false
+	}
+	command, _ := m["command"].(string)
+	if !strings.HasSuffix(command, " hook run "+subcmd) {
+		return false
+	}
+	program := filepath.Base(commandProgram(command))
+	return program == "rel" || program == filepath.Base(relBin)
+}
+
+func commandProgram(command string) string {
+	if quoted, found := strings.CutPrefix(command, "'"); found {
+		program, _, _ := strings.Cut(quoted, "'")
+		return program
+	}
+	program, _, _ := strings.Cut(command, " ")
+	return program
 }
 
 func resolveRelBin(relBin string) (string, error) {
@@ -241,29 +309,51 @@ func hookCommand(relBin, dbPath, subcmd string) string {
 }
 
 func readHookSettings(settingsPath string) (map[string]any, error) {
-	root := map[string]any{}
 	data, err := os.ReadFile(settingsPath)
-	if os.IsNotExist(err) || (err == nil && len(strings.TrimSpace(string(data))) == 0) {
-		return root, nil
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	return parseHookSettings(settingsPath, data)
+}
+
+func parseHookSettings(settingsPath string, data []byte) (map[string]any, error) {
+	root := map[string]any{}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return root, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", settingsPath, err)
 	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse %s: got content after the JSON object, want end of file", settingsPath)
+	}
+	if root == nil {
+		return nil, fmt.Errorf("parse %s: got null, want an object", settingsPath)
+	}
 	return root, nil
+}
+
+func encodeHookSettings(root map[string]any) ([]byte, error) {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(root); err != nil {
+		return nil, err
+	}
+	return encoded.Bytes(), nil
 }
 
 func writeHookSettings(settingsPath string, root map[string]any) error {
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(root, "", "  ")
+	encoded, err := encodeHookSettings(root)
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
 	return os.WriteFile(settingsPath, encoded, 0o644)
 }
 
@@ -284,54 +374,29 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 	if err != nil {
 		return err
 	}
-
-	hooksMap := map[string]any{}
-	if existing, ok := root["hooks"].(map[string]any); ok {
-		for k, v := range existing {
-			hooksMap[k] = v
-		}
+	if err := mergeProjectHooks(root, relBin, dbPath, desired); err != nil {
+		return err
 	}
-
-	for _, d := range desired {
-		rawList, _ := hooksMap[d.eventName].([]any)
-		kept := withoutRelHookEntries(rawList, d.subcmd)
-		kept = append(kept, claudeHookEntry{
-			Matcher: d.matcher,
-			Hooks: []claudeHookDef{
-				{
-					Type:    "command",
-					Command: hookCommand(relBin, dbPath, d.subcmd),
-				},
-			},
-		})
-		hooksMap[d.eventName] = kept
-	}
-
-	root["hooks"] = hooksMap
 	return writeHookSettings(settingsPath, root)
 }
 
-func isRelHookEntry(item any, subcmd string) bool {
-	m, ok := item.(map[string]any)
-	if !ok {
-		return false
+func mergeProjectHooks(root map[string]any, relBin, dbPath string, desired []hookSpec) error {
+	hooksMap, err := objectAt(root, "hooks")
+	if err != nil {
+		return err
 	}
-	rawHooks, ok := m["hooks"].([]any)
-	if !ok || len(rawHooks) == 0 {
-		return false
-	}
-	needle := "hook run " + subcmd
-	for _, h := range rawHooks {
-		hm, ok := h.(map[string]any)
-		if !ok {
-			continue
+	for _, d := range desired {
+		rawList, ok := hooksMap[d.eventName].([]any)
+		if !ok && hooksMap[d.eventName] != nil {
+			return fmt.Errorf("hooks.%s: got %T, want a list", d.eventName, hooksMap[d.eventName])
 		}
-		cmd, _ := hm["command"].(string)
-		if strings.Contains(cmd, needle) {
-			return true
-		}
+		hooksMap[d.eventName] = replaceRelHooks(rawList, relBin, d.subcmd, &claudeHookEntry{
+			Matcher: d.matcher,
+			Hooks:   []claudeHookDef{{Type: "command", Command: hookCommand(relBin, dbPath, d.subcmd)}},
+		})
 	}
-	return false
+	root["hooks"] = hooksMap
+	return nil
 }
 
 func HandlePreToolUse(in HookInput, role string) ([]byte, error) {

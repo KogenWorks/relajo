@@ -22,6 +22,20 @@ import (
 
 var version = "dev"
 
+const rootDescription = `rel is a local-first tool for running, delegating and tracking AI agent
+sessions across harnesses (Claude Code, Codex, Antigravity) and your own
+machines, for any kind of work.
+
+It is at an early stage: expect rough edges and breaking changes.
+
+Quickstart:
+  1. Install from source, in a clone of the repository:  go install ./cmd/rel
+  2. Set up this machine:  rel init  (preview with rel init --dry-run)
+  3. Check it:  rel sessions list, then chat in your harness as usual
+
+Optional, for more machines: add [hosts.<name>] sections with ssh and
+capabilities to ~/.config/relajo/config.toml.`
+
 type appOpts struct {
 	dbPath    string
 	namespace string
@@ -78,7 +92,8 @@ func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ..
 func command(opts *appOpts) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "rel",
-		Short:         "Run and track coding agent sessions",
+		Short:         "Run, delegate and track AI agent sessions across harnesses and your own machines",
+		Long:          rootDescription,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -125,32 +140,21 @@ func versionCmd(opts *appOpts) *cobra.Command {
 	}
 }
 
-func reportHostSnapshot(opts *appOpts, snap runner.HostSnapshot, caps []runner.Capability) error {
-	r := opts.report(opts.out)
+func addHostSnapshotNotes(r *runner.Report, snap runner.HostSnapshot, caps []runner.Capability) {
 	r.Note("host:"+snap.Host, fmt.Sprintf("os=%s arch=%s cpu_cores=%d total_memory_bytes=%d free_disk_bytes=%d agent_clis=%s runtimes=%s probed_at=%d",
 		snap.OS, snap.Arch, snap.CPUCores, snap.TotalMemoryBytes, snap.FreeDiskBytes,
 		strings.Join(snap.AgentCLIs, ","), strings.Join(snap.Runtimes, ","), snap.ProbedAt))
 	for _, c := range caps {
 		r.Note("capability:"+c.Host+":"+c.Name, fmt.Sprintf("host=%s max=%d", c.Host, c.MaxConcurrent))
 	}
-	return r.Flush()
 }
 
-func runHostProbe(cmd *cobra.Command, opts *appOpts, hostName string, initConfig bool) error {
+func runHostProbe(cmd *cobra.Command, opts *appOpts, hostName string) error {
 	cfg, _, store, err := opts.openEnv()
 	if err != nil {
 		return opts.fail("host", err.Error())
 	}
 	defer store.Close()
-	if initConfig {
-		if _, err := runner.InitConfigFile(cfg.Path); err != nil {
-			return opts.fail("init", err.Error())
-		}
-		cfg, err = runner.LoadConfig(cfg.Path)
-		if err != nil {
-			return opts.fail("init", err.Error())
-		}
-	}
 	prober := runner.HostProber{Host: hostName}
 	snap, err := prober.Probe(cmd.Context())
 	if err != nil {
@@ -160,21 +164,9 @@ func runHostProbe(cmd *cobra.Command, opts *appOpts, hostName string, initConfig
 	if err != nil {
 		return opts.fail("host:"+snap.Host, err.Error())
 	}
-	return reportHostSnapshot(opts, snap, caps)
-}
-
-func initCmd(opts *appOpts) *cobra.Command {
-	var hostName string
-	cmd := &cobra.Command{
-		Use:   "init",
-		Short: "Initialize default configuration and probe host capabilities",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runHostProbe(cmd, opts, hostName, true)
-		},
-	}
-	cmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
-	return cmd
+	r := opts.report(opts.out)
+	addHostSnapshotNotes(r, snap, caps)
+	return r.Flush()
 }
 
 func hostCmd(opts *appOpts) *cobra.Command {
@@ -188,7 +180,7 @@ func hostCmd(opts *appOpts) *cobra.Command {
 		Short: "Probe this host and refresh its capability snapshot",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runHostProbe(cmd, opts, hostName, false)
+			return runHostProbe(cmd, opts, hostName)
 		},
 	}
 	probeCmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
