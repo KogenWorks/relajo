@@ -31,7 +31,7 @@ It is at an early stage: expect rough edges and breaking changes.
 
 ### Workers
 
-The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo_message` and `relajo_sessions`. A tier needs no `capability` to run on this machine. Without a running service, each spawned job gets its own detached executor. From a shell:
+The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo_message` and `relajo_sessions`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
 
 ```sh
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"

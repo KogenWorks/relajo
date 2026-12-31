@@ -268,6 +268,11 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			_, _ = store.ReapExpiredLeases(cmd.Context())
 
 			_, capErr := store.GetLocalCapability(cmd.Context(), capName)
+			if errors.Is(capErr, sql.ErrNoRows) && runner.ValidHarness(capName) {
+				if _, offeredRemotely := runner.FindHostForCapability(cfg, capName); !offeredRemotely {
+					capErr = store.EnsureCapability(cmd.Context(), capName)
+				}
+			}
 			if capErr != nil {
 				if !errors.Is(capErr, sql.ErrNoRows) {
 					return opts.fail("job", capErr.Error())
@@ -311,7 +316,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			}
 
 			if capName == runner.DefaultLocalCapability {
-				if err := store.EnsureDefaultCapability(cmd.Context()); err != nil {
+				if err := store.EnsureCapability(cmd.Context(), capName); err != nil {
 					return opts.fail("job", err.Error())
 				}
 			}

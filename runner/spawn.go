@@ -116,7 +116,7 @@ func (s Spawner) Route(ctx context.Context, capability, host string) (Route, err
 	case !errors.Is(err, sql.ErrNoRows):
 		return Route{}, err
 	case route.Capability == DefaultLocalCapability:
-		return route, s.Store.EnsureDefaultCapability(ctx)
+		return route, s.Store.EnsureCapability(ctx, route.Capability)
 	}
 	if host == "" {
 		if found, ok := FindHostForCapability(s.Config, route.Capability); ok {
@@ -124,13 +124,16 @@ func (s Spawner) Route(ctx context.Context, capability, host string) (Route, err
 			return route, nil
 		}
 	}
+	if ValidHarness(route.Capability) {
+		return route, s.Store.EnsureCapability(ctx, route.Capability)
+	}
 	return Route{}, fmt.Errorf("capability %q is not registered on this machine or any configured host", route.Capability)
 }
 
-func (s *Store) EnsureDefaultCapability(ctx context.Context) error {
-	_, err := s.GetLocalCapability(ctx, DefaultLocalCapability)
+func (s *Store) EnsureCapability(ctx context.Context, name string) error {
+	_, err := s.GetLocalCapability(ctx, name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.AddCapability(ctx, DefaultLocalCapability, runtime.NumCPU())
+		return s.AddCapability(ctx, name, runtime.NumCPU())
 	}
 	return err
 }

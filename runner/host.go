@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -318,9 +320,19 @@ func SaveHostProbe(ctx context.Context, store *Store, cfg Config, snap HostSnaps
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	declaredLimits := cfg.Hosts[snap.Host].CapabilityLimits
 	out := make([]Capability, 0, len(names))
 	for _, name := range names {
 		limit := desired[name]
+		if _, declared := declaredLimits[name]; !declared {
+			existing, err := store.GetHostCapability(ctx, snap.Host, name)
+			switch {
+			case err == nil:
+				limit = existing.MaxConcurrent
+			case !errors.Is(err, sql.ErrNoRows):
+				return nil, err
+			}
+		}
 		if err := store.AddHostCapability(ctx, snap.Host, name, limit); err != nil {
 			return nil, err
 		}

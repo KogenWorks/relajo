@@ -483,6 +483,12 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 	if err := scanner.Err(); err != nil {
 		return cfg, err
 	}
+	for name, t := range cfg.Tiers {
+		if t.Capability == "" {
+			t.Capability = t.Harness
+			cfg.Tiers[name] = t
+		}
+	}
 	agyCount := 0
 	for name, a := range cfg.Accounts {
 		if a.Harness == "" {

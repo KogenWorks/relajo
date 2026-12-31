@@ -486,3 +486,44 @@ func TestHostScopedCapabilityClaimRespectsHostLimit(t *testing.T) {
 		t.Fatalf("ClaimJobForHost j2 on other-host = nil, want claimed")
 	}
 }
+
+func TestSaveHostProbeKeepsCustomLimitsAndAppliesDeclaredOnes(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	cfg := Config{Hosts: map[string]HostConfig{"alpha": {Capabilities: []string{"gpu"}, CapabilityLimits: map[string]int{"build": 2}}}}
+	for _, name := range []string{"gpu", "build", "ollama"} {
+		if err := store.AddHostCapability(ctx, "alpha", name, 7); err != nil {
+			t.Fatalf("AddHostCapability(%s): %v", name, err)
+		}
+	}
+	if _, err := SaveHostProbe(ctx, store, cfg, HostSnapshot{Host: "alpha", Runtimes: []string{"ollama"}}); err != nil {
+		t.Fatalf("SaveHostProbe: %v", err)
+	}
+	cases := []struct {
+		name string
+		want int
+	}{
+		{"gpu", 7},
+		{"build", 2},
+		{"ollama", 7},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := store.GetHostCapability(ctx, "alpha", tc.name)
+			if err != nil {
+				t.Fatalf("GetHostCapability: %v", err)
+			}
+			if c.MaxConcurrent != tc.want {
+				t.Fatalf("host alpha capability %s has limit %d after probe; expected %d", tc.name, c.MaxConcurrent, tc.want)
+			}
+		})
+	}
+}

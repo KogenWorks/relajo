@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,6 +130,9 @@ func (s *firstRunSetup) planLocalState() {
 		s.fail("config", err)
 	}
 	s.report.Note("host", "would probe host capabilities and save the snapshot")
+	for _, harness := range configuredHarnesses(cfg) {
+		s.report.Note("capability:"+harness, "would register if missing")
+	}
 }
 
 func (s *firstRunSetup) setUpLocalState(ctx context.Context) {
@@ -164,6 +168,35 @@ func (s *firstRunSetup) setUpLocalState(ctx context.Context) {
 		return
 	}
 	addHostSnapshotNotes(s.report, snap, caps)
+	s.registerHarnessCapabilities(ctx, cfg, store)
+}
+
+func (s *firstRunSetup) registerHarnessCapabilities(ctx context.Context, cfg runner.Config, store *runner.Store) {
+	for _, harness := range configuredHarnesses(cfg) {
+		path := "capability:" + harness
+		if err := store.EnsureCapability(ctx, harness); err != nil {
+			s.fail(path, err)
+			continue
+		}
+		capability, err := store.GetLocalCapability(ctx, harness)
+		if err != nil {
+			s.fail(path, err)
+			continue
+		}
+		s.report.Note(path, fmt.Sprintf("max=%d", capability.MaxConcurrent))
+	}
+}
+
+func configuredHarnesses(cfg runner.Config) []string {
+	var configured []string
+	for _, harness := range []string{runner.HarnessClaude, runner.HarnessCodex, runner.HarnessAgy} {
+		_, lookErr := exec.LookPath(harness)
+		usedByTier := slices.ContainsFunc(cfg.TierNames(), func(name string) bool { return cfg.Tiers[name].Harness == harness })
+		if lookErr == nil || usedByTier {
+			configured = append(configured, harness)
+		}
+	}
+	return configured
 }
 
 func (s *firstRunSetup) wireHarness(harness string) {
