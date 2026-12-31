@@ -1507,3 +1507,50 @@ func (s *Store) ListOpenPromises(ctx context.Context, jobID string) ([]Promise, 
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) ListPromises(ctx context.Context, jobID string) ([]Promise, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, namespace, session_id, job_id, status, body, created_at, updated_at
+		FROM promises
+		WHERE job_id = ?
+		ORDER BY created_at ASC, rowid ASC`,
+		jobID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Promise
+	for rows.Next() {
+		var p Promise
+		if err := rows.Scan(&p.ID, &p.Namespace, &p.SessionID, &p.JobID, &p.Status, &p.Body, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListJobSessions(ctx context.Context, jobID string) ([]Session, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT `+sessionColumns+`
+		FROM sessions
+		WHERE job_id = ?
+		   OR id = (SELECT session_id FROM jobs WHERE id = ? AND session_id != '')
+		ORDER BY created_at ASC, rowid ASC`,
+		jobID, jobID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}

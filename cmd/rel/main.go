@@ -84,6 +84,7 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
+	root.AddCommand(reviewCmd(opts))
 	root.AddCommand(checkCmd(opts))
 	root.AddCommand(serveCmd(opts))
 	root.AddCommand(mcpCmd(opts))
@@ -347,7 +348,34 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	jc.AddCommand(addCmd, listCmd, stopCmd)
+	artifactCmd := &cobra.Command{
+		Use:   "artifact <job id> <path>",
+		Short: "Save a copy of a file or diff for blind review",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			jobID, srcPath := args[0], args[1]
+			_, dbPath, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			defer store.Close()
+			if _, err := store.GetJob(cmd.Context(), jobID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(jobID, "job not found")
+				}
+				return opts.fail(jobID, err.Error())
+			}
+			name, err := runner.SaveJobArtifact(dbPath, jobID, srcPath)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(jobID, "artifact="+name)
+			return r.Flush()
+		},
+	}
+
+	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd)
 	return jc
 }
 
@@ -1410,6 +1438,98 @@ func promiseCmd(opts *appOpts) *cobra.Command {
 
 	pc.AddCommand(addCmd, doneCmd)
 	return pc
+}
+
+func reviewCmd(opts *appOpts) *cobra.Command {
+	var jobID, harness string
+	var printOnly bool
+	cmd := &cobra.Command{
+		Use:   "review --job <id> --harness <claude|codex|agy>",
+		Short: "Review a job blind with a different model family",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if jobID == "" {
+				return opts.fail("review", "job id is required")
+			}
+			if !runner.ValidHarness(harness) {
+				return opts.fail(jobID, fmt.Sprintf("unsupported harness %q", harness))
+			}
+			cfg, dbPath, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			_, err = store.GetJob(cmd.Context(), jobID)
+			if err != nil {
+				_ = store.Close()
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(jobID, "job not found")
+				}
+				return opts.fail(jobID, err.Error())
+			}
+			sessions, err := store.ListJobSessions(cmd.Context(), jobID)
+			if err != nil {
+				_ = store.Close()
+				return opts.fail(jobID, err.Error())
+			}
+			promises, err := store.ListPromises(cmd.Context(), jobID)
+			if err != nil {
+				_ = store.Close()
+				return opts.fail(jobID, err.Error())
+			}
+			_ = store.Close()
+			artifacts, err := runner.ListJobArtifacts(dbPath, jobID)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			var missing []string
+			if len(sessions) == 0 {
+				missing = append(missing, "worker session")
+			}
+			if len(artifacts) == 0 {
+				missing = append(missing, "artifact")
+			}
+			if len(promises) == 0 {
+				missing = append(missing, "promise")
+			}
+			if len(missing) > 0 {
+				return opts.fail(jobID, "review refused: missing "+strings.Join(missing, ", "))
+			}
+			if err := runner.CheckReviewFamily(harness, sessions); err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			prompt := runner.BuildReviewPrompt(promises, artifacts)
+			if printOnly {
+				_, err := io.WriteString(opts.out, prompt)
+				return err
+			}
+			hc, err := runner.BuildReviewCommand(harness, prompt, cfg)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			reviewDir, err := runner.PrepareReviewDir(dbPath, jobID, artifacts)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
+			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+			execCmd.Dir = reviewDir
+			execCmd.Env = runner.BlindReviewEnviron(os.Environ(), hc.Env)
+			execCmd.Stdin = os.Stdin
+			execCmd.Stdout = opts.out
+			execCmd.Stderr = opts.errOut
+			runErr := execCmd.Run()
+			cleanErr := os.RemoveAll(reviewDir)
+			if runErr != nil || cleanErr != nil {
+				return opts.fail(jobID, errors.Join(runErr, cleanErr).Error())
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&jobID, "job", "", "job id to review")
+	cmd.Flags().StringVar(&harness, "harness", "", "reviewer harness (claude, codex, agy)")
+	cmd.Flags().BoolVar(&printOnly, "print", false, "print review prompt without starting reviewer")
+	_ = cmd.MarkFlagRequired("job")
+	_ = cmd.MarkFlagRequired("harness")
+	return cmd
 }
 
 func run(args []string, out, errOut io.Writer) int {
