@@ -77,6 +77,8 @@ func command(opts *appOpts) *cobra.Command {
 	root.PersistentFlags().BoolVar(&opts.jsonl, "jsonl", false, "emit findings as JSON Lines")
 
 	root.AddCommand(versionCmd(opts))
+	root.AddCommand(initCmd(opts))
+	root.AddCommand(hostCmd(opts))
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
 	root.AddCommand(sessionCmd(opts))
@@ -104,12 +106,84 @@ func versionCmd(opts *appOpts) *cobra.Command {
 	}
 }
 
+func reportHostSnapshot(opts *appOpts, snap runner.HostSnapshot, caps []runner.Capability) error {
+	r := opts.report(opts.out)
+	r.Note("host:"+snap.Host, fmt.Sprintf("os=%s arch=%s cpu_cores=%d total_memory_bytes=%d free_disk_bytes=%d agent_clis=%s runtimes=%s probed_at=%d",
+		snap.OS, snap.Arch, snap.CPUCores, snap.TotalMemoryBytes, snap.FreeDiskBytes,
+		strings.Join(snap.AgentCLIs, ","), strings.Join(snap.Runtimes, ","), snap.ProbedAt))
+	for _, c := range caps {
+		r.Note("capability:"+c.Host+":"+c.Name, fmt.Sprintf("host=%s max=%d", c.Host, c.MaxConcurrent))
+	}
+	return r.Flush()
+}
+
+func runHostProbe(cmd *cobra.Command, opts *appOpts, hostName string, initConfig bool) error {
+	cfg, _, store, err := opts.openEnv()
+	if err != nil {
+		return opts.fail("host", err.Error())
+	}
+	defer store.Close()
+	if initConfig {
+		if _, err := runner.InitConfigFile(cfg.Path); err != nil {
+			return opts.fail("init", err.Error())
+		}
+		cfg, err = runner.LoadConfig(cfg.Path)
+		if err != nil {
+			return opts.fail("init", err.Error())
+		}
+	}
+	prober := runner.HostProber{Host: hostName}
+	snap, err := prober.Probe(cmd.Context())
+	if err != nil {
+		return opts.fail("host", err.Error())
+	}
+	caps, err := runner.SaveHostProbe(cmd.Context(), store, cfg, snap)
+	if err != nil {
+		return opts.fail("host:"+snap.Host, err.Error())
+	}
+	return reportHostSnapshot(opts, snap, caps)
+}
+
+func initCmd(opts *appOpts) *cobra.Command {
+	var hostName string
+	cmd := &cobra.Command{
+		Use:   "init",
+		Short: "Initialize default configuration and probe host capabilities",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runHostProbe(cmd, opts, hostName, true)
+		},
+	}
+	cmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
+	return cmd
+}
+
+func hostCmd(opts *appOpts) *cobra.Command {
+	hc := &cobra.Command{
+		Use:   "host",
+		Short: "Inspect and probe host capabilities",
+	}
+	var hostName string
+	probeCmd := &cobra.Command{
+		Use:   "probe",
+		Short: "Probe this host and refresh its capability snapshot",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runHostProbe(cmd, opts, hostName, false)
+		},
+	}
+	probeCmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
+	hc.AddCommand(probeCmd)
+	return hc
+}
+
 func capabilityCmd(opts *appOpts) *cobra.Command {
 	capCmd := &cobra.Command{
 		Use:   "capability",
 		Short: "Manage worker capabilities",
 	}
 	var maxConcurrent int
+	var hostName string
 	addCmd := &cobra.Command{
 		Use:   "add <name>",
 		Short: "Add or update a capability",
@@ -124,15 +198,20 @@ func capabilityCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("capability:"+name, err.Error())
 			}
 			defer store.Close()
-			if err := store.AddCapability(cmd.Context(), name, maxConcurrent); err != nil {
+			if err := store.AddHostCapability(cmd.Context(), hostName, name, maxConcurrent); err != nil {
 				return opts.fail("capability:"+name, err.Error())
 			}
 			r := opts.report(opts.out)
-			r.Note("capability:"+name, fmt.Sprintf("max=%d", maxConcurrent))
+			if hostName != "" {
+				r.Note("capability:"+hostName+":"+name, fmt.Sprintf("host=%s max=%d", hostName, maxConcurrent))
+			} else {
+				r.Note("capability:"+name, fmt.Sprintf("max=%d", maxConcurrent))
+			}
 			return r.Flush()
 		},
 	}
 	addCmd.Flags().IntVar(&maxConcurrent, "max", 0, "maximum concurrent jobs")
+	addCmd.Flags().StringVar(&hostName, "host", "", "host name to scope the capability to")
 	_ = addCmd.MarkFlagRequired("max")
 	capCmd.AddCommand(addCmd)
 	return capCmd
@@ -163,7 +242,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			defer store.Close()
 			_, _ = store.ReapExpiredLeases(cmd.Context())
 
-			_, capErr := store.GetCapability(cmd.Context(), capName)
+			_, capErr := store.GetLocalCapability(cmd.Context(), capName)
 			if capErr != nil {
 				if !errors.Is(capErr, sql.ErrNoRows) {
 					return opts.fail("job", capErr.Error())

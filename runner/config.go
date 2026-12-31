@@ -44,9 +44,10 @@ type Tier struct {
 }
 
 type HostConfig struct {
-	Name         string
-	SSH          string
-	Capabilities []string
+	Name             string
+	SSH              string
+	Capabilities     []string
+	CapabilityLimits map[string]int
 }
 
 type AccountConfig struct {
@@ -56,18 +57,21 @@ type AccountConfig struct {
 }
 
 type Config struct {
-	Path             string
-	DB               string
-	AllowBypass      bool
-	WarnDepth        int
-	WarmAfterMinutes int
-	SpoolBytes       int64
-	MinRemaining     float64
-	HasMinRemaining  bool
-	Prefer           []string
-	Tiers            map[string]Tier
-	Hosts            map[string]HostConfig
-	Accounts         map[string]AccountConfig
+	Path                     string
+	DB                       string
+	AllowBypass              bool
+	WarnDepth                int
+	WarmAfterMinutes         int
+	SpoolBytes               int64
+	MinRemaining             float64
+	HasMinRemaining          bool
+	MinFreeDiskBytes         int64
+	MinFreeMemoryBytes       int64
+	MaxLocalModelMemoryBytes int64
+	Prefer                   []string
+	Tiers                    map[string]Tier
+	Hosts                    map[string]HostConfig
+	Accounts                 map[string]AccountConfig
 }
 
 func DefaultConfigPath() (string, error) {
@@ -144,16 +148,32 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t.Name = tierName
 				cfg.Tiers[tierName] = t
 			} else if strings.HasPrefix(section, "hosts.") {
-				hostName := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
-				if hostName == "" {
-					return cfg, fmt.Errorf("%s:%d: empty host name", cfg.Path, lineNum)
+				hostPart := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
+				if hostName, sub, hasSub := strings.Cut(hostPart, "."); hasSub && sub == "limits" {
+					hostName = strings.TrimSpace(hostName)
+					if hostName == "" {
+						return cfg, fmt.Errorf("%s:%d: empty host name", cfg.Path, lineNum)
+					}
+					if cfg.Hosts == nil {
+						cfg.Hosts = map[string]HostConfig{}
+					}
+					h := cfg.Hosts[hostName]
+					h.Name = hostName
+					if h.CapabilityLimits == nil {
+						h.CapabilityLimits = map[string]int{}
+					}
+					cfg.Hosts[hostName] = h
+				} else {
+					if hostPart == "" {
+						return cfg, fmt.Errorf("%s:%d: empty host name", cfg.Path, lineNum)
+					}
+					if cfg.Hosts == nil {
+						cfg.Hosts = map[string]HostConfig{}
+					}
+					h := cfg.Hosts[hostPart]
+					h.Name = hostPart
+					cfg.Hosts[hostPart] = h
 				}
-				if cfg.Hosts == nil {
-					cfg.Hosts = map[string]HostConfig{}
-				}
-				h := cfg.Hosts[hostName]
-				h.Name = hostName
-				cfg.Hosts[hostName] = h
 			} else if strings.HasPrefix(section, "accounts.") {
 				acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
 				if acctName == "" {
@@ -219,6 +239,33 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				}
 				cfg.MinRemaining = v
 				cfg.HasMinRemaining = true
+			case "min_free_disk_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: min_free_disk_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n < 0 {
+					return cfg, fmt.Errorf("%s:%d: min_free_disk_bytes must be non-negative, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.MinFreeDiskBytes = n
+			case "min_free_memory_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: min_free_memory_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n < 0 {
+					return cfg, fmt.Errorf("%s:%d: min_free_memory_bytes must be non-negative, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.MinFreeMemoryBytes = n
+			case "max_local_model_memory_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: max_local_model_memory_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n < 0 {
+					return cfg, fmt.Errorf("%s:%d: max_local_model_memory_bytes must be non-negative, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.MaxLocalModelMemoryBytes = n
 			case "prefer":
 				names, err := parseTOMLStringArray(val)
 				if err != nil {
@@ -250,12 +297,30 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 			}
 			cfg.Tiers[tierName] = t
 		} else if strings.HasPrefix(section, "hosts.") {
-			hostName := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
+			hostPart := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
 			if cfg.Hosts == nil {
 				cfg.Hosts = map[string]HostConfig{}
 			}
-			h := cfg.Hosts[hostName]
-			h.Name = hostName
+			if hostName, sub, hasSub := strings.Cut(hostPart, "."); hasSub && sub == "limits" {
+				hostName = strings.TrimSpace(hostName)
+				h := cfg.Hosts[hostName]
+				h.Name = hostName
+				if h.CapabilityLimits == nil {
+					h.CapabilityLimits = map[string]int{}
+				}
+				limit, err := strconv.Atoi(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+				}
+				if limit < 1 {
+					return cfg, fmt.Errorf("%s:%d: %s.%s must be at least 1, got %d", cfg.Path, lineNum, section, key, limit)
+				}
+				h.CapabilityLimits[key] = limit
+				cfg.Hosts[hostName] = h
+				continue
+			}
+			h := cfg.Hosts[hostPart]
+			h.Name = hostPart
 			switch key {
 			case "ssh":
 				s, err := parseTOMLString(val)
@@ -270,7 +335,7 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				}
 				h.Capabilities = caps
 			}
-			cfg.Hosts[hostName] = h
+			cfg.Hosts[hostPart] = h
 		} else if strings.HasPrefix(section, "accounts.") {
 			acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
 			if cfg.Accounts == nil {

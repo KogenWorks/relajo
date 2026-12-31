@@ -65,6 +65,7 @@ type Store struct {
 }
 
 type Capability struct {
+	Host          string
 	Name          string
 	MaxConcurrent int
 	CreatedAt     int64
@@ -187,8 +188,29 @@ func migrateStore(db *sql.DB) error {
 			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS capabilities (
-			name TEXT PRIMARY KEY,
+			host TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
 			max_concurrent INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (host, name)
+		)`,
+		`CREATE TABLE IF NOT EXISTS host_snapshots (
+			host TEXT PRIMARY KEY,
+			os TEXT NOT NULL,
+			arch TEXT NOT NULL,
+			cpu_cores INTEGER NOT NULL,
+			total_memory_bytes INTEGER NOT NULL,
+			free_disk_bytes INTEGER NOT NULL,
+			agent_clis_json TEXT NOT NULL DEFAULT '[]',
+			runtimes_json TEXT NOT NULL DEFAULT '[]',
+			probed_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS dispatch_refusals (
+			id TEXT PRIMARY KEY,
+			host TEXT NOT NULL DEFAULT '',
+			job_id TEXT NOT NULL DEFAULT '',
+			capability TEXT NOT NULL,
+			reason TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS meters (
@@ -301,6 +323,9 @@ func migrateStore(db *sql.DB) error {
 		if _, err := db.Exec(stmt); err != nil {
 			return err
 		}
+	}
+	if err := ensureCapabilitiesSchema(db); err != nil {
+		return err
 	}
 	if err := ensureSessionColumns(db); err != nil {
 		return err
@@ -459,7 +484,66 @@ func NewID(prefix string) (string, error) {
 	return prefix + "-" + hex.EncodeToString(b[:]), nil
 }
 
+func ensureCapabilitiesSchema(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(capabilities)`)
+	if err != nil {
+		return err
+	}
+	hasHost := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "host" {
+			hasHost = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if hasHost {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmts := []string{
+		`CREATE TABLE capabilities_new (
+			host TEXT NOT NULL DEFAULT '',
+			name TEXT NOT NULL,
+			max_concurrent INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (host, name)
+		)`,
+		`INSERT INTO capabilities_new (host, name, max_concurrent, created_at)
+			SELECT '', name, max_concurrent, created_at FROM capabilities`,
+		`DROP TABLE capabilities`,
+		`ALTER TABLE capabilities_new RENAME TO capabilities`,
+	}
+	for _, stmt := range stmts {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) AddCapability(ctx context.Context, name string, maxConcurrent int) error {
+	return s.AddHostCapability(ctx, "", name, maxConcurrent)
+}
+
+func (s *Store) AddHostCapability(ctx context.Context, host, name string, maxConcurrent int) error {
 	if name == "" {
 		return errors.New("capability name is required")
 	}
@@ -468,21 +552,210 @@ func (s *Store) AddCapability(ctx context.Context, name string, maxConcurrent in
 	}
 	now := s.nowUnix()
 	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO capabilities (name, max_concurrent, created_at)
-		VALUES (?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET max_concurrent = excluded.max_concurrent`,
-		name, maxConcurrent, now,
+		INSERT INTO capabilities (host, name, max_concurrent, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(host, name) DO UPDATE SET max_concurrent = excluded.max_concurrent`,
+		host, name, maxConcurrent, now,
 	)
 	return err
 }
 
 func (s *Store) GetCapability(ctx context.Context, name string) (Capability, error) {
+	return s.GetHostCapability(ctx, "", name)
+}
+
+func (s *Store) GetHostCapability(ctx context.Context, host, name string) (Capability, error) {
 	var c Capability
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT name, max_concurrent, created_at FROM capabilities WHERE name = ?`,
-		name,
-	).Scan(&c.Name, &c.MaxConcurrent, &c.CreatedAt)
+		SELECT host, name, max_concurrent, created_at FROM capabilities WHERE host = ? AND name = ?`,
+		host, name,
+	).Scan(&c.Host, &c.Name, &c.MaxConcurrent, &c.CreatedAt)
 	return c, err
+}
+
+func (s *Store) GetLocalCapability(ctx context.Context, name string) (Capability, error) {
+	c, err := s.GetCapability(ctx, name)
+	if err == nil || !errors.Is(err, sql.ErrNoRows) {
+		return c, err
+	}
+	if h, hErr := os.Hostname(); hErr == nil && h != "" {
+		return s.GetHostCapability(ctx, h, name)
+	}
+	return Capability{}, sql.ErrNoRows
+}
+
+func (s *Store) ListHostCapabilities(ctx context.Context, host string) ([]Capability, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT host, name, max_concurrent, created_at FROM capabilities
+		WHERE host = ?
+		ORDER BY name ASC`,
+		host,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Capability
+	for rows.Next() {
+		var c Capability
+		if err := rows.Scan(&c.Host, &c.Name, &c.MaxConcurrent, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SaveHostSnapshot(ctx context.Context, snap HostSnapshot) error {
+	if snap.Host == "" {
+		return errors.New("host name is required")
+	}
+	clis := snap.AgentCLIs
+	if clis == nil {
+		clis = []string{}
+	}
+	clisJSON, err := json.Marshal(clis)
+	if err != nil {
+		return err
+	}
+	runtimes := snap.Runtimes
+	if runtimes == nil {
+		runtimes = []string{}
+	}
+	runtimesJSON, err := json.Marshal(runtimes)
+	if err != nil {
+		return err
+	}
+	probedAt := snap.ProbedAt
+	if probedAt == 0 {
+		probedAt = s.nowUnix()
+	}
+	_, err = s.DB.ExecContext(ctx, `
+		INSERT INTO host_snapshots (
+			host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+			agent_clis_json, runtimes_json, probed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(host) DO UPDATE SET
+			os = excluded.os,
+			arch = excluded.arch,
+			cpu_cores = excluded.cpu_cores,
+			total_memory_bytes = excluded.total_memory_bytes,
+			free_disk_bytes = excluded.free_disk_bytes,
+			agent_clis_json = excluded.agent_clis_json,
+			runtimes_json = excluded.runtimes_json,
+			probed_at = excluded.probed_at`,
+		snap.Host, snap.OS, snap.Arch, snap.CPUCores, snap.TotalMemoryBytes, snap.FreeDiskBytes,
+		string(clisJSON), string(runtimesJSON), probedAt,
+	)
+	return err
+}
+
+func scanHostSnapshot(row interface{ Scan(dest ...any) error }) (HostSnapshot, error) {
+	var snap HostSnapshot
+	var clisJSON, runtimesJSON string
+	err := row.Scan(
+		&snap.Host, &snap.OS, &snap.Arch, &snap.CPUCores,
+		&snap.TotalMemoryBytes, &snap.FreeDiskBytes,
+		&clisJSON, &runtimesJSON, &snap.ProbedAt,
+	)
+	if err != nil {
+		return HostSnapshot{}, err
+	}
+	if clisJSON != "" {
+		if err := json.Unmarshal([]byte(clisJSON), &snap.AgentCLIs); err != nil {
+			return HostSnapshot{}, err
+		}
+	}
+	if runtimesJSON != "" {
+		if err := json.Unmarshal([]byte(runtimesJSON), &snap.Runtimes); err != nil {
+			return HostSnapshot{}, err
+		}
+	}
+	return snap, nil
+}
+
+func (s *Store) GetHostSnapshot(ctx context.Context, host string) (HostSnapshot, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+		       agent_clis_json, runtimes_json, probed_at
+		FROM host_snapshots WHERE host = ?`, host)
+	return scanHostSnapshot(row)
+}
+
+func (s *Store) ListHostSnapshots(ctx context.Context) ([]HostSnapshot, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+		       agent_clis_json, runtimes_json, probed_at
+		FROM host_snapshots ORDER BY host ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HostSnapshot
+	for rows.Next() {
+		snap, err := scanHostSnapshot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, snap)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RecordDispatchRefusal(ctx context.Context, r DispatchRefusal) error {
+	if r.Capability == "" {
+		return errors.New("capability is required")
+	}
+	if r.Reason == "" {
+		return errors.New("reason is required")
+	}
+	id := r.ID
+	if id == "" {
+		var err error
+		id, err = NewID("refusal")
+		if err != nil {
+			return err
+		}
+	}
+	createdAt := r.CreatedAt
+	if createdAt == 0 {
+		createdAt = s.nowUnix()
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO dispatch_refusals (id, host, job_id, capability, reason, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		id, r.Host, r.JobID, r.Capability, r.Reason, createdAt,
+	)
+	return err
+}
+
+func (s *Store) ListDispatchRefusals(ctx context.Context, host string) ([]DispatchRefusal, error) {
+	var rows *sql.Rows
+	var err error
+	if host != "" {
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT id, host, job_id, capability, reason, created_at
+			FROM dispatch_refusals WHERE host = ?
+			ORDER BY created_at ASC, rowid ASC`, host)
+	} else {
+		rows, err = s.DB.QueryContext(ctx, `
+			SELECT id, host, job_id, capability, reason, created_at
+			FROM dispatch_refusals
+			ORDER BY created_at ASC, rowid ASC`)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DispatchRefusal
+	for rows.Next() {
+		var r DispatchRefusal
+		if err := rows.Scan(&r.ID, &r.Host, &r.JobID, &r.Capability, &r.Reason, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 type AddJobParams struct {
@@ -512,7 +785,7 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		return Job{}, errors.New("command is required")
 	}
 	if p.Host == "" {
-		if _, err := s.GetCapability(ctx, p.Capability); err != nil {
+		if _, err := s.GetLocalCapability(ctx, p.Capability); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return Job{}, fmt.Errorf("unknown capability %q", p.Capability)
 			}
@@ -779,7 +1052,7 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		       j.wake_sent, j.host, j.account, j.wait_reason, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
 		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
-		JOIN capabilities c ON c.name = j.capability
+		JOIN capabilities c ON c.name = j.capability AND c.host = j.host
 		WHERE j.status = ? AND j.host = ''
 		  AND (SELECT COUNT(*) FROM jobs r WHERE r.capability = j.capability AND r.status = ? AND r.host = '') < c.max_concurrent
 		ORDER BY j.created_at ASC, j.rowid ASC

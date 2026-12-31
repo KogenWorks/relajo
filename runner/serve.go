@@ -44,6 +44,7 @@ func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error 
 type Server struct {
 	Store               *Store
 	Config              Config
+	Host                string
 	LeaseDuration       time.Duration
 	PollInterval        time.Duration
 	RemotePollInterval  time.Duration
@@ -52,6 +53,7 @@ type Server struct {
 	WakeRunner          ResumeRunner
 	SSHRunner           SSHRunner
 	AgyUsageRunner      AgyUsageRunner
+	ResourceReader      ResourceReader
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
 	lastUsagePoll       time.Time
@@ -97,6 +99,23 @@ func (s *Server) agyUsageRunner() AgyUsageRunner {
 		return s.AgyUsageRunner
 	}
 	return ExecAgyUsageRunner{}
+}
+
+func (s *Server) resourceReader() ResourceReader {
+	if s.ResourceReader != nil {
+		return s.ResourceReader
+	}
+	return DefaultResourceReader{}
+}
+
+func (s *Server) localHost() string {
+	if s.Host != "" {
+		return s.Host
+	}
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "localhost"
 }
 
 func (s *Server) sshRunner() SSHRunner {
@@ -155,7 +174,41 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 			return err
 		}
 		now := s.Store.nowTime()
+		hostName := s.localHost()
+		var hostSnap *HostSnapshot
+		if HasHeadroomFloors(s.Config) {
+			if snap, snapErr := s.Store.GetHostSnapshot(ctx, hostName); snapErr == nil {
+				hostSnap = &snap
+			}
+		}
 		for _, candidate := range queued {
+			if HasHeadroomFloors(s.Config) && IsHeavyCapability(candidate.Capability, hostSnap) {
+				res, resErr := s.resourceReader().ReadResources(ctx, candidate.Cwd)
+				if resErr != nil {
+					reason := fmt.Sprintf("unable to read live host resources: %v", resErr)
+					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, reason)
+					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
+						Host:       hostName,
+						JobID:      candidate.ID,
+						Capability: candidate.Capability,
+						Reason:     reason,
+						CreatedAt:  now.Unix(),
+					})
+					continue
+				}
+				dec := CheckHostHeadroom(s.Config, res, true)
+				if !dec.Allowed {
+					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, dec.Reason)
+					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
+						Host:       hostName,
+						JobID:      candidate.ID,
+						Capability: candidate.Capability,
+						Reason:     dec.Reason,
+						CreatedAt:  now.Unix(),
+					})
+					continue
+				}
+			}
 			harness, model := JobHarnessAndModel(candidate, s.Config)
 			account := ""
 			if harness != "" {
@@ -166,7 +219,7 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 				}
 				account = dec.Account.Name
 			}
-			job, err := s.Store.ClaimJob(ctx, candidate.ID, s.leaseDuration(), account)
+			job, err := s.Store.ClaimJobForHost(ctx, candidate.ID, hostName, s.leaseDuration(), account)
 			if err != nil {
 				return err
 			}

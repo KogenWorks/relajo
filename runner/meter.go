@@ -535,6 +535,10 @@ func (s *Store) ListQueuedLocalJobs(ctx context.Context) ([]Job, error) {
 }
 
 func (s *Store) ClaimJob(ctx context.Context, id string, leaseDuration time.Duration, account string) (*Job, error) {
+	return s.ClaimJobForHost(ctx, id, "", leaseDuration, account)
+}
+
+func (s *Store) ClaimJobForHost(ctx context.Context, id, host string, leaseDuration time.Duration, account string) (*Job, error) {
 	now := s.nowUnix()
 	leaseExpires := s.nowTime().Add(leaseDuration).Unix()
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -550,9 +554,10 @@ func (s *Store) ClaimJob(ctx context.Context, id string, leaseDuration time.Dura
 		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability
+		  AND c.host = COALESCE((SELECT c2.host FROM capabilities c2 WHERE c2.name = j.capability AND c2.host = ?), '')
 		WHERE j.id = ? AND j.status = ? AND j.host = ''
 		  AND (SELECT COUNT(*) FROM jobs r WHERE r.capability = j.capability AND r.status = ? AND r.host = '') < c.max_concurrent`,
-		id, JobStatusQueued, JobStatusRunning,
+		host, id, JobStatusQueued, JobStatusRunning,
 	)
 	j, err := scanJob(row)
 	if err != nil {
