@@ -59,6 +59,26 @@ Do not poll workers on a timer. `rel job wait <job id>...` blocks until all list
 
 With more than one `[accounts.<name>]` for a harness, dispatch and launches take the eligible account whose weekly (or longest) window resets soonest; `prefer` breaks ties and orders accounts with no known reset. Every window must have at least `min_remaining` left (default 0.2), except that a longest window resetting within 24 hours may be spent down to 0.02. `rel meter list`, `rel fleet` and the `rel serve` log show the selected account and why.
 
+`rel serve` (every 5 minutes) and `rel meter list` refresh the readings of every account. An account is read from its `home`: Codex session logs, or for Claude the `rate_limit_event` lines saved in `.jsonl` files under an explicitly configured `home`. `rel` does not use account credentials to call a provider. `agy` is read with `agy usage --json`. If the readings are elsewhere, set `meter_command`, which replaces that source:
+
+```toml
+[accounts.second]
+harness = "claude"
+home = "~/.claude-second"
+meter_command = "cat ~/meters/second.json"
+```
+
+The command runs with `/bin/sh`, gets `RELAJO_ACCOUNT` (and `CLAUDE_CONFIG_DIR` or `CODEX_HOME`), has 10 seconds, and prints:
+
+```json
+{"windows": [
+  {"window": "5h", "remaining_fraction": 0.8, "reset_at": "2027-01-01T12:00:00Z"},
+  {"window": "weekly", "remaining_fraction": 0.4, "reset_at": "2027-01-05T00:00:00Z"}
+]}
+```
+
+`reset_at` is RFC 3339 or Unix seconds. For `agy`, add `"group"` to each window (`Gemini Models` or `Claude and GPT models`). A failing command leaves that account's last readings in place, is reported as a warning and does not affect other accounts.
+
 ### Fleet state
 
 `rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.

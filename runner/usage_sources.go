@@ -1,0 +1,212 @@
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const usageSourceTimeout = 10 * time.Second
+
+type UsageFailure struct {
+	Account string
+	Err     error
+}
+
+func RefreshUsage(ctx context.Context, store *Store, cfg Config, agy AgyUsageRunner) []UsageFailure {
+	accounts := OrderedAccounts(cfg, "")
+	readings := make([][]UsageReading, len(accounts))
+	errs := make([]error, len(accounts))
+	now := store.nowTime()
+	var wg sync.WaitGroup
+	for i, acct := range accounts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sourceCtx, cancel := context.WithTimeout(ctx, usageSourceTimeout)
+			defer cancel()
+			readings[i], errs[i] = readAccountUsage(sourceCtx, acct, agy, now)
+		}()
+	}
+	wg.Wait()
+
+	var failures []UsageFailure
+	for i, acct := range accounts {
+		err := errs[i]
+		for _, r := range readings[i] {
+			err = errors.Join(err, store.RecordUsageReading(ctx, r))
+		}
+		if err != nil {
+			failures = append(failures, UsageFailure{Account: acct.Name, Err: err})
+		}
+	}
+	return failures
+}
+
+func readAccountUsage(ctx context.Context, acct AccountConfig, agy AgyUsageRunner, now time.Time) ([]UsageReading, error) {
+	if acct.MeterCommand != "" {
+		return readMeterCommand(ctx, acct, now)
+	}
+	switch acct.Harness {
+	case HarnessAgy:
+		return readAgyUsage(ctx, acct.Name, agy, now), nil
+	case HarnessCodex:
+		return ReadCodexUsage(acct.Name, EffectiveAccountHome(acct))
+	case HarnessClaude:
+		return readClaudeUsage(acct.Name, acct.Home)
+	default:
+		return nil, nil
+	}
+}
+
+func readAgyUsage(ctx context.Context, account string, agy AgyUsageRunner, now time.Time) []UsageReading {
+	data, err := agy.RunAgyUsage(ctx)
+	if err != nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	readings, err := ParseAgyUsage(account, data, now)
+	if err != nil {
+		return nil
+	}
+	return readings
+}
+
+func readClaudeUsage(account, home string) ([]UsageReading, error) {
+	if home == "" {
+		return nil, nil
+	}
+	newest := map[string]UsageReading{}
+	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == home && !errors.Is(walkErr, fs.ErrNotExist) {
+				return walkErr
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || filepath.Ext(path) != ".jsonl" {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer file.Close()
+		scanner := bufio.NewScanner(file)
+		scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.Contains(line, "rate_limit_event") {
+				continue
+			}
+			var entry struct {
+				Timestamp any `json:"timestamp"`
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			readAt := parseTimestamp(entry.Timestamp)
+			if readAt.IsZero() {
+				readAt = info.ModTime()
+			}
+			readings, _ := ParseClaudeRateLimitEvent(account, line, readAt)
+			for _, r := range readings {
+				if r.ReadAt >= newest[r.WindowName].ReadAt {
+					newest[r.WindowName] = r
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []UsageReading
+	for _, r := range newest {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func readMeterCommand(ctx context.Context, acct AccountConfig, now time.Time) ([]UsageReading, error) {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", acct.MeterCommand)
+	cmd.WaitDelay = time.Second
+	cmd.Env = withEnvVar(os.Environ(), "RELAJO_ACCOUNT", acct.Name)
+	if key, home, ok := accountHomeEnv(acct); ok {
+		cmd.Env = withEnvVar(cmd.Env, key, home)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("meter_command: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	readings, err := parseMeterCommandOutput(acct, data, now)
+	if err != nil {
+		return nil, fmt.Errorf("meter_command output: %w", err)
+	}
+	return readings, nil
+}
+
+func parseMeterCommandOutput(acct AccountConfig, data []byte, now time.Time) ([]UsageReading, error) {
+	var output struct {
+		Windows []struct {
+			Group             string   `json:"group"`
+			Window            string   `json:"window"`
+			RemainingFraction *float64 `json:"remaining_fraction"`
+			ResetAt           any      `json:"reset_at"`
+		} `json:"windows"`
+	}
+	if err := json.Unmarshal(data, &output); err != nil {
+		return nil, err
+	}
+	if len(output.Windows) == 0 {
+		return nil, errors.New("no windows")
+	}
+	var out []UsageReading
+	for _, w := range output.Windows {
+		if w.Window == "" || w.RemainingFraction == nil {
+			return nil, errors.New("every window needs window and remaining_fraction")
+		}
+		name := harnessWindowName(acct.Harness, w.Window)
+		if w.Group != "" {
+			name = w.Group + ":" + name
+		}
+		out = append(out, UsageReading{
+			Account:           acct.Name,
+			Harness:           acct.Harness,
+			WindowName:        name,
+			RemainingFraction: clampFraction(*w.RemainingFraction),
+			ResetAt:           parseResetTime(w.ResetAt),
+			ReadAt:            now.Unix(),
+		})
+	}
+	return out, nil
+}
+
+func harnessWindowName(harness, window string) string {
+	if harness != HarnessClaude {
+		return window
+	}
+	switch window {
+	case "5h":
+		return "five_hour"
+	case "weekly":
+		return "seven_day"
+	default:
+		return window
+	}
+}

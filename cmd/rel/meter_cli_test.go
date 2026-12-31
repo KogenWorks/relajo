@@ -21,6 +21,7 @@ func (noopAgyUsageRunner) RunAgyUsage(_ context.Context) ([]byte, error) {
 func TestMeterListAndJobListAccountReasons(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
 
 	cfgPath := filepath.Join(home, ".config", "relajo", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {

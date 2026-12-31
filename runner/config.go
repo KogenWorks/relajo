@@ -58,9 +58,10 @@ type HostConfig struct {
 }
 
 type AccountConfig struct {
-	Name    string
-	Harness string
-	Home    string
+	Name         string
+	Harness      string
+	Home         string
+	MeterCommand string
 }
 
 type CacheTTLConfig struct {
@@ -456,6 +457,8 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				a.Harness = s
 			case "home":
 				a.Home = expandHome(s)
+			case "meter_command":
+				a.MeterCommand = s
 			}
 			cfg.Accounts[acctName] = a
 		} else if strings.HasPrefix(section, "cache_ttls.") {

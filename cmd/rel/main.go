@@ -1687,6 +1687,10 @@ func meterCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("meter", err.Error())
 			}
 			defer store.Close()
+			r := opts.report(opts.out)
+			for _, failure := range runner.RefreshUsage(cmd.Context(), store, cfg, runner.ExecAgyUsageRunner{}) {
+				r.Warning(failure.Account, fmt.Sprintf("usage poll: %v", failure.Err))
+			}
 			readings, err := store.ListUsageReadings(cmd.Context())
 			if err != nil {
 				return opts.fail("meter", err.Error())
@@ -1696,7 +1700,6 @@ func meterCmd(opts *appOpts) *cobra.Command {
 				byAccount[rd.Account] = append(byAccount[rd.Account], rd)
 			}
 			now := time.Now()
-			r := opts.report(opts.out)
 			for _, acct := range runner.OrderedAccounts(cfg, "") {
 				acctReadings := byAccount[acct.Name]
 				if len(acctReadings) == 0 {

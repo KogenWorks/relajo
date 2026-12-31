@@ -359,27 +359,8 @@ func (s *Server) PollUsage(ctx context.Context) error {
 	}
 	s.lastUsagePoll = now
 
-	agyAccounts := OrderedAccounts(s.Config, HarnessAgy)
-	if len(agyAccounts) > 0 {
-		if data, err := s.agyUsageRunner().RunAgyUsage(ctx); err == nil && len(bytes.TrimSpace(data)) > 0 {
-			if readings, parseErr := ParseAgyUsage(agyAccounts[0].Name, data, now); parseErr == nil {
-				for _, r := range readings {
-					_ = s.Store.RecordUsageReading(ctx, r)
-				}
-			}
-		}
-	}
-
-	for _, acct := range OrderedAccounts(s.Config, HarnessCodex) {
-		home := EffectiveAccountHome(acct)
-		if home == "" {
-			continue
-		}
-		if readings, err := ReadCodexUsage(acct.Name, home); err == nil {
-			for _, r := range readings {
-				_ = s.Store.RecordUsageReading(ctx, r)
-			}
-		}
+	for _, failure := range RefreshUsage(ctx, s.Store, s.Config, s.agyUsageRunner()) {
+		s.logf("account %s: usage poll: %v", failure.Account, failure.Err)
 	}
 	return nil
 }
