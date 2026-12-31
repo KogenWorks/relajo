@@ -64,6 +64,16 @@ func (c Config) TierNames() []string {
 	return slices.Sorted(maps.Keys(c.Tiers))
 }
 
+func (c Config) tierNamesWithDescriptions() []string {
+	entries := c.TierNames()
+	for i, name := range entries {
+		if description := c.Tiers[name].Description; description != "" {
+			entries[i] = fmt.Sprintf("%s (%s)", name, description)
+		}
+	}
+	return entries
+}
+
 func (c Config) LookupTier(name string) (Tier, error) {
 	tier, ok := c.Tiers[name]
 	if !ok {

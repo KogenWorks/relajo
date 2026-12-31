@@ -45,7 +45,7 @@ For Claude Code the hooks are passed to that session only, so no settings file i
 
 ### Workers
 
-The MCP server gives agents six tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message`, `relajo_sessions` and `relajo_fleet`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
+The MCP server gives agents six tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message`, `relajo_sessions` and `relajo_fleet`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. A tier may set a short `description = "..."` saying what to use it for; the `relajo_spawn` tool description and `rel fleet` show it. Without a running service, each spawned job gets its own detached executor. From a shell:
 
 ```sh
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"

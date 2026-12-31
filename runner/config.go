@@ -43,11 +43,12 @@ func ValidateEffort(effort string) (string, error) {
 }
 
 type Tier struct {
-	Name       string
-	Harness    string
-	Model      string
-	Effort     string
-	Capability string
+	Name        string
+	Harness     string
+	Model       string
+	Effort      string
+	Capability  string
+	Description string
 }
 
 type HostConfig struct {
@@ -396,6 +397,8 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t.Effort = validated
 			case "capability":
 				t.Capability = s
+			case "description":
+				t.Description = s
 			}
 			cfg.Tiers[tierName] = t
 		} else if strings.HasPrefix(section, "hosts.") {

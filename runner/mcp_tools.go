@@ -40,14 +40,16 @@ type mcpTool struct {
 
 func (m *MCPServer) tools() []mcpTool {
 	tiers := strings.Join(m.Config.TierNames(), ", ")
+	spawnTiers := strings.Join(m.Config.tierNamesWithDescriptions(), ", ")
 	if tiers == "" {
 		tiers = "none configured; add [tiers.<name>] tables to " + m.Config.Path
+		spawnTiers = tiers
 	}
 	return []mcpTool{
 		{
 			name: toolSpawn,
 			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.",
-				tiers, TierCheap),
+				spawnTiers, TierCheap),
 			parameters: []toolParameter{
 				{name: "task", kind: "string", description: "Prompt for the spawned worker", required: true},
 				{name: "tier", kind: "string", description: "Worker tier configured in " + m.Config.Path},

@@ -61,6 +61,7 @@ type FleetTier struct {
 	Model           string       `json:"model"`
 	Effort          string       `json:"effort"`
 	Capability      string       `json:"capability"`
+	Description     string       `json:"description,omitempty"`
 	Meters          []FleetMeter `json:"meters"`
 	SelectedAccount string       `json:"selected_account,omitempty"`
 	SelectionReason string       `json:"selection_reason,omitempty"`
@@ -482,7 +483,7 @@ func (q FleetQuery) tiers(ctx context.Context, now time.Time) ([]FleetTier, erro
 	var tiers []FleetTier
 	for _, name := range q.Config.TierNames() {
 		tier := q.Config.Tiers[name]
-		entry := FleetTier{Name: name, Harness: tier.Harness, Model: tier.Model, Effort: cmp.Or(tier.Effort, DefaultEffort), Capability: tier.Capability, Meters: []FleetMeter{}}
+		entry := FleetTier{Name: name, Harness: tier.Harness, Model: tier.Model, Effort: cmp.Or(tier.Effort, DefaultEffort), Capability: tier.Capability, Description: tier.Description, Meters: []FleetMeter{}}
 		group := ""
 		if tier.Harness == HarnessAgy {
 			group = AgyModelGroup(tier.Model)
@@ -568,7 +569,11 @@ func (s FleetSnapshot) Text() string {
 	}
 	lines = append(lines, "tiers:")
 	for _, tier := range s.Tiers {
-		lines = append(lines, fmt.Sprintf("  %s harness=%s model=%s effort=%s capability=%s", tier.Name, tier.Harness, tier.Model, tier.Effort, tier.Capability))
+		tierLine := fmt.Sprintf("  %s harness=%s model=%s effort=%s capability=%s", tier.Name, tier.Harness, tier.Model, tier.Effort, tier.Capability)
+		if tier.Description != "" {
+			tierLine += fmt.Sprintf(" description=%q", tier.Description)
+		}
+		lines = append(lines, tierLine)
 		for _, meter := range tier.Meters {
 			line := "    meter account=" + meter.Account
 			if meter.Window != "" {
