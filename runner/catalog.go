@@ -281,7 +281,11 @@ func (s *Store) SearchSessionsFTS(ctx context.Context, query string) ([]Session,
 		SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE id IN (SELECT id FROM sessions_fts WHERE sessions_fts MATCH ?)
-		ORDER BY updated_at DESC, rowid DESC`, q)
+			OR EXISTS (
+				SELECT 1 FROM json_each(sessions.pointers_json)
+				WHERE substr(value, instr(value, ':') + 1) = ? COLLATE NOCASE
+			)
+		ORDER BY updated_at DESC, rowid DESC`, q, strings.TrimSpace(query))
 	if err != nil {
 		return nil, err
 	}
@@ -633,6 +637,7 @@ func ScanTranscriptsInHome(home string) []ScannedSession {
 	roots := []scanRoot{
 		{HarnessClaude, filepath.Join(home, ".claude", "projects")},
 		{HarnessCodex, filepath.Join(home, ".codex", "sessions")},
+		{HarnessAgy, filepath.Join(home, ".gemini", "antigravity-cli", "brain")},
 		{HarnessAgy, filepath.Join(home, ".gemini", "antigravity")},
 		{HarnessAgy, filepath.Join(home, ".agy")},
 	}
@@ -650,7 +655,7 @@ func ScanTranscriptsInHome(home string) []ScannedSession {
 			if filepath.Ext(path) != ".jsonl" {
 				return nil
 			}
-			id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+			id := scannedSessionID(root.harness, path)
 			if id == "" || seen[id] {
 				return nil
 			}
@@ -664,6 +669,22 @@ func ScanTranscriptsInHome(home string) []ScannedSession {
 		})
 	}
 	return out
+}
+
+func scannedSessionID(harness, path string) string {
+	name := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	if harness != HarnessAgy {
+		return name
+	}
+	conversationDir, generated, found := strings.Cut(path, string(filepath.Separator)+".system_generated"+string(filepath.Separator))
+	if !found {
+		return name
+	}
+	id := filepath.Base(conversationDir)
+	if generated == filepath.Join("logs", "transcript.jsonl") || generated == filepath.Join("logs", id+".jsonl") {
+		return id
+	}
+	return ""
 }
 
 func ScanAndIndexSessions(ctx context.Context, store *Store, home, namespace, host string, now time.Time) (int, error) {

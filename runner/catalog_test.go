@@ -715,3 +715,61 @@ func TestHooksRecordZeroTokenRuntimeStates(t *testing.T) {
 		t.Fatalf("after end runtime_state = %q, want ended", got)
 	}
 }
+
+func TestScanIndexesEachAntigravityCLIConversationOnce(t *testing.T) {
+	home := t.TempDir()
+	for _, id := range []string{"conv-a", "conv-b"} {
+		logs := filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs")
+		for _, name := range []string{"transcript.jsonl", "transcript_full.jsonl", filepath.Join("chunks", "transcript", "00000000.jsonl")} {
+			path := filepath.Join(logs, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var got []string
+	for _, s := range runner.ScanTranscriptsInHome(home) {
+		got = append(got, s.Harness+":"+s.ID+":"+filepath.Base(s.Transcript))
+	}
+	want := "agy:conv-a:transcript.jsonl agy:conv-b:transcript.jsonl"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("got %q, want %q", strings.Join(got, " "), want)
+	}
+}
+
+func TestSearchSessionsMatchesPointerValues(t *testing.T) {
+	ctx := context.Background()
+	store, err := runner.OpenStore(filepath.Join(t.TempDir(), "rel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.UpsertSession(ctx, runner.Session{ID: "pointed", Harness: runner.HarnessClaude, Pointers: []string{"commit:f04953a7", "ref:PR#42"}}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name  string
+		query string
+		want  int
+	}{
+		{"commit hash", "f04953a7", 1},
+		{"upper case hash", "F04953A7", 1},
+		{"issue reference", "PR#42", 1},
+		{"full pointer", "commit:f04953a7", 1},
+		{"unknown hash", "deadbee1", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			found, err := store.SearchSessionsFTS(ctx, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(found) != tc.want {
+				t.Fatalf("got %d sessions, want %d", len(found), tc.want)
+			}
+		})
+	}
+}
