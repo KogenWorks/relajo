@@ -80,7 +80,7 @@ function addSession(on, id) {
   const transcript = path.join(on.work, 'session.jsonl');
   const line = { type: 'user', timestamp: new Date(Date.now() - 10 * 60 * 1000).toISOString(), message: { content: 'fix the bug' } };
   fs.writeFileSync(transcript, JSON.stringify(line) + '\n');
-  rel(on, ['session', 'add', transcript, '--harness', 'claude', '--id', id]);
+  rel(on, ['sessions', 'add', transcript, '--harness', 'claude', '--id', id]);
 }
 
 function sendWithAttachment(world) {

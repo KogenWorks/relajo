@@ -18,7 +18,7 @@ import (
 func sessionsCmd(opts *appOpts) *cobra.Command {
 	sc := &cobra.Command{
 		Use:   "sessions",
-		Short: "Index, search, summarize, retry, and sync agent sessions",
+		Short: "Start, resume, stop, index, search, and sync agent sessions",
 	}
 
 	var fHarness, fHost, fKind, fOutcome, fRuntime, fCache, fCwd, fParent string
@@ -52,9 +52,24 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			}
 			r := opts.report(opts.out)
 			for _, s := range sessions {
-				rt := runner.EffectiveRuntimeState(s)
-				cs := runner.DeriveCacheState(s, cfg, now)
-				msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s", s.Harness, s.Host, rt, cs)
+				view := runner.ViewSession(cmd.Context(), store, s, now)
+				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d runtime_state=%s cache_state=%s",
+					s.Harness, s.Namespace, s.Host, view.State, s.StartedAt, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
+				if view.LastAction != "" {
+					msg += " last_action=" + view.LastAction
+				}
+				if view.LastEntryAt > 0 {
+					msg += " time=" + time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
+				}
+				if s.JobID != "" {
+					msg += " job=" + s.JobID
+				}
+				if s.Family != "" {
+					msg += " family=" + s.Family
+				}
+				if s.IsBase {
+					msg += " base=true"
+				}
 				if s.Kind != "" {
 					msg += " kind=" + s.Kind
 				}
@@ -384,5 +399,6 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	syncCmd.Flags().BoolVar(&syncPull, "pull", false, "pull remote catalog rows into local store")
 
 	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
+	sc.AddCommand(sessionLifecycleCmds(opts)...)
 	return sc
 }

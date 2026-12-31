@@ -188,7 +188,7 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 	} else if dbPath != "" {
 		command = append(command, "--db", dbPath)
 	}
-	command = append(command, "--namespace", namespace, "session", "start", req.Harness)
+	command = append(command, "--namespace", namespace, "sessions", "start", req.Harness)
 	if req.Effort != "" {
 		command = append(command, "--effort", req.Effort)
 	}

@@ -125,14 +125,10 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(hostCmd(opts))
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
-	root.AddCommand(sessionCmd(opts))
 	root.AddCommand(sessionsCmd(opts))
 	root.AddCommand(messageCmd(opts))
-	root.AddCommand(handoffCmd(opts))
-	root.AddCommand(inboxCmd(opts))
 	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
-	root.AddCommand(promiseCmd(opts))
 	root.AddCommand(commitmentCmd(opts))
 	root.AddCommand(guardCmd(opts))
 	root.AddCommand(statsCmd(opts))
@@ -511,12 +507,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	return jc
 }
 
-func sessionCmd(opts *appOpts) *cobra.Command {
-	sc := &cobra.Command{
-		Use:   "session",
-		Short: "Manage agent sessions",
-	}
-
+func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	var harness, id, jobID, family, supersededBy, permissionMode, peerSocket, kind string
 	addCmd := &cobra.Command{
 		Use:   "add <transcript>",
@@ -528,7 +519,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(id, fmt.Sprintf("unsupported harness %q", harness))
 			}
 			if id == "" {
-				return opts.fail("session", "id is required")
+				return opts.fail("sessions", "id is required")
 			}
 			_, _, store, err := opts.openEnv()
 			if err != nil {
@@ -583,54 +574,6 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringVar(&kind, "kind", "", "session kind (worker, interactive, loop, review, base)")
 	_ = addCmd.MarkFlagRequired("harness")
 	_ = addCmd.MarkFlagRequired("id")
-
-	listCmd := &cobra.Command{
-		Use:   "list",
-		Short: "List sessions",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, _, store, err := opts.openEnv()
-			if err != nil {
-				return opts.fail("session", err.Error())
-			}
-			defer store.Close()
-			filterNS := ""
-			if cmd.Flags().Changed("namespace") {
-				filterNS = opts.namespace
-			}
-			sessions, err := store.ListSessions(cmd.Context(), filterNS)
-			if err != nil {
-				return opts.fail("session", err.Error())
-			}
-			now := time.Now()
-			r := opts.report(opts.out)
-			for _, s := range sessions {
-				view := runner.ViewSession(cmd.Context(), store, s, now)
-				state, lastAction, lastEntryAt := view.State, view.LastAction, view.LastEntryAt
-				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d", s.Harness, s.Namespace, s.Host, state, s.StartedAt)
-				if lastAction != "" {
-					msg += " last_action=" + lastAction
-				}
-				if lastEntryAt > 0 {
-					msg += " time=" + time.Unix(lastEntryAt, 0).UTC().Format(time.RFC3339)
-				}
-				if s.JobID != "" {
-					msg += " job=" + s.JobID
-				}
-				if s.Family != "" {
-					msg += " family=" + s.Family
-				}
-				if s.IsBase {
-					msg += " base=true"
-				}
-				if s.ForkedFrom != "" {
-					msg += " forked_from=" + s.ForkedFrom
-				}
-				r.Note(s.ID, msg)
-			}
-			return r.Flush()
-		},
-	}
 
 	stopCmd := &cobra.Command{
 		Use:   "stop <session>",
@@ -1121,7 +1064,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			}
 			if !sess.IsBase {
 				_ = store.Close()
-				return opts.fail(sessID, "session is not a base; run rel session base first")
+				return opts.fail(sessID, "session is not a base; run rel sessions base first")
 			}
 			hc, err := runner.BuildForkCommand(sess.Harness, sess.ID, "")
 			if err != nil {
@@ -1166,8 +1109,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	}
 	forkCmd.Flags().BoolVar(&forkPrint, "print", false, "print command without running")
 
-	sc.AddCommand(addCmd, listCmd, stopCmd, checkedCmd, resumeCmd, startCmd, baseCmd, forkCmd)
-	return sc
+	return []*cobra.Command{addCmd, stopCmd, checkedCmd, resumeCmd, startCmd, baseCmd, forkCmd}
 }
 
 func checkCmd(opts *appOpts) *cobra.Command {
@@ -1598,7 +1540,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 func messageCmd(opts *appOpts) *cobra.Command {
 	mc := &cobra.Command{
 		Use:   "message",
-		Short: "Send and list messages between sessions",
+		Short: "Send, list and hand off messages between sessions",
 	}
 
 	var wake, attachTar, needsOwner bool
@@ -1658,7 +1600,7 @@ func messageCmd(opts *appOpts) *cobra.Command {
 	sendCmd.Flags().StringArrayVar(&attachments, "attach", nil, "file to attach with the message (repeatable)")
 	sendCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
 	sendCmd.Flags().StringVar(&thenNotify, "then-notify", "", "session UUID to notify automatically when this handoff is marked done")
-	sendCmd.Flags().BoolVar(&needsOwner, "needs-owner", false, "mark message as requiring owner approval in rel inbox --owner")
+	sendCmd.Flags().BoolVar(&needsOwner, "needs-owner", false, "mark message as requiring owner approval in rel message inbox --owner")
 	sendCmd.Flags().StringVar(&fromSession, "from", "", "sender session UUID override")
 	sendCmd.Flags().StringVar(&messageID, "message-id", "", "explicit message identifier")
 
@@ -1694,7 +1636,7 @@ func messageCmd(opts *appOpts) *cobra.Command {
 	}
 	listCmd.Flags().StringVar(&sessionFilter, "session", "", "filter messages by receiver session id")
 
-	mc.AddCommand(sendCmd, listCmd)
+	mc.AddCommand(sendCmd, listCmd, inboxCmd(opts), handoffCmd(opts))
 	return mc
 }
 
@@ -1757,30 +1699,25 @@ func meterCmd(opts *appOpts) *cobra.Command {
 	return mc
 }
 
-func promiseCmd(opts *appOpts) *cobra.Command {
-	pc := &cobra.Command{
-		Use:   "promise",
-		Short: "Track user requests that survive compaction",
-	}
-
+func jobCommitmentCmds(opts *appOpts) []*cobra.Command {
 	addCmd := &cobra.Command{
 		Use:   "add <job id> <words>",
-		Short: "Record a promise for a job",
+		Short: "Record a commitment for a job",
 		Args:  cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if os.Getenv("RELAJO_ROLE") == "worker" {
-				return opts.fail("promise", "refused: rel promise add cannot run inside a worker")
+				return opts.fail("commitment", "refused: rel commitment add cannot run inside a worker")
 			}
 			jobID := args[0]
 			body := strings.Join(args[1:], " ")
 			_, _, store, err := opts.openEnv()
 			if err != nil {
-				return opts.fail("promise", err.Error())
+				return opts.fail("commitment", err.Error())
 			}
 			defer store.Close()
 			p, err := store.AddPromise(cmd.Context(), opts.namespace, jobID, body)
 			if err != nil {
-				return opts.fail("promise", err.Error())
+				return opts.fail("commitment", err.Error())
 			}
 			_, err = fmt.Fprintln(opts.out, p.ID)
 			return err
@@ -1789,7 +1726,7 @@ func promiseCmd(opts *appOpts) *cobra.Command {
 
 	doneCmd := &cobra.Command{
 		Use:   "done <id>",
-		Short: "Close a promise",
+		Short: "Close a commitment recorded for a job",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -1800,7 +1737,7 @@ func promiseCmd(opts *appOpts) *cobra.Command {
 			defer store.Close()
 			if _, err := store.DonePromise(cmd.Context(), id); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return opts.fail(id, "promise not found")
+					return opts.fail(id, "commitment not found")
 				}
 				return opts.fail(id, err.Error())
 			}
@@ -1810,8 +1747,7 @@ func promiseCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	pc.AddCommand(addCmd, doneCmd)
-	return pc
+	return []*cobra.Command{addCmd, doneCmd}
 }
 
 func reviewCmd(opts *appOpts) *cobra.Command {
@@ -1867,7 +1803,7 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 				missing = append(missing, "artifact")
 			}
 			if len(promises) == 0 {
-				missing = append(missing, "promise")
+				missing = append(missing, "commitment")
 			}
 			if len(missing) > 0 {
 				return opts.fail(jobID, "review refused: missing "+strings.Join(missing, ", "))

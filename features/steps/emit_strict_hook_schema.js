@@ -56,7 +56,7 @@ Given('a strict host session with a pending message', function () {
   world.transcript = path.join(world.root, 'transcript.jsonl');
   const timestamp = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   fs.writeFileSync(world.transcript, JSON.stringify({ type: 'user', created_at: timestamp, content: 'fix the login test' }) + '\n');
-  rel(world, ['session', 'add', world.transcript, '--harness', 'agy', '--id', sessionId]);
+  rel(world, ['sessions', 'add', world.transcript, '--harness', 'agy', '--id', sessionId]);
   rel(world, ['message', 'send', sessionId, peerMessage]);
 });
 

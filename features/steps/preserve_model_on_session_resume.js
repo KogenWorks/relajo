@@ -85,9 +85,9 @@ function rel(world, ...args) {
 }
 
 function startRecordedSession(world, harness, modelFlags) {
-  const started = rel(world, 'session', 'start', harness, ...modelFlags, '--', 'first task');
+  const started = rel(world, 'sessions', 'start', harness, ...modelFlags, '--', 'first task');
   assert.strictEqual(started.status, 0, started.stdout + started.stderr);
-  const listed = rel(world, 'session', 'list');
+  const listed = rel(world, 'sessions', 'list');
   assert.strictEqual(listed.status, 0, listed.stdout + listed.stderr);
   const recorded = listed.stdout.match(/recorded-(codex|agy)|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
   assert.ok(recorded, listed.stdout);
@@ -113,7 +113,7 @@ Given(/^a (claude|codex|agy) session recorded with no model$/, function (harness
 
 When('I resume the recorded session with flags {string}', function (flags) {
   const extra = flags.split(' ').filter(Boolean);
-  this.resumeModel.result = rel(this.resumeModel, 'session', 'resume', this.resumeModel.sessionId, ...extra);
+  this.resumeModel.result = rel(this.resumeModel, 'sessions', 'resume', this.resumeModel.sessionId, ...extra);
 });
 
 Then('the resume succeeds', function () {

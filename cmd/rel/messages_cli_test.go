@@ -62,9 +62,9 @@ func TestCLIMessageDeliveryClaudeAndAgyAndReply(t *testing.T) {
 	}
 
 	for _, args := range [][]string{
-		{"--db", dbPath, "session", "add", claudeT, "--harness", "claude", "--id", "c-1"},
-		{"--db", dbPath, "session", "add", agyT, "--harness", "agy", "--id", "a-1"},
-		{"--db", dbPath, "session", "add", codexT, "--harness", "codex", "--id", "x-1"},
+		{"--db", dbPath, "sessions", "add", claudeT, "--harness", "claude", "--id", "c-1"},
+		{"--db", dbPath, "sessions", "add", agyT, "--harness", "agy", "--id", "a-1"},
+		{"--db", dbPath, "sessions", "add", codexT, "--harness", "codex", "--id", "x-1"},
 	} {
 		out.Reset()
 		errOut.Reset()
@@ -190,12 +190,12 @@ func TestCLIMessageWakeAndExpiredFreshStart(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--db", dbPath, "session", "add", warmT, "--harness", "claude", "--id", "warm-s"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "add", warmT, "--harness", "claude", "--id", "warm-s"}, &out, &errOut); code != 0 {
 		t.Fatalf("add warm exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", oldT, "--harness", "claude", "--id", "old-s"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "add", oldT, "--harness", "claude", "--id", "old-s"}, &out, &errOut); code != 0 {
 		t.Fatalf("add old exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 

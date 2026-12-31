@@ -48,7 +48,7 @@ function addSession(world, texts) {
   const timestamp = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const lines = texts.map((content) => JSON.stringify({ type: 'user', created_at: timestamp, content }));
   fs.writeFileSync(world.transcript, lines.join('\n') + '\n');
-  rel(world, ['session', 'add', world.transcript, '--harness', 'agy', '--id', sessionId]);
+  rel(world, ['sessions', 'add', world.transcript, '--harness', 'agy', '--id', sessionId]);
 }
 
 function camelPayload(world, event, extra) {

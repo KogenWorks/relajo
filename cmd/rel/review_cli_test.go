@@ -40,8 +40,8 @@ func setupReviewFixture(t *testing.T) (string, string, string, string) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", transcript, "--harness", "claude", "--id", "sess-worker-1", "--job", jobID}, &out, &errOut); code != 0 {
-		t.Fatalf("session add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", transcript, "--harness", "claude", "--id", "sess-worker-1", "--job", jobID}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
@@ -52,8 +52,8 @@ func setupReviewFixture(t *testing.T) (string, string, string, string) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "add", jobID, "handler returns 200 on valid request"}, &out, &errOut); code != 0 {
-		t.Fatalf("promise add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "commitment", "add", jobID, "handler returns 200 on valid request"}, &out, &errOut); code != 0 {
+		t.Fatalf("commitment add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	diffPath := filepath.Join(workDir, "change.diff")
@@ -115,8 +115,8 @@ func TestCLIReviewRefusesSameFamily(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", transcript, "--harness", "codex", "--id", "sess-worker-2", "--job", jobID, "--family", "google"}, &out, &errOut); code != 0 {
-		t.Fatalf("session add override exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", transcript, "--harness", "codex", "--id", "sess-worker-2", "--job", jobID, "--family", "google"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add override exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
@@ -151,7 +151,7 @@ func TestCLIReviewRefusesMissingPrerequisites(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("review without prerequisites exit = 0, want refusal")
 	}
-	for _, want := range []string{"worker session", "artifact", "promise"} {
+	for _, want := range []string{"worker session", "artifact", "commitment"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("refusal got %q, want missing %q", out.String(), want)
 		}

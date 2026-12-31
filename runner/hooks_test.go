@@ -78,7 +78,7 @@ func TestHandlePreToolUse(t *testing.T) {
 		{"coordinator without tag refused", "coordinator", "Bash", "make deploy", true, "# direct"},
 		{"coordinator routine read allowed", "coordinator", "Bash", "ls -la", false, ""},
 		{"coordinator routine chain allowed", "coordinator", "Bash", "git status && go test ./... 2>&1 | tail -5", false, ""},
-		{"coordinator own command allowed", "coordinator", "Bash", "rel session start claude -- 'fix it'", false, ""},
+		{"coordinator own command allowed", "coordinator", "Bash", "rel sessions start claude -- 'fix it'", false, ""},
 		{"coordinator redirect to file refused", "coordinator", "Bash", "echo x > main.go", true, "# direct"},
 		{"coordinator substitution refused", "coordinator", "Bash", "echo \"$(rm -rf build)\"", true, "# direct"},
 		{"coordinator background refused", "coordinator", "Bash", "ls & rm -rf build", true, "# direct"},

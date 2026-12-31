@@ -92,7 +92,7 @@ Given('two claude accounts and a cheap claude tier with model {string}', functio
 
 Given('the preferred claude account has no usage left', function () {
   const world = this.configuredTiers;
-  relOk(world, ['session', 'start', 'claude', '--model', 'named', '--', 'use it up'], { RELAJO_ACCOUNT: 'first', FAKE_EXHAUSTED: '1' });
+  relOk(world, ['sessions', 'start', 'claude', '--model', 'named', '--', 'use it up'], { RELAJO_ACCOUNT: 'first', FAKE_EXHAUSTED: '1' });
   fs.rmSync(world.log);
 });
 
@@ -107,15 +107,15 @@ Given('a job done by a codex worker', function () {
   world.jobId = jobId;
   const transcript = path.join(world.root, 'worker.jsonl');
   fs.writeFileSync(transcript, JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { content: 'fix' } }) + '\n');
-  relOk(world, ['session', 'add', transcript, '--harness', 'codex', '--id', 'worker-session', '--job', jobId]);
-  relOk(world, ['promise', 'add', jobId, 'the handler returns 200']);
+  relOk(world, ['sessions', 'add', transcript, '--harness', 'codex', '--id', 'worker-session', '--job', jobId]);
+  relOk(world, ['commitment', 'add', jobId, 'the handler returns 200']);
   const artifact = path.join(world.work, 'change.diff');
   fs.writeFileSync(artifact, '+ return 200\n');
   relOk(world, ['job', 'artifact', jobId, artifact]);
 });
 
 When('I start a claude session without naming a model', function () {
-  this.configuredTiers.result = rel(this.configuredTiers, ['session', 'start', 'claude', '--', 'do the task']);
+  this.configuredTiers.result = rel(this.configuredTiers, ['sessions', 'start', 'claude', '--', 'do the task']);
 });
 
 When('I review the job with claude without naming a model', function () {

@@ -175,38 +175,38 @@ func TestCLIPromisesAndChecks(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", transcript, "--harness", "claude", "--id", "s-fail", "--job", failJobID}, &out, &errOut); code != 0 {
-		t.Fatalf("session add exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", transcript, "--harness", "claude", "--id", "s-fail", "--job", failJobID}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	t.Setenv("RELAJO_ROLE", "worker")
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "add", failJobID, "should be refused"}, &out, &errOut); code == 0 {
-		t.Fatalf("promise add inside worker succeeded, want refusal: %q", out.String())
+	if code := run([]string{"--db", dbPath, "commitment", "add", failJobID, "should be refused"}, &out, &errOut); code == 0 {
+		t.Fatalf("commitment add inside worker succeeded, want refusal: %q", out.String())
 	}
 
 	t.Setenv("RELAJO_ROLE", "")
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "add", failJobID, "Keep CLI flags unchanged"}, &out, &errOut); code != 0 {
-		t.Fatalf("promise add 1 exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "commitment", "add", failJobID, "Keep CLI flags unchanged"}, &out, &errOut); code != 0 {
+		t.Fatalf("commitment add 1 exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "add", failJobID, "Include unit tests"}, &out, &errOut); code != 0 {
-		t.Fatalf("promise add 2 exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "commitment", "add", failJobID, "Include unit tests"}, &out, &errOut); code != 0 {
+		t.Fatalf("commitment add 2 exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "add", failJobID, "Already closed promise"}, &out, &errOut); code != 0 {
-		t.Fatalf("promise add 3 exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "commitment", "add", failJobID, "Already closed promise"}, &out, &errOut); code != 0 {
+		t.Fatalf("commitment add 3 exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	doneID := strings.TrimSpace(out.String())
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "promise", "done", doneID}, &out, &errOut); code != 0 {
-		t.Fatalf("promise done exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "commitment", "done", doneID}, &out, &errOut); code != 0 {
+		t.Fatalf("commitment done exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	code, stdout, stderr := runWithStdin(t, `{"session_id":"s-fail"}`, []string{"--db", dbPath, "hook", "run", "pre-compact"})
@@ -269,34 +269,34 @@ func TestCLISessionBaseAndFork(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--db", dbPath, "session", "add", noReadTranscript, "--harness", "claude", "--id", "no-read"}, &out, &errOut); code != 0 {
-		t.Fatalf("session add no-read exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", noReadTranscript, "--harness", "claude", "--id", "no-read"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add no-read exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "base", "no-read"}, &out, &errOut); code == 0 {
-		t.Fatalf("session base on no-read succeeded, want refusal: %q", out.String())
+	if code := run([]string{"--db", dbPath, "sessions", "base", "no-read"}, &out, &errOut); code == 0 {
+		t.Fatalf("sessions base on no-read succeeded, want refusal: %q", out.String())
 	}
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", readTranscript, "--harness", "claude", "--id", "base-c"}, &out, &errOut); code != 0 {
-		t.Fatalf("session add base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", readTranscript, "--harness", "claude", "--id", "base-c"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "fork", "base-c", "--print"}, &out, &errOut); code == 0 {
-		t.Fatalf("session fork before base succeeded, want refusal: %q", out.String())
+	if code := run([]string{"--db", dbPath, "sessions", "fork", "base-c", "--print"}, &out, &errOut); code == 0 {
+		t.Fatalf("sessions fork before base succeeded, want refusal: %q", out.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "base", "base-c"}, &out, &errOut); code != 0 {
-		t.Fatalf("session base base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "base", "base-c"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions base base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "fork", "base-c", "--print"}, &out, &errOut); code != 0 {
-		t.Fatalf("session fork --print exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "fork", "base-c", "--print"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions fork --print exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "claude --resume base-c --fork-session --session-id ") {
 		t.Fatalf("fork --print output = %q", out.String())
@@ -304,16 +304,16 @@ func TestCLISessionBaseAndFork(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "fork", "base-c"}, &out, &errOut); code != 0 {
-		t.Fatalf("session fork base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "fork", "base-c"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions fork base-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "list"}, &out, &errOut); code != 0 {
-		t.Fatalf("session list exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "list"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions list exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "forked_from=base-c") {
-		t.Fatalf("session list missing forked_from=base-c:\n%s", out.String())
+		t.Fatalf("sessions list missing forked_from=base-c:\n%s", out.String())
 	}
 
 	agyReadTranscript := filepath.Join(t.TempDir(), "agy.jsonl")
@@ -322,17 +322,17 @@ func TestCLISessionBaseAndFork(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", agyReadTranscript, "--harness", "agy", "--id", "base-a"}, &out, &errOut); code != 0 {
-		t.Fatalf("session add base-a exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", agyReadTranscript, "--harness", "agy", "--id", "base-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add base-a exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "base", "base-a"}, &out, &errOut); code != 0 {
-		t.Fatalf("session base base-a exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "base", "base-a"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions base base-a exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "fork", "base-a", "--print"}, &out, &errOut); code == 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "fork", "base-a", "--print"}, &out, &errOut); code == 0 {
 		t.Fatalf("agy fork succeeded, want refusal: %q", out.String())
 	}
 	if !strings.Contains(out.String(), "agy cannot fork") {

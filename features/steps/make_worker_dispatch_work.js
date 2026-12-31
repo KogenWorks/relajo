@@ -190,7 +190,7 @@ Then('the reply is a plain unknown argument error', function () {
 
 When('the dispatch user starts a background session in another directory', function () {
   const world = this.dispatch;
-  const out = ok(rel(world, ['session', 'start', 'claude', '--background', '--tier', 'cheap', '--cwd', world.other, '--', 'do the work']));
+  const out = ok(rel(world, ['sessions', 'start', 'claude', '--background', '--tier', 'cheap', '--cwd', world.other, '--', 'do the work']));
   world.jobId = out.trim().split('\n')[0];
 });
 
@@ -262,6 +262,6 @@ Then('bypass requests are still refused', function () {
   assert.ok(argument.isError && argument.text.includes('allow_bypass'), argument.text);
   const variable = tool(world, 'relajo_spawn', { task: 'x' }, { ...world.env, RELAJO_ALLOW_BYPASS: '1' });
   assert.ok(variable.isError && variable.text.includes('RELAJO_ALLOW_BYPASS'), variable.text);
-  const flag = rel(world, ['session', 'start', 'claude', '--background', '--dangerously-skip-permissions', '--', 'x']);
+  const flag = rel(world, ['sessions', 'start', 'claude', '--background', '--dangerously-skip-permissions', '--', 'x']);
   assert.ok(flag.status !== 0 && `${flag.stdout}${flag.stderr}`.includes('allow_bypass'), flag.stdout);
 });

@@ -56,7 +56,7 @@ function addSession(on, id, prompt, tools) {
   });
   const transcript = path.join(on.dir, `${id}.jsonl`);
   fs.writeFileSync(transcript, lines.map((line) => JSON.stringify(line)).join('\n') + '\n');
-  ok(on, ['session', 'add', transcript, '--harness', 'claude', '--id', id]);
+  ok(on, ['sessions', 'add', transcript, '--harness', 'claude', '--id', id]);
   return lines;
 }
 

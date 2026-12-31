@@ -420,7 +420,7 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 
 func JobHarnessAndModel(j Job, cfg Config) (string, string) {
 	for i := 0; i < len(j.Command)-2; i++ {
-		if j.Command[i] == "session" && j.Command[i+1] == "start" && ValidHarness(j.Command[i+2]) {
+		if j.Command[i] == "sessions" && j.Command[i+1] == "start" && ValidHarness(j.Command[i+2]) {
 			harness := j.Command[i+2]
 			model := extractModelFlag(j.Command[i+3:])
 			if model == "" && j.Tier != "" {

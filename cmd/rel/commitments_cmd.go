@@ -184,5 +184,6 @@ func commitmentCmd(opts *appOpts) *cobra.Command {
 	remindCmd.Flags().BoolVar(&remindJSON, "json", false, "emit reminder as JSON")
 
 	cc.AddCommand(listCmd, extractCmd, closeCmd, remindCmd)
+	cc.AddCommand(jobCommitmentCmds(opts)...)
 	return cc
 }

@@ -91,13 +91,13 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 		t.Run(tc.harness, func(t *testing.T) {
 			out.Reset()
 			errOut.Reset()
-			if code := run([]string{"--db", dbPath, "session", "add", transcript, "--harness", tc.harness, "--id", tc.id}, &out, &errOut); code != 0 {
-				t.Fatalf("session add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+			if code := run([]string{"--db", dbPath, "sessions", "add", transcript, "--harness", tc.harness, "--id", tc.id}, &out, &errOut); code != 0 {
+				t.Fatalf("sessions add exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 			}
 			out.Reset()
 			errOut.Reset()
-			if code := run([]string{"--db", dbPath, "session", "resume", tc.id, "--print"}, &out, &errOut); code != 0 {
-				t.Fatalf("session resume exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+			if code := run([]string{"--db", dbPath, "sessions", "resume", tc.id, "--print"}, &out, &errOut); code != 0 {
+				t.Fatalf("sessions resume exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 			}
 			if got := strings.TrimSpace(out.String()); got != tc.want {
 				t.Fatalf("resume --print = %q, want %q", got, tc.want)
@@ -107,8 +107,8 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "claude", "--print", "--", "hello"}, &out, &errOut); code != 0 {
-		t.Fatalf("session start claude safe exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "start", "claude", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions start claude safe exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	for _, want := range []string{
 		"--tools Bash,Read,Edit,Write",
@@ -126,8 +126,8 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "claude", "--model", "claude-haiku-4-5", "--print", "--", "hello"}, &out, &errOut); code != 0 {
-		t.Fatalf("session start claude haiku exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "start", "claude", "--model", "claude-haiku-4-5", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions start claude haiku exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000") {
 		t.Fatalf("claude haiku missing 100000 compact window: %q", out.String())
@@ -135,8 +135,8 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
-		t.Fatalf("session start codex exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "start", "codex", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions start codex exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "--approve-for-me") || !strings.Contains(out.String(), "model_reasoning_effort=low") {
 		t.Fatalf("unexpected codex start output: %q", out.String())
@@ -144,17 +144,17 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
-		t.Fatalf("session start agy exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "start", "agy", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions start agy exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "--mode auto") || !strings.Contains(out.String(), "--effort low") {
 		t.Fatalf("unexpected agy start output: %q", out.String())
 	}
 
 	for _, badEffort := range [][]string{
-		{"--db", dbPath, "session", "start", "claude", "--effort", "xhigh", "--print", "--", "hi"},
-		{"--db", dbPath, "session", "start", "codex", "--effort", "max", "--print", "--", "hi"},
-		{"--db", dbPath, "session", "start", "agy", "--effort", "xhigh", "--print", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "claude", "--effort", "xhigh", "--print", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "codex", "--effort", "max", "--print", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "agy", "--effort", "xhigh", "--print", "--", "hi"},
 	} {
 		out.Reset()
 		errOut.Reset()
@@ -170,20 +170,20 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "add", oldTranscript, "--harness", "claude", "--id", "expired-1"}, &out, &errOut); code != 0 {
-		t.Fatalf("session add expired exit = %d, out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "add", oldTranscript, "--harness", "claude", "--id", "expired-1"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions add expired exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "resume", "expired-1", "--print"}, &out, &errOut); code == 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "resume", "expired-1", "--print"}, &out, &errOut); code == 0 {
 		t.Fatalf("expected refusal resuming expired session, got exit 0 out=%q", out.String())
 	}
 
 	for _, bad := range [][]string{
-		{"--db", dbPath, "session", "start", "claude", "--bypass", "--", "hi"},
-		{"--db", dbPath, "session", "start", "codex", "--dangerously-bypass-approvals-and-sandbox", "--", "hi"},
-		{"--db", dbPath, "session", "start", "agy", "--dangerously-skip-permissions", "--", "hi"},
-		{"--db", dbPath, "session", "start", "claude", "--permission-mode", "bypassPermissions", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "claude", "--bypass", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "codex", "--dangerously-bypass-approvals-and-sandbox", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "agy", "--dangerously-skip-permissions", "--", "hi"},
+		{"--db", dbPath, "sessions", "start", "claude", "--permission-mode", "bypassPermissions", "--", "hi"},
 	} {
 		out.Reset()
 		errOut.Reset()
@@ -198,7 +198,7 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 	t.Setenv("RELAJO_ALLOW_BYPASS", "1")
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "claude", "--print", "--", "hi"}, &out, &errOut); code == 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "start", "claude", "--print", "--", "hi"}, &out, &errOut); code == 0 {
 		t.Fatalf("expected refusal with RELAJO_ALLOW_BYPASS, got exit 0 out=%q", out.String())
 	}
 	if !strings.Contains(out.String(), "config.toml") {
@@ -242,24 +242,24 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--", "run codex"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "start", "codex", "--model", "m1", "--", "run codex"}, &out, &errOut); code != 0 {
 		t.Fatalf("start codex exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--model", "m1", "--", "run agy"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "start", "agy", "--model", "m1", "--", "run agy"}, &out, &errOut); code != 0 {
 		t.Fatalf("start agy exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "list"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "sessions", "list"}, &out, &errOut); code != 0 {
 		t.Fatalf("list exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	listed := out.String()
 	for _, want := range []string{"thread-abc", "state=ended", "conv-xyz", "state=gave up", "last_action=", "time="} {
 		if !strings.Contains(listed, want) {
-			t.Fatalf("session list output missing %q:\n%s", want, listed)
+			t.Fatalf("sessions list output missing %q:\n%s", want, listed)
 		}
 	}
 
@@ -271,7 +271,7 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		var wOut, wErr bytes.Buffer
-		done <- run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--", "sleep"}, &wOut, &wErr)
+		done <- run([]string{"--db", dbPath, "sessions", "start", "codex", "--model", "m1", "--", "sleep"}, &wOut, &wErr)
 	}()
 
 	var childPID int
@@ -305,11 +305,11 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "stop", "thread-stop"}, &out, &errOut); code != 0 {
-		t.Fatalf("session stop exit=%d out=%q err=%q", code, out.String(), errOut.String())
+	if code := run([]string{"--db", dbPath, "sessions", "stop", "thread-stop"}, &out, &errOut); code != 0 {
+		t.Fatalf("sessions stop exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	<-done
 	if err := syscall.Kill(childPID, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("worker child process %d still alive after session stop: err=%v", childPID, err)
+		t.Fatalf("worker child process %d still alive after sessions stop: err=%v", childPID, err)
 	}
 }

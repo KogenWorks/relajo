@@ -32,10 +32,10 @@ func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	for _, args := range [][]string{
-		{"--db", dbPath, "session", "add", mkTranscript("a"), "--harness", "claude", "--id", "sess-a"},
-		{"--db", dbPath, "session", "add", mkTranscript("b-old"), "--harness", "claude", "--id", "sess-b-old", "--superseded-by", "sess-b"},
-		{"--db", dbPath, "session", "add", mkTranscript("b"), "--harness", "claude", "--id", "sess-b"},
-		{"--db", dbPath, "session", "add", mkTranscript("c"), "--harness", "claude", "--id", "sess-c"},
+		{"--db", dbPath, "sessions", "add", mkTranscript("a"), "--harness", "claude", "--id", "sess-a"},
+		{"--db", dbPath, "sessions", "add", mkTranscript("b-old"), "--harness", "claude", "--id", "sess-b-old", "--superseded-by", "sess-b"},
+		{"--db", dbPath, "sessions", "add", mkTranscript("b"), "--harness", "claude", "--id", "sess-b"},
+		{"--db", dbPath, "sessions", "add", mkTranscript("c"), "--harness", "claude", "--id", "sess-c"},
 	} {
 		out.Reset()
 		errOut.Reset()
@@ -89,7 +89,7 @@ func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "handoff", "list"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "message", "handoff", "list"}, &out, &errOut); code != 0 {
 		t.Fatalf("handoff list exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), handoffID) || !strings.Contains(out.String(), "status=open") {
@@ -98,7 +98,7 @@ func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "handoff", "done", handoffID, "--proof", "sha256:abc"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "message", "handoff", "done", handoffID, "--proof", "sha256:abc"}, &out, &errOut); code != 0 {
 		t.Fatalf("handoff done exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "status=done") || !strings.Contains(out.String(), "notify=sess-c") || !strings.Contains(out.String(), "sha256:abc") {
@@ -130,7 +130,7 @@ func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "inbox", "--owner"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "message", "inbox", "--owner"}, &out, &errOut); code != 0 {
 		t.Fatalf("inbox --owner exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), ownerMsgID) || !strings.Contains(out.String(), "status=awaiting_owner") || !strings.Contains(out.String(), "approve production push") {

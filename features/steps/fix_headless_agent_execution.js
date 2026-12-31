@@ -154,7 +154,7 @@ Given(/^a recorded (claude|codex|agy) session$/, function (harness) {
   world.sessionId = crypto.randomUUID();
   const transcript = path.join(world.root, 'session.jsonl');
   writeTranscript(transcript, new Date());
-  relOk(world, 'session', 'add', transcript, '--harness', harness, '--id', world.sessionId);
+  relOk(world, 'sessions', 'add', transcript, '--harness', harness, '--id', world.sessionId);
 });
 
 Given(/^a failed (claude|codex|agy) session indexed from a transcript written (just now|a day ago)$/, function (harness, age) {
@@ -177,19 +177,19 @@ Given(/^a job worked on by a (claude|codex|agy) session$/, function (worker) {
   world.jobId = relOk(world, 'job', 'add', '--capability', 'build', '--cwd', world.work, '--', 'echo', 'ok');
   const transcript = path.join(world.root, 'worker.jsonl');
   writeTranscript(transcript, new Date());
-  relOk(world, 'session', 'add', transcript, '--harness', worker, '--id', 'worker-session', '--job', world.jobId);
-  relOk(world, 'promise', 'add', world.jobId, 'the handler returns 200');
+  relOk(world, 'sessions', 'add', transcript, '--harness', worker, '--id', 'worker-session', '--job', world.jobId);
+  relOk(world, 'commitment', 'add', world.jobId, 'the handler returns 200');
   const artifact = path.join(world.work, 'change.diff');
   fs.writeFileSync(artifact, '+ return 200\n');
   relOk(world, 'job', 'artifact', world.jobId, artifact);
 });
 
 When(/^I run rel session start on (claude|codex|agy) with effort "([^"]*)" and prompt "([^"]*)"$/, function (harness, effort, prompt) {
-  this.headless.result = rel(this.headless, 'session', 'start', harness, '--effort', effort, '--', prompt);
+  this.headless.result = rel(this.headless, 'sessions', 'start', harness, '--effort', effort, '--', prompt);
 });
 
 When('I resume that session with the message {string}', function (message) {
-  this.headless.result = rel(this.headless, 'session', 'resume', this.headless.sessionId, '--message', message);
+  this.headless.result = rel(this.headless, 'sessions', 'resume', this.headless.sessionId, '--message', message);
 });
 
 When('I retry that session with effort {string}', function (effort) {
