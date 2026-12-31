@@ -21,6 +21,7 @@ const (
 	DefaultPollInterval        = 100 * time.Millisecond
 	DefaultRemotePollInterval  = time.Minute
 	DefaultWorkerCheckInterval = time.Minute
+	DefaultActiveWorkerWindow  = 24 * time.Hour
 	maxResultBytes             = 4096
 	logPreviewRunes            = 200
 )
@@ -62,6 +63,7 @@ type Server struct {
 	waitCauses          map[string]string
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
+	lastIdlePingCheck   time.Time
 	lastUsagePoll       time.Time
 }
 
@@ -724,16 +726,16 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 	}
 	threshold := time.Duration(warmAfter) * time.Minute
 	now := s.Store.nowTime()
+	if !s.lastIdlePingCheck.IsZero() && now.Sub(s.lastIdlePingCheck) < s.workerCheckInterval() {
+		return nil
+	}
+	s.lastIdlePingCheck = now
 
-	sessions, err := s.Store.ListSessions(ctx, "")
+	sessions, err := s.Store.ListSessionsAwaitingJobs(ctx)
 	if err != nil {
 		return err
 	}
 	for _, sess := range sessions {
-		waiting, err := s.Store.SessionHasUnfinishedJob(ctx, sess.ID)
-		if err != nil || !waiting {
-			continue
-		}
 		entryCount := sess.LastEntryCount
 		lastEntryAt := time.Time{}
 		if sess.LastEntryAt > 0 {
@@ -787,14 +789,11 @@ func (s *Server) CheckRunningWorkers(ctx context.Context) error {
 	}
 	s.lastWorkerCheck = now
 
-	sessions, err := s.Store.ListSessions(ctx, "")
+	sessions, err := s.Store.ListActiveChildSessions(ctx, now.Add(-DefaultActiveWorkerWindow))
 	if err != nil {
 		return err
 	}
 	for _, sess := range sessions {
-		if sess.ParentSessionID == "" {
-			continue
-		}
 		transcript := sess.Transcript
 		if transcript == "" {
 			transcript = FindTranscript(sess.Harness, sess.ID)

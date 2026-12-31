@@ -1552,13 +1552,40 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 }
 
 func (s *Store) ListSessions(ctx context.Context, namespace string) ([]Session, error) {
-	var rows *sql.Rows
-	var err error
 	if namespace != "" {
-		rows, err = s.DB.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE namespace = ? ORDER BY created_at ASC, rowid ASC`, namespace)
-	} else {
-		rows, err = s.DB.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions ORDER BY created_at ASC, rowid ASC`)
+		return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE namespace = ? ORDER BY created_at ASC, rowid ASC`, namespace)
 	}
+	return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions ORDER BY created_at ASC, rowid ASC`)
+}
+
+func (s *Store) ListSessionsAwaitingJobs(ctx context.Context) ([]Session, error) {
+	return s.querySessions(ctx, `
+		SELECT `+sessionColumns+` FROM sessions
+		WHERE id IN (SELECT parent_session_id FROM jobs WHERE status IN (?, ?))
+		ORDER BY created_at ASC, rowid ASC`,
+		JobStatusQueued, JobStatusRunning,
+	)
+}
+
+func (s *Store) ListActiveChildSessions(ctx context.Context, activeSince time.Time) ([]Session, error) {
+	return s.querySessions(ctx, `
+		SELECT `+sessionColumns+` FROM sessions
+		WHERE parent_session_id != ''
+		  AND state != ?
+		  AND (
+		    MAX(last_activity_at, last_entry_at, started_at, created_at) >= ?
+		    OR (started_by_rel != 0 AND (pid IS NOT NULL OR exited_at IS NOT NULL))
+		    OR id IN (SELECT session_id FROM jobs WHERE status IN (?, ?))
+		    OR job_id IN (SELECT id FROM jobs WHERE status IN (?, ?))
+		  )
+		ORDER BY created_at ASC, rowid ASC`,
+		StateEnded, activeSince.Unix(),
+		JobStatusQueued, JobStatusRunning, JobStatusQueued, JobStatusRunning,
+	)
+}
+
+func (s *Store) querySessions(ctx context.Context, query string, args ...any) ([]Session, error) {
+	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1674,16 +1701,6 @@ func (s *Store) UpdateSessionTranscript(ctx context.Context, id, transcript stri
 		transcript, now, id,
 	)
 	return err
-}
-
-func (s *Store) SessionHasUnfinishedJob(ctx context.Context, sessionID string) (bool, error) {
-	var count int
-	err := s.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM jobs
-		WHERE status IN (?, ?) AND parent_session_id = ?`,
-		JobStatusQueued, JobStatusRunning, sessionID,
-	).Scan(&count)
-	return count > 0, err
 }
 
 func (s *Store) MarkSessionStuckNotified(ctx context.Context, id string) (bool, error) {

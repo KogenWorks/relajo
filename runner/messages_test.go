@@ -330,3 +330,60 @@ func TestServerCheckRunningWorkersNotifiesParentOnce(t *testing.T) {
 		t.Fatalf("worker messages = %d, want 0", len(workerMsgs))
 	}
 }
+
+func TestServerCheckRunningWorkersInspectsOnlyActiveChildren(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name       string
+		age        time.Duration
+		jobRunning bool
+		want       bool
+	}{
+		{name: "recent child", age: time.Hour, want: true},
+		{name: "historical child", age: 30 * 24 * time.Hour, want: false},
+		{name: "historical child with unfinished job", age: 30 * 24 * time.Hour, jobRunning: true, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestStore(t)
+			store.Now = func() time.Time { return now.Add(-tc.age) }
+			jobID := ""
+			if tc.jobRunning {
+				if err := store.AddCapability(ctx, "sh", 1); err != nil {
+					t.Fatal(err)
+				}
+				job, err := store.AddJob(ctx, runner.AddJobParams{Capability: "sh", Command: []string{"true"}, Cwd: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				jobID = job.ID
+			}
+			transcript := filepath.Join(t.TempDir(), "child.jsonl")
+			if err := os.WriteFile(transcript, []byte(`{"type":"assistant"}`+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertSession(ctx, runner.Session{
+				ID:              "child",
+				Harness:         runner.HarnessClaude,
+				Transcript:      transcript,
+				ParentSessionID: "parent",
+				JobID:           jobID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			store.Now = func() time.Time { return now }
+			srv := &runner.Server{Store: store, WakeRunner: &stubWakeRunner{}}
+			if err := srv.CheckRunningWorkers(ctx); err != nil {
+				t.Fatal(err)
+			}
+			sess, err := store.GetSession(ctx, "child")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := sess.LastCheckedAt != 0; got != tc.want {
+				t.Fatalf("checked got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
