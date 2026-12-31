@@ -416,6 +416,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	syncCmd.Flags().BoolVar(&syncPull, "pull", false, "pull remote catalog rows into local store")
 
 	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
+	sc.AddCommand(sessionOpenCmd(opts))
 	sc.AddCommand(sessionLifecycleCmds(opts)...)
 	return sc
 }

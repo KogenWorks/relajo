@@ -29,6 +29,20 @@ It is at an early stage: expect rough edges and breaking changes.
    rel sessions list
    ```
 
+### Interactive sessions
+
+Open a terminal session with an explicit role. `--print` shows the command and environment without running it.
+
+```sh
+rel sessions open claude --mode orchestrator
+rel sessions open codex --mode direct --print
+```
+
+- `orchestrator`: the session delegates through `relajo_spawn`. Native subagents are disabled for Claude Code and Codex (`agy` has no such switch, so `rel` warns), the pre-tool hook denies native subagent tool calls, and the coordinator shell rules apply.
+- `direct`: edits, shell commands and native tools are not blocked.
+
+For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. Running `claude`, `codex` or `agy` yourself works as before.
+
 ### Workers
 
 The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo_message` and `relajo_sessions`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:

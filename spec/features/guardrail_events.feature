@@ -50,6 +50,17 @@ Feature: Guardrail events
     When it runs "make deploy" without "# direct"
     Then the command is allowed
 
+  Scenario: An orchestrator cannot use native subagent tools
+    Given a session opened in orchestrator mode
+    When it calls a native subagent tool
+    Then the call is denied with a pointer to "relajo_spawn"
+    And a "guard_denial" event is recorded
+
+  Scenario: A direct session is not blocked
+    Given a session opened in direct mode
+    When it runs a shell command or calls a native tool
+    Then the call is allowed
+
   Scenario: Large tool output is spooled
     Given a tool output larger than the spool threshold
     When the post tool use hook handles it

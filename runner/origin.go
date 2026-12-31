@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	RoleCoordinator = "coordinator"
-	RoleWorker      = "worker"
+	RoleCoordinator  = "coordinator"
+	RoleWorker       = "worker"
+	RoleOrchestrator = "orchestrator"
+	RoleDirect       = "direct"
 
 	transcriptHeadLines = 20
 	transcriptTailBytes = 1 << 20
@@ -44,6 +46,8 @@ func SessionRole(in HookInput, signals OriginSignals) (string, error) {
 		entrypoint = signals.Entrypoint
 	}
 	switch {
+	case signals.Role == RoleDirect:
+		return RoleDirect, err
 	case in.AgentID != "" || origin.subagent:
 		return RoleWorker, err
 	case signals.Role != "":
@@ -71,7 +75,7 @@ func SessionNeedsKind(ctx context.Context, store *Store, in HookInput, envSessio
 }
 
 func KindForRole(role string) string {
-	if role == RoleCoordinator {
+	if role == RoleCoordinator || role == RoleOrchestrator || role == RoleDirect {
 		return KindInteractive
 	}
 	return KindWorker
