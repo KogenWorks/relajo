@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -36,5 +37,41 @@ func TestCLICamelCaseHooksWithNothingPending(t *testing.T) {
 				t.Errorf("got output %q, want no injectSteps", stdout)
 			}
 		})
+	}
+}
+
+func TestCLIGlobalAgyInstallWritesNamedFlatHooks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existing := `{"mine":{"Stop":[{"command":"echo mine"}]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"rel hook run stop"}]}]}}`
+	if err := os.WriteFile(configPath, []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		code, stdout, stderr := runWithStdin(t, "", []string{"--db", filepath.Join(home, "relajo.db"), "hook", "install", "agy", "--global"})
+		if code != 0 {
+			t.Fatalf("got exit %d stdout %q stderr %q, want 0", code, stdout, stderr)
+		}
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]map[string][]map[string]any
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatalf("got config %s, want named hooks with flat arrays: %v", data, err)
+	}
+	if len(config) != 2 || len(config["mine"]["Stop"]) != 1 {
+		t.Fatalf("got config %s, want only the mine and relajo hooks", data)
+	}
+	for _, event := range []string{"PreInvocation", "Stop"} {
+		handlers := config["relajo"][event]
+		if len(handlers) != 1 || handlers[0]["type"] != "command" || handlers[0]["command"] == nil {
+			t.Errorf("got %s handlers %v, want one command handler", event, handlers)
+		}
 	}
 }

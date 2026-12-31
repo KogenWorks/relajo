@@ -22,6 +22,7 @@ const (
 	HookPreInvocation    = "pre-invocation"
 	HookSessionStart     = "session-start"
 	HookSessionEnd       = "session-end"
+	relNamedHook         = "relajo"
 )
 
 type HookInput struct {
@@ -170,7 +171,57 @@ func InstallGlobalAgyHooks(relBin, dbPath string) error {
 	if err != nil {
 		return err
 	}
-	return installProjectHooks(home, filepath.Join(".gemini", "config", "hooks.json"), relBin, dbPath, agyHookSpecs())
+	return installNamedHook(filepath.Join(home, ".gemini", "config", "hooks.json"), relBin, dbPath, agyHookSpecs())
+}
+
+func installNamedHook(settingsPath, relBin, dbPath string, desired []hookSpec) error {
+	relBin, err := resolveRelBin(relBin)
+	if err != nil {
+		return err
+	}
+	root, err := readHookSettings(settingsPath)
+	if err != nil {
+		return err
+	}
+	events := map[string]any{}
+	for _, d := range desired {
+		events[d.eventName] = []claudeHookDef{{Type: "command", Command: hookCommand(relBin, dbPath, d.subcmd)}}
+	}
+	root[relNamedHook] = events
+	removeMatcherStyleRelHooks(root, desired)
+	return writeHookSettings(settingsPath, root)
+}
+
+func removeMatcherStyleRelHooks(root map[string]any, desired []hookSpec) {
+	hooksMap, ok := root["hooks"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, d := range desired {
+		rawList, ok := hooksMap[d.eventName].([]any)
+		if !ok {
+			continue
+		}
+		kept := withoutRelHookEntries(rawList, d.subcmd)
+		if len(kept) == 0 {
+			delete(hooksMap, d.eventName)
+		} else {
+			hooksMap[d.eventName] = kept
+		}
+	}
+	if len(hooksMap) == 0 {
+		delete(root, "hooks")
+	}
+}
+
+func withoutRelHookEntries(entries []any, subcmd string) []any {
+	var kept []any
+	for _, item := range entries {
+		if !isRelHookEntry(item, subcmd) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }
 
 func resolveRelBin(relBin string) (string, error) {
@@ -242,15 +293,8 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 	}
 
 	for _, d := range desired {
-		var kept []any
-		if rawList, ok := hooksMap[d.eventName].([]any); ok {
-			for _, item := range rawList {
-				if isRelHookEntry(item, d.subcmd) {
-					continue
-				}
-				kept = append(kept, item)
-			}
-		}
+		rawList, _ := hooksMap[d.eventName].([]any)
+		kept := withoutRelHookEntries(rawList, d.subcmd)
 		kept = append(kept, claudeHookEntry{
 			Matcher: d.matcher,
 			Hooks: []claudeHookDef{

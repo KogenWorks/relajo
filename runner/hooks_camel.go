@@ -27,10 +27,14 @@ type camelInjectedStep struct {
 	SystemMessage camelSystemMessage `json:"systemMessage"`
 }
 
-type camelHookResponse struct {
-	Decision    string              `json:"decision,omitempty"`
-	Reason      string              `json:"reason,omitempty"`
-	InjectSteps []camelInjectedStep `json:"injectSteps,omitempty"`
+type camelPreInvocationResponse struct {
+	InjectSteps         []camelInjectedStep `json:"injectSteps"`
+	TerminationBehavior string              `json:"terminationBehavior"`
+}
+
+type camelStopResponse struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
 }
 
 func (in *HookInput) UnmarshalJSON(data []byte) error {
@@ -78,9 +82,9 @@ func HandleCamelPreInvocation(ctx context.Context, store *Store, cfg Config, ext
 		return nil, err
 	}
 	if len(sections) == 0 {
-		return json.Marshal(camelHookResponse{})
+		return json.Marshal(struct{}{})
 	}
-	return json.Marshal(camelHookResponse{Decision: camelDecisionAllow, InjectSteps: injectedSteps(sections)})
+	return json.Marshal(camelPreInvocationResponse{InjectSteps: injectedSteps(sections)})
 }
 
 func HandleCamelStop(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, in HookInput, envSession string) ([]byte, error) {
@@ -92,10 +96,10 @@ func HandleCamelStop(ctx context.Context, store *Store, cfg Config, extractor Co
 	if err != nil {
 		return nil, err
 	}
-	response := camelHookResponse{Decision: camelDecisionAllow, Reason: summary}
+	response := camelStopResponse{Decision: camelDecisionAllow, Reason: summary}
 	if len(sections) > 0 {
 		response.Decision = camelDecisionContinue
-		response.InjectSteps = injectedSteps(sections)
+		response.Reason = strings.Join(append([]string{summary}, sections...), "\n\n")
 	}
 	return json.Marshal(response)
 }
