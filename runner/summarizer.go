@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -199,8 +200,8 @@ type LocalSummarizer struct{}
 func (LocalSummarizer) Summarize(_ context.Context, req SummarizeRequest) (SummarizeResult, error) {
 	lines := extractKeyLinesFromSlice(req.Harness, req.TranscriptSlice)
 	parts := []string{}
-	if strings.TrimSpace(req.PreviousSummary) != "" {
-		parts = append(parts, strings.TrimSpace(req.PreviousSummary))
+	if previous := strings.TrimSpace(req.PreviousSummary); previous != "" && previous != placeholderSummary {
+		parts = append(parts, previous)
 	}
 	for _, ln := range lines {
 		if len(parts) >= 8 {
@@ -211,9 +212,6 @@ func (LocalSummarizer) Summarize(_ context.Context, req SummarizeRequest) (Summa
 		}
 	}
 	summary := strings.Join(parts, "\n")
-	if summary == "" {
-		summary = "Session activity recorded."
-	}
 	outcome := OutcomeClaimedDone
 	if req.ChecksPassed {
 		outcome = OutcomeAccomplished
@@ -228,7 +226,7 @@ func (LocalSummarizer) Summarize(_ context.Context, req SummarizeRequest) (Summa
 }
 
 func extractKeyLinesFromSlice(harness, slice string) []string {
-	var out []string
+	var out, tools []string
 	scanner := bufio.NewScanner(strings.NewReader(slice))
 	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 	for scanner.Scan() {
@@ -241,20 +239,44 @@ func extractKeyLinesFromSlice(harness, slice string) []string {
 			continue
 		}
 		ev := extractEvent(harness, raw)
-		if txt := compactLine(ev.UserText); txt != "" {
+		if (ev.ToolCall || ev.ExecutedTool) && !slices.Contains(tools, ev.Action) {
+			tools = append(tools, ev.Action)
+		}
+		user, assistant := spokenText(raw, ev)
+		if txt := compactLine(user); txt != "" {
 			out = append(out, "User: "+txt)
 		}
-		if msg, ok := raw["message"].(map[string]any); ok {
-			if txt := compactLine(extractText(msg["content"])); txt != "" && asString(raw["type"]) == "assistant" {
-				out = append(out, "Assistant: "+txt)
-			}
-		} else if asString(raw["type"]) == "assistant" {
-			if txt := compactLine(extractText(raw["text"])); txt != "" {
-				out = append(out, "Assistant: "+txt)
-			}
+		if txt := compactLine(assistant); txt != "" {
+			out = append(out, "Assistant: "+txt)
 		}
 	}
+	if len(out) == 0 && len(tools) > 0 {
+		out = append(out, "Tools used: "+strings.Join(tools, ", "))
+	}
 	return out
+}
+
+func spokenText(raw map[string]any, ev transcriptEvent) (user, assistant string) {
+	user = ev.UserText
+	payload, _ := raw["payload"].(map[string]any)
+	message, _ := raw["message"].(map[string]any)
+	switch {
+	case asString(raw["type"]) == "assistant" && message != nil:
+		assistant = extractText(message["content"])
+	case asString(raw["type"]) == "assistant":
+		assistant = extractText(raw["text"])
+	case asString(raw["type"]) == "PLANNER_RESPONSE":
+		assistant = extractText(raw["content"])
+	case asString(raw["type"]) == "USER_INPUT":
+		user = extractText(raw["content"])
+	case asString(payload["type"]) == "agent_message":
+		assistant = extractText(payload["message"])
+	case asString(payload["type"]) == "message" && asString(payload["role"]) == "user":
+		user = extractText(payload["content"])
+	case asString(payload["type"]) == "message" && asString(payload["role"]) == "assistant":
+		assistant = extractText(payload["content"])
+	}
+	return user, assistant
 }
 
 func compactLine(s string) string {

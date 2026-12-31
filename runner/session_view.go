@@ -6,9 +6,11 @@ import (
 )
 
 type SessionView struct {
-	State       string
-	LastAction  string
-	LastEntryAt int64
+	State        string
+	LastAction   string
+	LastEntryAt  int64
+	LastActionAt int64
+	Transcript   string
 }
 
 func ViewSession(ctx context.Context, store *Store, sess Session, now time.Time) SessionView {
@@ -19,7 +21,7 @@ func ViewSession(ctx context.Context, store *Store, sess Session, now time.Time)
 			_ = store.UpdateSessionTranscript(ctx, sess.ID, found)
 		}
 	}
-	view := SessionView{State: sess.State, LastAction: sess.LastAction, LastEntryAt: sess.LastEntryAt}
+	view := SessionView{State: sess.State, LastAction: sess.LastAction, LastEntryAt: sess.LastEntryAt, Transcript: transcript}
 	hasSuccess := false
 	if transcript != "" {
 		if sum, err := ParseTranscript(sess.Harness, transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
@@ -27,6 +29,9 @@ func ViewSession(ctx context.Context, store *Store, sess Session, now time.Time)
 			view.LastAction = sum.LastAction
 			if !sum.LastEntryAt.IsZero() {
 				view.LastEntryAt = sum.LastEntryAt.Unix()
+			}
+			if !sum.LastActionAt.IsZero() {
+				view.LastActionAt = sum.LastActionAt.Unix()
 			}
 			hasSuccess = sum.HasSuccessfulToolResult
 		}

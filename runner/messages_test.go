@@ -319,7 +319,7 @@ func TestServerCheckRunningWorkersNotifiesParentOnce(t *testing.T) {
 		t.Fatalf("parent messages = %d, want 1: %+v", len(parentMsgs), parentMsgs)
 	}
 	body := parentMsgs[0].Body
-	if !strings.Contains(body, "worker-1") || !strings.Contains(body, "stuck") || !strings.Contains(body, "user") {
+	if !strings.Contains(body, "worker-1") || !strings.Contains(body, "stuck") || !strings.Contains(body, "last action: Bash") {
 		t.Fatalf("unexpected stuck message body: %q", body)
 	}
 	workerMsgs, err := store.ListMessages(ctx, "worker-1")

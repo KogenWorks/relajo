@@ -528,6 +528,14 @@ func IsRemoteSessionHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	return hostCfg, true, nil
 }
 
+type unconfiguredHostError struct {
+	hostname string
+}
+
+func (e unconfiguredHostError) Error() string {
+	return fmt.Sprintf("target host %q is not configured", e.hostname)
+}
+
 func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Config, hostname string) (HostConfig, bool, error) {
 	if sshRunner == nil {
 		sshRunner = ExecSSHRunner{}
@@ -548,8 +556,11 @@ func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Conf
 			return hostCfg, true, nil
 		}
 	}
-	notConfigured := fmt.Errorf("target host %q is not configured", hostname)
-	return HostConfig{}, false, errors.Join(append([]error{notConfigured}, queryErrs...)...)
+	notConfigured := unconfiguredHostError{hostname: hostname}
+	if len(queryErrs) == 0 {
+		return HostConfig{}, false, notConfigured
+	}
+	return HostConfig{}, false, errors.Join(append([]error{errors.New(notConfigured.Error())}, queryErrs...)...)
 }
 
 func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMessageOptions) (PeerMessageResult, error) {

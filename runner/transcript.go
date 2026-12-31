@@ -35,6 +35,7 @@ type TranscriptSummary struct {
 	StartedAt               time.Time
 	LastEntryAt             time.Time
 	LastAction              string
+	LastActionAt            time.Time
 	FirstPrompt             string
 	EntryCount              int
 	State                   string
@@ -49,6 +50,7 @@ type transcriptEvent struct {
 	UserText      string
 	Compaction    bool
 	ToolCall      bool
+	ExecutedTool  bool
 	ToolKey       string
 	CallID        string
 	IsFileRead    bool
@@ -96,6 +98,7 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 		sum.State = StateIdle
 		return sum, nil
 	}
+	toolSeen := false
 	for _, ev := range events {
 		if !ev.Time.IsZero() {
 			if sum.StartedAt.IsZero() {
@@ -103,15 +106,22 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 			}
 			sum.LastEntryAt = ev.Time
 		}
-		if ev.Action != "" {
+		isTool := ev.ToolCall || ev.ExecutedTool
+		if ev.Action != "" && (isTool || !toolSeen) {
 			sum.LastAction = ev.Action
+			sum.LastActionAt = ev.Time
 		}
+		toolSeen = toolSeen || isTool
 		if sum.FirstPrompt == "" && ev.UserText != "" {
 			sum.FirstPrompt = ev.UserText
 		}
 		if ev.SuccessResult {
 			sum.HasSuccessfulToolResult = true
 		}
+	}
+
+	if sum.LastActionAt.IsZero() {
+		sum.LastActionAt = sum.LastEntryAt
 	}
 
 	readCallIDs := map[string]bool{}
@@ -398,11 +408,19 @@ func extractCodexEvent(raw map[string]any) transcriptEvent {
 		}
 		return ev
 	}
+	if pType == "custom_tool_call" {
+		if name := asString(payload["name"]); name != "" {
+			ev.Action = name
+			ev.ExecutedTool = true
+		}
+		return ev
+	}
 	if typ == "item.completed" && (itemType == "command_execution" || itemType == "tool_call" || itemType == "function_call") {
 		ev.HasResult = true
 		cmd := asString(item["command"])
 		if cmd != "" {
 			ev.Action = "command_execution"
+			ev.ExecutedTool = true
 			if commandReadsFile(cmd) {
 				ev.IsFileRead = true
 			}
@@ -499,16 +517,12 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 			ev.UserText = txt
 		}
 	}
-	if calls, ok := raw["tool_calls"].([]any); ok && len(calls) > 0 {
+	calls, _ := raw["tool_calls"].([]any)
+	if len(calls) > 0 {
 		ev.ToolCall = true
 		itemErr := false
 		if m, ok := calls[0].(map[string]any); ok {
-			name := asString(m["name"])
-			if name == "" {
-				if fn, ok := m["function"].(map[string]any); ok {
-					name = asString(fn["name"])
-				}
-			}
+			name := agyToolName(m)
 			args := m["arguments"]
 			if args == nil {
 				args = m["args"]
@@ -520,8 +534,8 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 			if name == "view_file" {
 				ev.IsFileRead = true
 			}
-			if name != "" {
-				ev.Action = name
+			if lastName := agyToolName(calls[len(calls)-1]); lastName != "" {
+				ev.Action = lastName
 			}
 			if errVal := m["error"]; errVal != nil && asString(errVal) != "" {
 				ev.HasResult = true
@@ -549,6 +563,18 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 		}
 	}
 	return ev
+}
+
+func agyToolName(call any) string {
+	m, ok := call.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if name := asString(m["name"]); name != "" {
+		return name
+	}
+	fn, _ := m["function"].(map[string]any)
+	return asString(fn["name"])
 }
 
 func asInt(v any) (int, bool) {

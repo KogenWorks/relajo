@@ -93,6 +93,18 @@ func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ..
 	return runner.SelectLaunch(cfg, harness, readings, time.Now(), tierNames...)
 }
 
+func (o *appOpts) inspectOnOwningHost(ctx context.Context, cfg runner.Config, sess runner.Session, remoteArgs []string) (bool, error) {
+	output, remote, err := runner.InspectOnOwningHost(ctx, nil, cfg, sess, remoteArgs)
+	if err != nil {
+		return true, o.fail(sess.ID, err.Error())
+	}
+	if !remote {
+		return false, nil
+	}
+	_, err = o.out.Write(output)
+	return true, err
+}
+
 func command(opts *appOpts) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "rel",
@@ -1165,7 +1177,7 @@ func checkCmd(opts *appOpts) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessID := args[0]
-			_, _, store, err := opts.openEnv()
+			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
@@ -1176,6 +1188,16 @@ func checkCmd(opts *appOpts) *cobra.Command {
 					return opts.fail(sessID, "session not found")
 				}
 				return opts.fail(sessID, err.Error())
+			}
+			remoteArgs := []string{"check", sessID}
+			if opts.jsonl {
+				remoteArgs = append([]string{"--jsonl"}, remoteArgs...)
+			}
+			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, sess, remoteArgs); handled {
+				return err
+			}
+			if sess.Transcript == "" {
+				sess.Transcript = runner.ViewSession(cmd.Context(), store, sess, time.Now()).Transcript
 			}
 			if sess.Transcript == "" {
 				return opts.fail(sessID, "session has no transcript")
@@ -1191,18 +1213,23 @@ func checkCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(sess.Transcript, err.Error())
 			}
 			lastEntryUnix := int64(0)
-			lastEntryStr := ""
+			lastActionStr := ""
 			if !sum.LastEntryAt.IsZero() {
 				lastEntryUnix = sum.LastEntryAt.Unix()
-				lastEntryStr = sum.LastEntryAt.UTC().Format(time.RFC3339)
+			}
+			if !sum.LastActionAt.IsZero() {
+				lastActionStr = sum.LastActionAt.UTC().Format(time.RFC3339)
 			}
 			if err := store.UpdateSessionCheck(cmd.Context(), sessID, sum.LastAction, sum.State, lastEntryUnix, sum.EntryCount); err != nil {
 				return opts.fail(sessID, err.Error())
 			}
 			r := opts.report(opts.out)
-			msg := fmt.Sprintf("state=%s last_action=%s time=%s", sum.State, sum.LastAction, lastEntryStr)
+			msg := fmt.Sprintf("state=%s last_action=%s time=%s", sum.State, sum.LastAction, lastActionStr)
 			if sum.StuckReason != "" {
 				msg += " reason=" + sum.StuckReason
+			}
+			if summary := runner.ActivitySummary(cmd.Context(), sess, sess.Transcript); summary != "" {
+				msg += fmt.Sprintf(" summary=%q", summary)
 			}
 			if sum.State == runner.StateStuck {
 				r.Warning(sessID, msg)

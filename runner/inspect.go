@@ -1,0 +1,62 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	placeholderSummary   = "Session activity recorded."
+	remoteInspectTimeout = 15 * time.Second
+)
+
+func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, relArgs []string) ([]byte, bool, error) {
+	if sshRunner == nil {
+		sshRunner = ExecSSHRunner{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
+	defer cancel()
+	host, isRemote, err := IsRemoteSessionHost(ctx, sshRunner, cfg, sess.Host, "")
+	if err != nil {
+		var unconfigured unconfiguredHostError
+		if !isRemote && (errors.As(err, &unconfigured) || fileExists(sess.Transcript)) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("host %q unreachable: %w", sess.Host, err)
+	}
+	if !isRemote {
+		return nil, false, nil
+	}
+	out, err := sshRunner.RunSSH(ctx, host.SSH, append([]string{"rel"}, relArgs...), nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("host %q unreachable: %w", host.Name, errors.Join(ctx.Err(), err))
+	}
+	return out, true, nil
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func ActivitySummary(ctx context.Context, sess Session, transcript string) string {
+	if stored := strings.TrimSpace(sess.Summary); stored != "" && stored != placeholderSummary {
+		return RedactSecrets(stored)
+	}
+	if transcript == "" {
+		return ""
+	}
+	data, err := os.ReadFile(transcript)
+	if err != nil {
+		return ""
+	}
+	result, err := LocalSummarizer{}.Summarize(ctx, SummarizeRequest{Harness: sess.Harness, TranscriptSlice: string(data)})
+	if err != nil {
+		return ""
+	}
+	return RedactSecrets(result.Summary)
+}

@@ -168,13 +168,28 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				return opts.fail(id, err.Error())
 			}
+			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, s, []string{"sessions", "show", id}); handled {
+				return err
+			}
 			now := time.Now()
+			view := runner.ViewSession(cmd.Context(), store, s, now)
+			s.Summary = runner.ActivitySummary(cmd.Context(), s, view.Transcript)
+			lastActionAt := ""
+			if view.LastActionAt > 0 {
+				lastActionAt = time.Unix(view.LastActionAt, 0).UTC().Format(time.RFC3339)
+			}
+			row := runner.SessionToCatalogRow(s)
+			row.State = view.State
 			payload := struct {
 				runner.CatalogRow
+				LastAction        string `json:"last_action,omitempty"`
+				LastActionAt      string `json:"last_action_at,omitempty"`
 				DerivedCacheState string `json:"cache_state"`
 				LiveRuntimeState  string `json:"live_runtime_state"`
 			}{
-				CatalogRow:        runner.SessionToCatalogRow(s),
+				CatalogRow:        row,
+				LastAction:        view.LastAction,
+				LastActionAt:      lastActionAt,
 				DerivedCacheState: runner.DeriveCacheState(s, cfg, now),
 				LiveRuntimeState:  runner.EffectiveRuntimeState(s),
 			}

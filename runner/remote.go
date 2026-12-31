@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type SSHRunner interface {
@@ -25,6 +26,7 @@ func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []stri
 	remoteCmd := FormatRemoteCommand(args)
 	cmd := exec.CommandContext(ctx, "ssh", destination, remoteCmd)
 	cmd.Stdin = stdin
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
