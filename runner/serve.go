@@ -514,6 +514,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 			continue
 		}
 		_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "wake", msg)
+		_ = s.Store.IncrementSessionWakeup(ctx, sess.ID)
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
 	return nil
@@ -574,6 +575,7 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 			continue
 		}
 		_ = s.Store.RecordMessage(ctx, sess.Namespace, sess.ID, "", "ping", msg)
+		_ = s.Store.IncrementSessionWakeup(ctx, sess.ID)
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
 	return nil
@@ -687,6 +689,7 @@ func WakeSessionForMessage(ctx context.Context, store *Store, cfg Config, wr Res
 	if err := wr.RunResume(ctx, hc); err != nil {
 		return err
 	}
+	_ = store.IncrementSessionWakeup(ctx, sess.ID)
 	return store.MarkMessageDelivered(ctx, msg.ID)
 }
 

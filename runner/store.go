@@ -105,41 +105,63 @@ type Job struct {
 }
 
 type Session struct {
-	ID                 string
-	Namespace          string
-	Harness            string
-	Transcript         string
-	JobID              string
-	ParentSessionID    string
-	Family             string
-	Model              string
-	Depth              int
-	Host               string
-	StartedAt          int64
-	LastCheckedAt      int64
-	LastAction         string
-	LastEntryAt        int64
-	LastEntryCount     int
-	State              string
-	StuckClearedAt     int64
-	StuckClearedCount  int
-	StuckClearedTime   int64
-	StuckNotifiedAt    int64
-	LastPingAt         int64
-	LastPingEntryCount int
-	LastPingEntryAt    int64
-	StartedByRel       bool
-	PID                sql.NullInt64
-	PGID               sql.NullInt64
-	ProcStartTime      string
-	Cwd                string
-	FirstPrompt        string
-	ExitedAt           sql.NullInt64
-	LastCompactedAt    int64
-	IsBase             bool
-	ForkedFrom         string
-	CreatedAt          int64
-	UpdatedAt          int64
+	ID                        string
+	Namespace                 string
+	Harness                   string
+	Transcript                string
+	JobID                     string
+	ParentSessionID           string
+	Family                    string
+	Model                     string
+	Depth                     int
+	Host                      string
+	StartedAt                 int64
+	LastCheckedAt             int64
+	LastAction                string
+	LastEntryAt               int64
+	LastEntryCount            int
+	State                     string
+	StuckClearedAt            int64
+	StuckClearedCount         int
+	StuckClearedTime          int64
+	StuckNotifiedAt           int64
+	LastPingAt                int64
+	LastPingEntryCount        int
+	LastPingEntryAt           int64
+	StartedByRel              bool
+	PID                       sql.NullInt64
+	PGID                      sql.NullInt64
+	ProcStartTime             string
+	Cwd                       string
+	FirstPrompt               string
+	ExitedAt                  sql.NullInt64
+	LastCompactedAt           int64
+	IsBase                    bool
+	ForkedFrom                string
+	Kind                      string
+	RuntimeState              string
+	WakeupCount               int
+	CompactionCount           int
+	UserTurnCount             int
+	InputTokens               int64
+	OutputTokens              int64
+	ContextTokens             int64
+	Provider                  string
+	CacheMode                 string
+	ModelSwitchedAt           int64
+	PlannerExecutorSwitchedAt int64
+	Summary                   string
+	Outcome                   string
+	Pointers                  []string
+	SummaryOffset             int64
+	SummaryUpdatedAt          int64
+	SummaryNotifiedAt         int64
+	SummaryVersion            int
+	LastToolAt                int64
+	LastTurnStopAt            int64
+	LastActivityAt            int64
+	CreatedAt                 int64
+	UpdatedAt                 int64
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -262,8 +284,44 @@ func migrateStore(db *sql.DB) error {
 			last_compacted_at INTEGER NOT NULL DEFAULT 0,
 			is_base INTEGER NOT NULL DEFAULT 0,
 			forked_from TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT '',
+			runtime_state TEXT NOT NULL DEFAULT '',
+			wakeup_count INTEGER NOT NULL DEFAULT 0,
+			compaction_count INTEGER NOT NULL DEFAULT 0,
+			user_turn_count INTEGER NOT NULL DEFAULT 0,
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0,
+			context_tokens INTEGER NOT NULL DEFAULT 0,
+			provider TEXT NOT NULL DEFAULT '',
+			cache_mode TEXT NOT NULL DEFAULT '',
+			model_switched_at INTEGER NOT NULL DEFAULT 0,
+			planner_executor_switched_at INTEGER NOT NULL DEFAULT 0,
+			summary TEXT NOT NULL DEFAULT '',
+			outcome TEXT NOT NULL DEFAULT '',
+			pointers_json TEXT NOT NULL DEFAULT '[]',
+			summary_offset INTEGER NOT NULL DEFAULT 0,
+			summary_updated_at INTEGER NOT NULL DEFAULT 0,
+			summary_notified_at INTEGER NOT NULL DEFAULT 0,
+			summary_version INTEGER NOT NULL DEFAULT 0,
+			last_tool_at INTEGER NOT NULL DEFAULT 0,
+			last_turn_stop_at INTEGER NOT NULL DEFAULT 0,
+			last_activity_at INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+			id,
+			harness,
+			host,
+			cwd,
+			kind,
+			outcome,
+			first_prompt,
+			summary,
+			pointers,
+			family,
+			model,
+			tokenize="unicode61 tokenchars '._-:/'"
 		)`,
 		`CREATE TABLE IF NOT EXISTS jobs (
 			id TEXT PRIMARY KEY,
@@ -421,6 +479,28 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"is_base", `ALTER TABLE sessions ADD COLUMN is_base INTEGER NOT NULL DEFAULT 0`},
 		{"forked_from", `ALTER TABLE sessions ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
 		{"stuck_notified_at", `ALTER TABLE sessions ADD COLUMN stuck_notified_at INTEGER NOT NULL DEFAULT 0`},
+		{"kind", `ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT ''`},
+		{"runtime_state", `ALTER TABLE sessions ADD COLUMN runtime_state TEXT NOT NULL DEFAULT ''`},
+		{"wakeup_count", `ALTER TABLE sessions ADD COLUMN wakeup_count INTEGER NOT NULL DEFAULT 0`},
+		{"compaction_count", `ALTER TABLE sessions ADD COLUMN compaction_count INTEGER NOT NULL DEFAULT 0`},
+		{"user_turn_count", `ALTER TABLE sessions ADD COLUMN user_turn_count INTEGER NOT NULL DEFAULT 0`},
+		{"input_tokens", `ALTER TABLE sessions ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"output_tokens", `ALTER TABLE sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"context_tokens", `ALTER TABLE sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"provider", `ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT ''`},
+		{"cache_mode", `ALTER TABLE sessions ADD COLUMN cache_mode TEXT NOT NULL DEFAULT ''`},
+		{"model_switched_at", `ALTER TABLE sessions ADD COLUMN model_switched_at INTEGER NOT NULL DEFAULT 0`},
+		{"planner_executor_switched_at", `ALTER TABLE sessions ADD COLUMN planner_executor_switched_at INTEGER NOT NULL DEFAULT 0`},
+		{"summary", `ALTER TABLE sessions ADD COLUMN summary TEXT NOT NULL DEFAULT ''`},
+		{"outcome", `ALTER TABLE sessions ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`},
+		{"pointers_json", `ALTER TABLE sessions ADD COLUMN pointers_json TEXT NOT NULL DEFAULT '[]'`},
+		{"summary_offset", `ALTER TABLE sessions ADD COLUMN summary_offset INTEGER NOT NULL DEFAULT 0`},
+		{"summary_updated_at", `ALTER TABLE sessions ADD COLUMN summary_updated_at INTEGER NOT NULL DEFAULT 0`},
+		{"summary_notified_at", `ALTER TABLE sessions ADD COLUMN summary_notified_at INTEGER NOT NULL DEFAULT 0`},
+		{"summary_version", `ALTER TABLE sessions ADD COLUMN summary_version INTEGER NOT NULL DEFAULT 0`},
+		{"last_tool_at", `ALTER TABLE sessions ADD COLUMN last_tool_at INTEGER NOT NULL DEFAULT 0`},
+		{"last_turn_stop_at", `ALTER TABLE sessions ADD COLUMN last_turn_stop_at INTEGER NOT NULL DEFAULT 0`},
+		{"last_activity_at", `ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -1213,7 +1293,15 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 	if sess.IsBase {
 		isBase = 1
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	pointers := sess.Pointers
+	if pointers == nil {
+		pointers = []string{}
+	}
+	pointersJSON, err := json.Marshal(pointers)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, namespace, harness, transcript, job_id, parent_session_id,
 			family, model, depth, host, started_at, last_checked_at,
@@ -1222,8 +1310,13 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_ping_at, last_ping_entry_count, last_ping_entry_at,
 			started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 			last_compacted_at, is_base, forked_from,
+			kind, runtime_state, wakeup_count, compaction_count, user_turn_count,
+			input_tokens, output_tokens, context_tokens, provider, cache_mode,
+			model_switched_at, planner_executor_switched_at,
+			summary, outcome, pointers_json, summary_offset, summary_updated_at,
+			summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -1249,6 +1342,28 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_compacted_at = CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END,
 			is_base = CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END,
 			forked_from = CASE WHEN excluded.forked_from != '' THEN excluded.forked_from ELSE sessions.forked_from END,
+			kind = CASE WHEN excluded.kind != '' THEN excluded.kind ELSE sessions.kind END,
+			runtime_state = CASE WHEN excluded.runtime_state != '' THEN excluded.runtime_state ELSE sessions.runtime_state END,
+			wakeup_count = CASE WHEN excluded.wakeup_count > sessions.wakeup_count THEN excluded.wakeup_count ELSE sessions.wakeup_count END,
+			compaction_count = CASE WHEN excluded.compaction_count > sessions.compaction_count THEN excluded.compaction_count ELSE sessions.compaction_count END,
+			user_turn_count = CASE WHEN excluded.user_turn_count > sessions.user_turn_count THEN excluded.user_turn_count ELSE sessions.user_turn_count END,
+			input_tokens = CASE WHEN excluded.input_tokens > sessions.input_tokens THEN excluded.input_tokens ELSE sessions.input_tokens END,
+			output_tokens = CASE WHEN excluded.output_tokens > sessions.output_tokens THEN excluded.output_tokens ELSE sessions.output_tokens END,
+			context_tokens = CASE WHEN excluded.context_tokens > 0 THEN excluded.context_tokens ELSE sessions.context_tokens END,
+			provider = CASE WHEN excluded.provider != '' THEN excluded.provider ELSE sessions.provider END,
+			cache_mode = CASE WHEN excluded.cache_mode != '' THEN excluded.cache_mode ELSE sessions.cache_mode END,
+			model_switched_at = CASE WHEN excluded.model_switched_at > sessions.model_switched_at THEN excluded.model_switched_at ELSE sessions.model_switched_at END,
+			planner_executor_switched_at = CASE WHEN excluded.planner_executor_switched_at > sessions.planner_executor_switched_at THEN excluded.planner_executor_switched_at ELSE sessions.planner_executor_switched_at END,
+			summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE sessions.summary END,
+			outcome = CASE WHEN excluded.outcome != '' THEN excluded.outcome ELSE sessions.outcome END,
+			pointers_json = CASE WHEN excluded.pointers_json != '[]' AND excluded.pointers_json != '' THEN excluded.pointers_json ELSE sessions.pointers_json END,
+			summary_offset = CASE WHEN excluded.summary_offset > sessions.summary_offset THEN excluded.summary_offset ELSE sessions.summary_offset END,
+			summary_updated_at = CASE WHEN excluded.summary_updated_at > sessions.summary_updated_at THEN excluded.summary_updated_at ELSE sessions.summary_updated_at END,
+			summary_notified_at = CASE WHEN excluded.summary_notified_at > sessions.summary_notified_at THEN excluded.summary_notified_at ELSE sessions.summary_notified_at END,
+			summary_version = CASE WHEN excluded.summary_version > sessions.summary_version THEN excluded.summary_version ELSE sessions.summary_version END,
+			last_tool_at = CASE WHEN excluded.last_tool_at > sessions.last_tool_at THEN excluded.last_tool_at ELSE sessions.last_tool_at END,
+			last_turn_stop_at = CASE WHEN excluded.last_turn_stop_at > sessions.last_turn_stop_at THEN excluded.last_turn_stop_at ELSE sessions.last_turn_stop_at END,
+			last_activity_at = CASE WHEN excluded.last_activity_at > sessions.last_activity_at THEN excluded.last_activity_at ELSE sessions.last_activity_at END,
 			updated_at = excluded.updated_at`,
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
@@ -1257,9 +1372,17 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.LastPingAt, sess.LastPingEntryCount, sess.LastPingEntryAt,
 		startedByRel, sess.PID, sess.PGID, sess.ProcStartTime, sess.Cwd, sess.FirstPrompt, sess.ExitedAt,
 		sess.LastCompactedAt, isBase, sess.ForkedFrom,
+		sess.Kind, sess.RuntimeState, sess.WakeupCount, sess.CompactionCount, sess.UserTurnCount,
+		sess.InputTokens, sess.OutputTokens, sess.ContextTokens, sess.Provider, sess.CacheMode,
+		sess.ModelSwitchedAt, sess.PlannerExecutorSwitchedAt,
+		sess.Summary, sess.Outcome, string(pointersJSON), sess.SummaryOffset, sess.SummaryUpdatedAt,
+		sess.SummaryNotifiedAt, sess.SummaryVersion, sess.LastToolAt, sess.LastTurnStopAt, sess.LastActivityAt,
 		now, now,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.syncSessionFTS(ctx, sess.ID)
 }
 
 const sessionColumns = `id, namespace, harness, transcript, job_id, parent_session_id,
@@ -1269,11 +1392,17 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	last_ping_at, last_ping_entry_count, last_ping_entry_at,
 	started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
 	last_compacted_at, is_base, forked_from,
+	kind, runtime_state, wakeup_count, compaction_count, user_turn_count,
+	input_tokens, output_tokens, context_tokens, provider, cache_mode,
+	model_switched_at, planner_executor_switched_at,
+	summary, outcome, pointers_json, summary_offset, summary_updated_at,
+	summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
 	created_at, updated_at`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
 	var startedByRel, isBase int
+	var pointersJSON string
 	err := row.Scan(
 		&sess.ID, &sess.Namespace, &sess.Harness, &sess.Transcript, &sess.JobID, &sess.ParentSessionID,
 		&sess.Family, &sess.Model, &sess.Depth, &sess.Host, &sess.StartedAt, &sess.LastCheckedAt,
@@ -1282,10 +1411,18 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.LastPingAt, &sess.LastPingEntryCount, &sess.LastPingEntryAt,
 		&startedByRel, &sess.PID, &sess.PGID, &sess.ProcStartTime, &sess.Cwd, &sess.FirstPrompt, &sess.ExitedAt,
 		&sess.LastCompactedAt, &isBase, &sess.ForkedFrom,
+		&sess.Kind, &sess.RuntimeState, &sess.WakeupCount, &sess.CompactionCount, &sess.UserTurnCount,
+		&sess.InputTokens, &sess.OutputTokens, &sess.ContextTokens, &sess.Provider, &sess.CacheMode,
+		&sess.ModelSwitchedAt, &sess.PlannerExecutorSwitchedAt,
+		&sess.Summary, &sess.Outcome, &pointersJSON, &sess.SummaryOffset, &sess.SummaryUpdatedAt,
+		&sess.SummaryNotifiedAt, &sess.SummaryVersion, &sess.LastToolAt, &sess.LastTurnStopAt, &sess.LastActivityAt,
 		&sess.CreatedAt, &sess.UpdatedAt,
 	)
 	sess.StartedByRel = startedByRel != 0
 	sess.IsBase = isBase != 0
+	if pointersJSON != "" {
+		_ = json.Unmarshal([]byte(pointersJSON), &sess.Pointers)
+	}
 	return sess, err
 }
 

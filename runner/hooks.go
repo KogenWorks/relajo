@@ -19,6 +19,8 @@ const (
 	HookStop             = "stop"
 	HookUserPromptSubmit = "user-prompt-submit"
 	HookPreInvocation    = "pre-invocation"
+	HookSessionStart     = "session-start"
+	HookSessionEnd       = "session-end"
 )
 
 type HookInput struct {
@@ -29,6 +31,16 @@ type HookInput struct {
 	ToolName       string         `json:"tool_name"`
 	ToolInput      map[string]any `json:"tool_input"`
 	ToolResponse   any            `json:"tool_response"`
+	TranscriptPath string         `json:"transcript_path,omitempty"`
+	Harness        string         `json:"harness,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	Kind           string         `json:"kind,omitempty"`
+	Provider       string         `json:"provider,omitempty"`
+	CacheMode      string         `json:"cache_mode,omitempty"`
+	Prompt         string         `json:"prompt,omitempty"`
+	InputTokens    int64          `json:"input_tokens,omitempty"`
+	OutputTokens   int64          `json:"output_tokens,omitempty"`
+	ContextTokens  int64          `json:"context_tokens,omitempty"`
 }
 
 func (in HookInput) EffectiveSessionID(fallback string) string {
@@ -283,9 +295,56 @@ func extractSpoolBytes(resp any, threshold int64) ([]byte, error) {
 	}
 }
 
+func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session {
+	harness := in.Harness
+	if !ValidHarness(harness) {
+		harness = HarnessClaude
+	}
+	return Session{
+		ID:            in.EffectiveSessionID(envSession),
+		Harness:       harness,
+		Transcript:    in.TranscriptPath,
+		Cwd:           in.Cwd,
+		Model:         in.Model,
+		Kind:          in.Kind,
+		Provider:      in.Provider,
+		CacheMode:     in.CacheMode,
+		FirstPrompt:   in.Prompt,
+		InputTokens:   in.InputTokens,
+		OutputTokens:  in.OutputTokens,
+		ContextTokens: in.ContextTokens,
+		RuntimeState:  runtimeState,
+	}
+}
+
+func HandleSessionStart(ctx context.Context, store *Store, in HookInput, envSession string) error {
+	sess := sessionFromHookInput(in, envSession, RuntimeStarting)
+	if sess.ID == "" {
+		return nil
+	}
+	sess.StartedAt = store.nowUnix()
+	return store.RecordSessionHookEvent(ctx, sess, false, false, false, false)
+}
+
+func HandleSessionEnd(ctx context.Context, store *Store, in HookInput, envSession string) error {
+	sess := sessionFromHookInput(in, envSession, RuntimeEnded)
+	if sess.ID == "" {
+		return nil
+	}
+	return store.RecordSessionHookEvent(ctx, sess, false, false, false, true)
+}
+
+func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, envSession string, incUserTurn, isTool bool) error {
+	sess := sessionFromHookInput(in, envSession, RuntimeBusy)
+	if sess.ID == "" {
+		return nil
+	}
+	return store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false)
+}
+
 func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.Time) (string, error) {
 	if in.SessionID != "" {
-		if err := store.RecordSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
+		if err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
 			return "", err
 		}
 	}
@@ -387,6 +446,12 @@ func AppendPostToolUseMessages(existing []byte, msgText string) ([]byte, error) 
 }
 
 func HandleStop(ctx context.Context, store *Store, in HookInput) error {
+	if sessID := in.EffectiveSessionID(""); sessID != "" {
+		sess := sessionFromHookInput(in, "", RuntimeIdle)
+		if err := store.RecordSessionHookEvent(ctx, sess, false, false, true, false); err != nil {
+			return err
+		}
+	}
 	jobID, err := store.FindJobForSession(ctx, in.SessionID)
 	if err != nil {
 		return err

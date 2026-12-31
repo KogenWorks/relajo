@@ -11,14 +11,19 @@ import (
 )
 
 const (
-	DefaultWarnDepth          = 1
-	DefaultWarmAfterMinutes   = 55
-	DefaultCacheTTLMinutes    = 60
-	DefaultEffort             = "low"
-	DefaultWorkerTools        = "Bash,Read,Edit,Write"
-	DefaultWorkerSystemPrompt = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
-	DefaultSpoolBytes         = 1024 * 1024
-	DefaultMinRemaining       = 0.2
+	DefaultWarnDepth               = 1
+	DefaultWarmAfterMinutes        = 55
+	DefaultCacheTTLMinutes         = 60
+	DefaultImplicitCacheTTLMinutes = 5
+	DefaultExplicitCacheTTLMinutes = 60
+	DefaultCacheMaxTokens          = int64(150000)
+	DefaultSummarizeDeltaBytes     = int64(32 * 1024)
+	DefaultSummarizeIdleMinutes    = 15
+	DefaultEffort                  = "low"
+	DefaultWorkerTools             = "Bash,Read,Edit,Write"
+	DefaultWorkerSystemPrompt      = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
+	DefaultSpoolBytes              = 1024 * 1024
+	DefaultMinRemaining            = 0.2
 )
 
 func ValidateEffort(effort string) (string, error) {
@@ -56,6 +61,11 @@ type AccountConfig struct {
 	Home    string
 }
 
+type CacheTTLConfig struct {
+	ImplicitMinutes int
+	ExplicitMinutes int
+}
+
 type Config struct {
 	Path                     string
 	DB                       string
@@ -68,10 +78,15 @@ type Config struct {
 	MinFreeDiskBytes         int64
 	MinFreeMemoryBytes       int64
 	MaxLocalModelMemoryBytes int64
+	CacheMaxTokens           int64
+	SummarizeDeltaBytes      int64
+	SummarizeIdleMinutes     int
+	SummarizerCommand        string
 	Prefer                   []string
 	Tiers                    map[string]Tier
 	Hosts                    map[string]HostConfig
 	Accounts                 map[string]AccountConfig
+	CacheTTLs                map[string]CacheTTLConfig
 }
 
 func DefaultConfigPath() (string, error) {
@@ -100,14 +115,18 @@ func DefaultSpoolDir() (string, error) {
 
 func LoadConfig(path string) (Config, error) {
 	cfg := Config{
-		Path:             path,
-		WarnDepth:        DefaultWarnDepth,
-		WarmAfterMinutes: DefaultWarmAfterMinutes,
-		SpoolBytes:       DefaultSpoolBytes,
-		MinRemaining:     DefaultMinRemaining,
-		Tiers:            map[string]Tier{},
-		Hosts:            map[string]HostConfig{},
-		Accounts:         map[string]AccountConfig{},
+		Path:                 path,
+		WarnDepth:            DefaultWarnDepth,
+		WarmAfterMinutes:     DefaultWarmAfterMinutes,
+		SpoolBytes:           DefaultSpoolBytes,
+		MinRemaining:         DefaultMinRemaining,
+		CacheMaxTokens:       DefaultCacheMaxTokens,
+		SummarizeDeltaBytes:  DefaultSummarizeDeltaBytes,
+		SummarizeIdleMinutes: DefaultSummarizeIdleMinutes,
+		Tiers:                map[string]Tier{},
+		Hosts:                map[string]HostConfig{},
+		Accounts:             map[string]AccountConfig{},
+		CacheTTLs:            map[string]CacheTTLConfig{},
 	}
 	if path == "" {
 		p, err := DefaultConfigPath()
@@ -185,6 +204,17 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				a := cfg.Accounts[acctName]
 				a.Name = acctName
 				cfg.Accounts[acctName] = a
+			} else if strings.HasPrefix(section, "cache_ttls.") {
+				provider := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(section, "cache_ttls.")))
+				if provider == "" {
+					return cfg, fmt.Errorf("%s:%d: empty cache_ttls provider name", cfg.Path, lineNum)
+				}
+				if cfg.CacheTTLs == nil {
+					cfg.CacheTTLs = map[string]CacheTTLConfig{}
+				}
+				if _, exists := cfg.CacheTTLs[provider]; !exists {
+					cfg.CacheTTLs[provider] = CacheTTLConfig{}
+				}
 			}
 			continue
 		}
@@ -266,6 +296,39 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					return cfg, fmt.Errorf("%s:%d: max_local_model_memory_bytes must be non-negative, got %d", cfg.Path, lineNum, n)
 				}
 				cfg.MaxLocalModelMemoryBytes = n
+			case "cache_max_tokens":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: cache_max_tokens: %w", cfg.Path, lineNum, err)
+				}
+				if n < 0 {
+					return cfg, fmt.Errorf("%s:%d: cache_max_tokens must be non-negative, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.CacheMaxTokens = n
+			case "summarize_delta_bytes":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: summarize_delta_bytes: %w", cfg.Path, lineNum, err)
+				}
+				if n <= 0 {
+					return cfg, fmt.Errorf("%s:%d: summarize_delta_bytes must be positive, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.SummarizeDeltaBytes = n
+			case "summarize_idle_minutes":
+				n, err := strconv.Atoi(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: summarize_idle_minutes: %w", cfg.Path, lineNum, err)
+				}
+				if n <= 0 {
+					return cfg, fmt.Errorf("%s:%d: summarize_idle_minutes must be positive, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.SummarizeIdleMinutes = n
+			case "summarizer_command":
+				s, err := parseTOMLString(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: summarizer_command: %w", cfg.Path, lineNum, err)
+				}
+				cfg.SummarizerCommand = s
 			case "prefer":
 				names, err := parseTOMLStringArray(val)
 				if err != nil {
@@ -357,6 +420,26 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				a.Home = expandHome(s)
 			}
 			cfg.Accounts[acctName] = a
+		} else if strings.HasPrefix(section, "cache_ttls.") {
+			provider := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(section, "cache_ttls.")))
+			if cfg.CacheTTLs == nil {
+				cfg.CacheTTLs = map[string]CacheTTLConfig{}
+			}
+			ttlCfg := cfg.CacheTTLs[provider]
+			n, err := strconv.Atoi(val)
+			if err != nil {
+				return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+			}
+			if n <= 0 {
+				return cfg, fmt.Errorf("%s:%d: %s.%s must be positive, got %d", cfg.Path, lineNum, section, key, n)
+			}
+			switch key {
+			case "implicit_minutes":
+				ttlCfg.ImplicitMinutes = n
+			case "explicit_minutes":
+				ttlCfg.ExplicitMinutes = n
+			}
+			cfg.CacheTTLs[provider] = ttlCfg
 		}
 	}
 	if err := scanner.Err(); err != nil {

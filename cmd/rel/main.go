@@ -82,6 +82,7 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
 	root.AddCommand(sessionCmd(opts))
+	root.AddCommand(sessionsCmd(opts))
 	root.AddCommand(messageCmd(opts))
 	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
@@ -704,6 +705,10 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if printOnly {
 				return nil
 			}
+			if _, _, store, openErr := opts.openEnv(); openErr == nil {
+				_ = store.IncrementSessionWakeup(cmd.Context(), sessID)
+				_ = store.Close()
+			}
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
@@ -809,6 +814,9 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 					Cwd:             cwd,
 					FirstPrompt:     prompt,
 					ProcStartTime:   procStart,
+					Kind:            runner.KindWorker,
+					RuntimeState:    runner.RuntimeStarting,
+					LastActivityAt:  startedAt,
 				}
 				if pid > 0 {
 					sess.PID = sql.NullInt64{Int64: int64(pid), Valid: true}
@@ -901,12 +909,13 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 
 			runErr := execCmd.Wait()
 			if recordedID != "" {
-				if _, _, store, openErr := opts.openEnv(); openErr == nil {
+				if _, dbPath, store, openErr := opts.openEnv(); openErr == nil {
 					if found := runner.FindTranscript(h, recordedID); found != "" {
 						_ = store.UpdateSessionTranscript(cmd.Context(), recordedID, found)
 					}
 					_ = store.MarkSessionExited(cmd.Context(), recordedID)
 					_ = store.Close()
+					_ = runner.SpawnBackgroundSummarize("", dbPath, recordedID, "exit")
 				}
 			}
 			if runErr != nil {
@@ -1210,7 +1219,37 @@ func hookCmd(opts *appOpts) *cobra.Command {
 			}
 			envSession := os.Getenv("RELAJO_SESSION")
 			switch event {
+			case runner.HookSessionStart:
+				_, _, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				defer store.Close()
+				if err := runner.HandleSessionStart(cmd.Context(), store, in, envSession); err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				return nil
+			case runner.HookSessionEnd:
+				_, dbPath, store, err := opts.openEnv()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if err := runner.HandleSessionEnd(cmd.Context(), store, in, envSession); err != nil {
+					_ = store.Close()
+					return opts.fail("hook", err.Error())
+				}
+				_ = store.Close()
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+					_ = runner.SpawnBackgroundSummarize("", dbPath, sessID, "exit")
+				}
+				return nil
 			case runner.HookPreToolUse:
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+					if _, _, store, openErr := opts.openEnv(); openErr == nil {
+						_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, false, true)
+						_ = store.Close()
+					}
+				}
 				out, err := runner.HandlePreToolUse(in, os.Getenv("RELAJO_ROLE"))
 				if err != nil {
 					return opts.fail("hook", err.Error())
@@ -1231,6 +1270,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
 					if _, _, store, openErr := opts.openEnv(); openErr == nil {
+						_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, false, true)
 						msgs, msgErr := store.TakeUndeliveredMessages(cmd.Context(), sessID)
 						_ = store.Close()
 						if msgErr != nil {
@@ -1255,6 +1295,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
+				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				out, err := runner.HandleUserPromptSubmit(cmd.Context(), store, in, envSession)
 				if err != nil {
 					return opts.fail("hook", err.Error())
@@ -1270,6 +1311,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
+				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				out, err := runner.HandlePreInvocation(cmd.Context(), store, in, envSession)
 				if err != nil {
 					return opts.fail("hook", err.Error())
@@ -1280,14 +1322,17 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookPreCompact:
-				_, _, store, err := opts.openEnv()
+				_, dbPath, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				defer store.Close()
 				text, err := runner.HandlePreCompact(cmd.Context(), store, in, time.Now())
+				_ = store.Close()
 				if err != nil {
 					return opts.fail("hook", err.Error())
+				}
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+					_ = runner.SpawnBackgroundSummarize("", dbPath, sessID, "compaction")
 				}
 				if text != "" {
 					_, err = io.WriteString(opts.out, text)
@@ -1295,17 +1340,24 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookStop:
-				_, _, store, err := opts.openEnv()
+				_, dbPath, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				defer store.Close()
+				if in.SessionID == "" && envSession != "" {
+					in.SessionID = envSession
+				}
 				if err := runner.HandleStop(cmd.Context(), store, in); err != nil {
+					_ = store.Close()
 					return opts.fail("hook", err.Error())
 				}
 				out, err := runner.HandleStopMessages(cmd.Context(), store, in, envSession)
+				_ = store.Close()
 				if err != nil {
 					return opts.fail("hook", err.Error())
+				}
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+					_ = runner.SpawnBackgroundSummarize("", dbPath, sessID, "stop")
 				}
 				if len(out) > 0 {
 					_, err = fmt.Fprintln(opts.out, string(out))

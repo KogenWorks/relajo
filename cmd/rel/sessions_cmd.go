@@ -1,0 +1,361 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/KogenWorks/relajo/runner"
+	"github.com/spf13/cobra"
+)
+
+func sessionsCmd(opts *appOpts) *cobra.Command {
+	sc := &cobra.Command{
+		Use:   "sessions",
+		Short: "Index, search, summarize, retry, and sync agent sessions",
+	}
+
+	var fHarness, fHost, fKind, fOutcome, fRuntime, fCache, fCwd, fParent string
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List and filter indexed sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			filter := runner.SessionFilter{
+				Harness:      fHarness,
+				Host:         fHost,
+				Kind:         fKind,
+				Outcome:      fOutcome,
+				RuntimeState: fRuntime,
+				CacheState:   fCache,
+				Cwd:          fCwd,
+				ParentID:     fParent,
+			}
+			if cmd.Flags().Changed("namespace") {
+				filter.Namespace = opts.namespace
+			}
+			now := time.Now()
+			sessions, err := store.ListSessionsFiltered(cmd.Context(), filter, cfg, now)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			r := opts.report(opts.out)
+			for _, s := range sessions {
+				rt := runner.EffectiveRuntimeState(s)
+				cs := runner.DeriveCacheState(s, cfg, now)
+				msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s", s.Harness, s.Host, rt, cs)
+				if s.Kind != "" {
+					msg += " kind=" + s.Kind
+				}
+				if s.Outcome != "" {
+					msg += " outcome=" + s.Outcome
+				}
+				if s.Cwd != "" {
+					msg += " cwd=" + s.Cwd
+				}
+				if s.ParentSessionID != "" {
+					msg += " parent=" + s.ParentSessionID
+				}
+				if s.ForkedFrom != "" {
+					msg += " forked_from=" + s.ForkedFrom
+				}
+				if s.WakeupCount > 0 {
+					msg += fmt.Sprintf(" wakeups=%d", s.WakeupCount)
+				}
+				if s.CompactionCount > 0 {
+					msg += fmt.Sprintf(" compactions=%d", s.CompactionCount)
+				}
+				if s.Summary != "" {
+					msg += fmt.Sprintf(" summary=%q", s.Summary)
+				}
+				r.Note(s.ID, msg)
+			}
+			return r.Flush()
+		},
+	}
+	listCmd.Flags().StringVar(&fHarness, "harness", "", "filter by harness")
+	listCmd.Flags().StringVar(&fHost, "host", "", "filter by host")
+	listCmd.Flags().StringVar(&fKind, "kind", "", "filter by session kind")
+	listCmd.Flags().StringVar(&fOutcome, "outcome", "", "filter by outcome")
+	listCmd.Flags().StringVar(&fRuntime, "runtime-state", "", "filter by live runtime state")
+	listCmd.Flags().StringVar(&fCache, "cache-state", "", "filter by derived cache state")
+	listCmd.Flags().StringVar(&fCwd, "cwd", "", "filter by workspace folder")
+	listCmd.Flags().StringVar(&fParent, "parent", "", "filter by parent session id")
+
+	var scanHome string
+	scanCmd := &cobra.Command{
+		Use:   "scan",
+		Short: "Scan harness transcript directories for unindexed sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			host, _ := os.Hostname()
+			count, err := runner.ScanAndIndexSessions(cmd.Context(), store, scanHome, opts.namespace, host, time.Now())
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note("scan", fmt.Sprintf("indexed=%d", count))
+			return r.Flush()
+		},
+	}
+	scanCmd.Flags().StringVar(&scanHome, "home", "", "home directory to scan")
+
+	findCmd := &cobra.Command{
+		Use:   "find <query>",
+		Short: "Full-text search indexed sessions with zero model tokens",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := strings.Join(args, " ")
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			sessions, err := store.SearchSessionsFTS(cmd.Context(), query)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			now := time.Now()
+			r := opts.report(opts.out)
+			for _, s := range sessions {
+				msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s",
+					s.Harness, s.Host, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
+				if s.Outcome != "" {
+					msg += " outcome=" + s.Outcome
+				}
+				if s.Summary != "" {
+					msg += fmt.Sprintf(" summary=%q", s.Summary)
+				} else if s.FirstPrompt != "" {
+					msg += fmt.Sprintf(" first_prompt=%q", s.FirstPrompt)
+				}
+				r.Note(s.ID, msg)
+			}
+			return r.Flush()
+		},
+	}
+
+	showCmd := &cobra.Command{
+		Use:   "show <session>",
+		Short: "Show detailed catalog record for a session",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			defer store.Close()
+			s, err := store.GetSession(cmd.Context(), id)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(id, "session not found")
+				}
+				return opts.fail(id, err.Error())
+			}
+			now := time.Now()
+			payload := struct {
+				runner.CatalogRow
+				DerivedCacheState string `json:"cache_state"`
+				LiveRuntimeState  string `json:"live_runtime_state"`
+			}{
+				CatalogRow:        runner.SessionToCatalogRow(s),
+				DerivedCacheState: runner.DeriveCacheState(s, cfg, now),
+				LiveRuntimeState:  runner.EffectiveRuntimeState(s),
+			}
+			encoded, err := json.MarshalIndent(payload, "", "  ")
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, string(encoded))
+			return err
+		},
+	}
+
+	var bgSummarize bool
+	var summarizeTrigger string
+	summarizeCmd := &cobra.Command{
+		Use:   "summarize <session>",
+		Short: "Summarize a session incrementally from its stored transcript offset",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			cfg, dbPath, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			if bgSummarize {
+				_ = store.Close()
+				if err := runner.SpawnBackgroundSummarize("", dbPath, id, summarizeTrigger); err != nil {
+					return opts.fail(id, err.Error())
+				}
+				r := opts.report(opts.out)
+				r.Note(id, "summarization=queued")
+				return r.Flush()
+			}
+			defer store.Close()
+			updated, _, err := runner.SummarizeSession(cmd.Context(), store, cfg, nil, id, runner.SummarizeOptions{
+				DBPath:     dbPath,
+				Trigger:    summarizeTrigger,
+				Now:        time.Now(),
+				WakeRunner: runner.ExecResumeRunner{},
+			})
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(id, fmt.Sprintf("outcome=%s offset=%d summary=%q", updated.Outcome, updated.SummaryOffset, updated.Summary))
+			return r.Flush()
+		},
+	}
+	summarizeCmd.Flags().BoolVar(&bgSummarize, "background", false, "spawn detached background summarization and exit immediately")
+	summarizeCmd.Flags().StringVar(&summarizeTrigger, "trigger", "manual", "summarization trigger (manual, stop, compaction, exit, idle)")
+
+	var retryMsg string
+	var retryPrint bool
+	retryCmd := &cobra.Command{
+		Use:   "retry <session>",
+		Short: "Smart retry: resume when warm, or start fresh with summary when cold/bloated/stuck",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			sess, err := store.GetSession(cmd.Context(), id)
+			_ = store.Close()
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return opts.fail(id, "session not found")
+				}
+				return opts.fail(id, err.Error())
+			}
+			dec, err := runner.DecideRetry(sess, cfg, retryMsg, time.Now())
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			if retryPrint {
+				r := opts.report(opts.out)
+				r.Note(id, fmt.Sprintf("mode=%s cache_state=%s reason=%q command=%q", dec.Mode, dec.CacheState, dec.Reason, dec.Command.Format()))
+				return r.Flush()
+			}
+			execCmd := exec.CommandContext(cmd.Context(), dec.Command.Args[0], dec.Command.Args[1:]...)
+			execCmd.Env = append(os.Environ(), dec.Command.Env...)
+			execCmd.Stdin = os.Stdin
+			execCmd.Stdout = opts.out
+			execCmd.Stderr = opts.errOut
+			if err := execCmd.Run(); err != nil {
+				return opts.fail(id, err.Error())
+			}
+			return nil
+		},
+	}
+	retryCmd.Flags().StringVar(&retryMsg, "message", "", "follow-up prompt")
+	retryCmd.Flags().BoolVar(&retryPrint, "print", false, "print retry decision and command without running")
+
+	exportCmd := &cobra.Command{
+		Use:   "export",
+		Short: "Export redacted compact session catalog rows as JSON",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			ns := ""
+			if cmd.Flags().Changed("namespace") {
+				ns = opts.namespace
+			}
+			rows, err := store.ExportCatalogRows(cmd.Context(), ns)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			encoded, err := json.Marshal(rows)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, string(encoded))
+			return err
+		},
+	}
+
+	importCmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import redacted compact session catalog rows from stdin JSON",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			data, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			var rows []runner.CatalogRow
+			if err := json.Unmarshal(data, &rows); err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			_, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			count, err := store.ImportCatalogRows(cmd.Context(), rows)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note("import", fmt.Sprintf("imported=%d", count))
+			return r.Flush()
+		},
+	}
+
+	var syncPush, syncPull bool
+	syncCmd := &cobra.Command{
+		Use:   "sync <host>",
+		Short: "Sync compact session catalog rows with a configured SSH host without transcripts or secrets",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			hostName := args[0]
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			defer store.Close()
+			hostCfg, ok := cfg.Hosts[hostName]
+			if !ok || hostCfg.SSH == "" {
+				return opts.fail(hostName, fmt.Sprintf("host %q is not configured with ssh", hostName))
+			}
+			if !syncPush && !syncPull {
+				syncPush = true
+				syncPull = true
+			}
+			pushed, pulled, err := runner.SyncCatalogWithHost(cmd.Context(), store, nil, hostCfg, syncPush, syncPull)
+			if err != nil {
+				return opts.fail(hostName, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(hostName, fmt.Sprintf("pushed=%d pulled=%d", pushed, pulled))
+			return r.Flush()
+		},
+	}
+	syncCmd.Flags().BoolVar(&syncPush, "push", false, "push local catalog rows to remote host")
+	syncCmd.Flags().BoolVar(&syncPull, "pull", false, "pull remote catalog rows into local store")
+
+	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
+	return sc
+}
