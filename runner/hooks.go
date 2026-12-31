@@ -48,6 +48,7 @@ type HookInput struct {
 	ReasoningTokens  *int64         `json:"reasoning_tokens,omitempty"`
 	CostUSD          *float64       `json:"cost_usd,omitempty"`
 	Usage            *TokenUsage    `json:"usage,omitempty"`
+	CamelCase        bool           `json:"-"`
 }
 
 func (in HookInput) ReportedUsage() TokenUsage {
@@ -130,7 +131,11 @@ type hookSpec struct {
 }
 
 func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
-	desired := []hookSpec{
+	return installProjectHooks(projectDir, filepath.Join(".claude", "settings.local.json"), relBin, dbPath, claudeHookSpecs())
+}
+
+func claudeHookSpecs() []hookSpec {
+	return []hookSpec{
 		{"PreToolUse", "Bash", HookPreToolUse},
 		{"PostToolUse", "*", HookPostToolUse},
 		{"PreCompact", "", HookPreCompact},
@@ -138,15 +143,76 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 		{"Stop", "", HookStop},
 		{"UserPromptSubmit", "", HookUserPromptSubmit},
 	}
-	return installProjectHooks(projectDir, filepath.Join(".claude", "settings.local.json"), relBin, dbPath, desired)
 }
 
-func InstallAgyHooks(projectDir, relBin, dbPath string) error {
-	desired := []hookSpec{
+func agyHookSpecs() []hookSpec {
+	return []hookSpec{
 		{"PreInvocation", "", HookPreInvocation},
 		{"Stop", "", HookStop},
 	}
-	return installProjectHooks(projectDir, filepath.Join(".agents", "hooks.json"), relBin, dbPath, desired)
+}
+
+func InstallAgyHooks(projectDir, relBin, dbPath string) error {
+	return installProjectHooks(projectDir, filepath.Join(".agents", "hooks.json"), relBin, dbPath, agyHookSpecs())
+}
+
+func InstallGlobalClaudeHooks(relBin, dbPath string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return installProjectHooks(home, filepath.Join(".claude", "settings.json"), relBin, dbPath, claudeHookSpecs())
+}
+
+func InstallGlobalAgyHooks(relBin, dbPath string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return installProjectHooks(home, filepath.Join(".gemini", "config", "hooks.json"), relBin, dbPath, agyHookSpecs())
+}
+
+func resolveRelBin(relBin string) (string, error) {
+	if relBin != "" {
+		return relBin, nil
+	}
+	return os.Executable()
+}
+
+func hookCommand(relBin, dbPath, subcmd string) string {
+	parts := []string{shellQuote(relBin)}
+	if dbPath != "" {
+		parts = append(parts, "--db", shellQuote(dbPath))
+	}
+	parts = append(parts, "hook", "run", subcmd)
+	return strings.Join(parts, " ")
+}
+
+func readHookSettings(settingsPath string) (map[string]any, error) {
+	root := map[string]any{}
+	data, err := os.ReadFile(settingsPath)
+	if os.IsNotExist(err) || (err == nil && len(strings.TrimSpace(string(data))) == 0) {
+		return root, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", settingsPath, err)
+	}
+	return root, nil
+}
+
+func writeHookSettings(settingsPath string, root map[string]any) error {
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return os.WriteFile(settingsPath, encoded, 0o644)
 }
 
 func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []hookSpec) error {
@@ -157,24 +223,13 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 			return err
 		}
 	}
-	if relBin == "" {
-		var err error
-		relBin, err = os.Executable()
-		if err != nil {
-			return err
-		}
-	}
-	settingsPath := filepath.Join(projectDir, relPath)
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+	relBin, err := resolveRelBin(relBin)
+	if err != nil {
 		return err
 	}
-
-	root := map[string]any{}
-	if data, err := os.ReadFile(settingsPath); err == nil && len(strings.TrimSpace(string(data))) > 0 {
-		if err := json.Unmarshal(data, &root); err != nil {
-			return fmt.Errorf("parse %s: %w", settingsPath, err)
-		}
-	} else if err != nil && !os.IsNotExist(err) {
+	settingsPath := filepath.Join(projectDir, relPath)
+	root, err := readHookSettings(settingsPath)
+	if err != nil {
 		return err
 	}
 
@@ -183,15 +238,6 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 		for k, v := range existing {
 			hooksMap[k] = v
 		}
-	}
-
-	cmdFor := func(event string) string {
-		parts := []string{shellQuote(relBin)}
-		if dbPath != "" {
-			parts = append(parts, "--db", shellQuote(dbPath))
-		}
-		parts = append(parts, "hook", "run", event)
-		return strings.Join(parts, " ")
 	}
 
 	for _, d := range desired {
@@ -209,7 +255,7 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 			Hooks: []claudeHookDef{
 				{
 					Type:    "command",
-					Command: cmdFor(d.subcmd),
+					Command: hookCommand(relBin, dbPath, d.subcmd),
 				},
 			},
 		})
@@ -217,12 +263,7 @@ func installProjectHooks(projectDir, relPath, relBin, dbPath string, desired []h
 	}
 
 	root["hooks"] = hooksMap
-	encoded, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	encoded = append(encoded, '\n')
-	return os.WriteFile(settingsPath, encoded, 0o644)
+	return writeHookSettings(settingsPath, root)
 }
 
 func isRelHookEntry(item any, subcmd string) bool {
@@ -588,6 +629,19 @@ func HandlePreInvocation(ctx context.Context, store *Store, in HookInput, envSes
 }
 
 func HandlePreTurnWithCommitments(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, eventName string, in HookInput, envSession string) ([]byte, error) {
+	sections, err := takePreTurnSections(ctx, store, cfg, extractor, in, envSession)
+	if err != nil || len(sections) == 0 {
+		return nil, err
+	}
+	return json.Marshal(hookResponse{
+		HookSpecificOutput: additionalContextOutput{
+			HookEventName:     eventName,
+			AdditionalContext: strings.Join(sections, "\n"),
+		},
+	})
+}
+
+func takePreTurnSections(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, in HookInput, envSession string) ([]string, error) {
 	sessID := in.EffectiveSessionID(envSession)
 	if store == nil || sessID == "" {
 		return nil, nil
@@ -622,15 +676,7 @@ func HandlePreTurnWithCommitments(ctx context.Context, store *Store, cfg Config,
 	if len(msgs) > 0 {
 		sections = append(sections, FormatMessages(msgs))
 	}
-	if len(sections) == 0 {
-		return nil, nil
-	}
-	return json.Marshal(hookResponse{
-		HookSpecificOutput: additionalContextOutput{
-			HookEventName:     eventName,
-			AdditionalContext: strings.Join(sections, "\n"),
-		},
-	})
+	return sections, nil
 }
 
 func HandleStopMessages(ctx context.Context, store *Store, in HookInput, envSession string) ([]byte, error) {

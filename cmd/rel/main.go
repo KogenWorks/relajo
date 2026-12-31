@@ -1199,33 +1199,43 @@ func hookCmd(opts *appOpts) *cobra.Command {
 		Short: "Install and run harness hooks",
 	}
 
+	var global bool
 	installCmd := &cobra.Command{
 		Use:   "install <claude|agy>",
-		Short: "Install hooks for a harness in the current project",
+		Short: "Install hooks for a harness in the current project or for this machine",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			harness := args[0]
-			cwd, err := os.Getwd()
-			if err != nil {
-				return opts.fail("hook", err.Error())
-			}
+			var installProject func(projectDir, relBin, dbPath string) error
+			var installGlobal func(relBin, dbPath string) error
 			switch harness {
 			case runner.HarnessClaude:
-				if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
-					return opts.fail("hook", err.Error())
-				}
+				installProject, installGlobal = runner.InstallClaudeHooks, runner.InstallGlobalClaudeHooks
 			case runner.HarnessAgy:
-				if err := runner.InstallAgyHooks(cwd, "", opts.dbPath); err != nil {
-					return opts.fail("hook", err.Error())
-				}
+				installProject, installGlobal = runner.InstallAgyHooks, runner.InstallGlobalAgyHooks
 			default:
 				return opts.fail("hook", fmt.Sprintf("unsupported hook harness %q (want claude or agy)", harness))
+			}
+			if global {
+				if err := installGlobal("", opts.dbPath); err != nil {
+					return opts.fail("hook", err.Error())
+				}
+			} else {
+				cwd, err := os.Getwd()
+				if err != nil {
+					return opts.fail("hook", err.Error())
+				}
+				if err := installProject(cwd, "", opts.dbPath); err != nil {
+					return opts.fail("hook", err.Error())
+				}
 			}
 			r := opts.report(opts.out)
 			r.Note("hook", "installed "+harness+" hooks")
 			return r.Flush()
 		},
 	}
+
+	installCmd.Flags().BoolVar(&global, "global", false, "install into the user configuration of this machine instead of the current project")
 
 	runCmd := &cobra.Command{
 		Use:   "run <pre-tool-use|post-tool-use|pre-compact|post-compact|stop|user-prompt-submit|pre-invocation>",
@@ -1367,7 +1377,12 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				defer store.Close()
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
-				out, err := runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "PreInvocation", in, envSession)
+				var out []byte
+				if in.CamelCase {
+					out, err = runner.HandleCamelPreInvocation(cmd.Context(), store, cfg, nil, in, envSession)
+				} else {
+					out, err = runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "PreInvocation", in, envSession)
+				}
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1395,7 +1410,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookStop:
-				_, dbPath, store, err := opts.openEnv()
+				cfg, dbPath, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1406,7 +1421,12 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					_ = store.Close()
 					return opts.fail("hook", err.Error())
 				}
-				out, err := runner.HandleStopMessages(cmd.Context(), store, in, envSession)
+				var out []byte
+				if in.CamelCase {
+					out, err = runner.HandleCamelStop(cmd.Context(), store, cfg, nil, in, envSession)
+				} else {
+					out, err = runner.HandleStopMessages(cmd.Context(), store, in, envSession)
+				}
 				_ = store.Close()
 				if err != nil {
 					return opts.fail("hook", err.Error())
