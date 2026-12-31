@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+const mcpInstructions = "Delegate bounded, self-contained tasks with relajo_spawn: state the goal, the directory and the expected final answer, and pick the cheapest tier that can do the job. " +
+	"Do not poll on a timer. After spawning, run `rel job wait <job id>...` as a background command: it exits as soon as all listed jobs end (--any: the first one) and prints their final answers. " +
+	"To check progress, make one relajo_status call with several ids, or with none for active and recent jobs."
+
 type MCPServer struct {
 	Store      *Store
 	Config     Config
@@ -107,6 +111,7 @@ func (m *MCPServer) handleRequest(ctx context.Context, req rpcRequest) rpcRespon
 				"name":    "relajo",
 				"version": ver,
 			},
+			"instructions": mcpInstructions,
 		}
 	case "tools/list":
 		resp.Result = map[string]any{"tools": m.toolDefinitions()}

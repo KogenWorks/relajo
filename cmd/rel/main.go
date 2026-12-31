@@ -497,6 +497,39 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
+	var waitAny bool
+	var waitTimeout time.Duration
+	waitCmd := &cobra.Command{
+		Use:   "wait <id>...",
+		Short: "Wait for jobs to end and print their status and final answers",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail("job", err.Error())
+			}
+			defer store.Close()
+			timeout := waitTimeout
+			if !cmd.Flags().Changed("timeout") {
+				if timeout, err = runner.DefaultWaitTimeout(cmd.Context(), store, cfg, os.LookupEnv); err != nil {
+					return opts.fail("job", err.Error())
+				}
+			}
+			if timeout < 0 {
+				return opts.fail("job", fmt.Sprintf("invalid timeout %s: must not be negative", timeout))
+			}
+			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout}
+			summary, err := wait.Run(cmd.Context())
+			if err != nil {
+				return opts.fail("job", err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, summary)
+			return err
+		},
+	}
+	waitCmd.Flags().BoolVar(&waitAny, "any", false, "return when any listed job ends instead of all")
+	waitCmd.Flags().DurationVar(&waitTimeout, "timeout", 0, "longest time to wait, for example 90s (default: the caller's provider cache window minus 1 minute)")
+
 	runCmd := &cobra.Command{
 		Use:    "run <id>",
 		Short:  "Execute one queued job without a background service",
@@ -517,7 +550,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, runCmd)
+	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, waitCmd, runCmd)
 	return jc
 }
 

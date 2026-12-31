@@ -469,11 +469,18 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		}
 	}
 	result := strings.TrimSpace(output.String())
-	if answer := rateWriter.finalAnswer; exitCode == 0 && answer != "" {
-		result = answer[:min(len(answer), maxResultBytes)]
+	if answer := strings.TrimSpace(rateWriter.finalAnswer); answer != "" {
+		if exitCode == 0 {
+			result = answer
+		} else {
+			result = strings.TrimSpace(answer + "\n" + result)
+		}
 	}
 	if result == "" && err != nil && exitCode != 0 {
 		result = err.Error()
+	}
+	if result == "" && rateWriter.sawEvent {
+		result = "no final answer found in worker output"
 	}
 	_ = s.Store.FinishJob(ctx, j.ID, exitCode, result)
 	_ = s.ProcessWakes(ctx)
@@ -814,6 +821,7 @@ type rateLimitWriter struct {
 	partial   []byte
 
 	finalAnswer string
+	sawEvent    bool
 }
 
 func (w *rateLimitWriter) Write(p []byte) (int, error) {
@@ -829,7 +837,10 @@ func (w *rateLimitWriter) Write(p []byte) (int, error) {
 		w.partial = w.partial[idx+1:]
 		w.processLine(line)
 	}
-	return w.inner.Write(p)
+	if w.harness == "" {
+		return w.inner.Write(p)
+	}
+	return len(p), nil
 }
 
 func (w *rateLimitWriter) Flush() {
@@ -842,6 +853,13 @@ func (w *rateLimitWriter) Flush() {
 }
 
 func (w *rateLimitWriter) processLine(line string) {
+	if w.harness != "" {
+		text, isEvent, keep := plainOutputLine(line)
+		w.sawEvent = w.sawEvent || isEvent
+		if keep {
+			_, _ = w.inner.Write([]byte(text + "\n"))
+		}
+	}
 	if answer, ok := harnessFinalAnswer(w.harness, line); ok {
 		w.finalAnswer = answer
 	}

@@ -37,6 +37,8 @@ The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
 ```
 
+Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs. A job's result is the worker's final answer, or its plain output when there is no structured answer.
+
 `--capability` and `--host` send the work to a configured remote host.
 
 ### More machines (optional)

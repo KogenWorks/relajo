@@ -19,6 +19,7 @@ const (
 	toolSessions         = "relajo_sessions"
 	defaultSessionsLimit = 20
 	promptPreviewRunes   = 80
+	recentJobsLimit      = 10
 )
 
 type toolParameter struct {
@@ -43,7 +44,7 @@ func (m *MCPServer) tools() []mcpTool {
 	return []mcpTool{
 		{
 			name: toolSpawn,
-			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits; poll relajo_status for the result. Returns the job id on the first line, followed by any warning.",
+			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.",
 				tiers, TierCheap),
 			parameters: []toolParameter{
 				{name: "task", kind: "string", description: "Prompt for the spawned worker", required: true},
@@ -56,10 +57,11 @@ func (m *MCPServer) tools() []mcpTool {
 		},
 		{
 			name: toolStatus,
-			description: fmt.Sprintf("Show the live status of a worker job or session, including workers of any tier (%s). Synchronous: returns key=value lines with status, exit_code, session, last_action, followed by the output or result.",
+			description: fmt.Sprintf("Show the live status of worker jobs or a session, including workers of any tier (%s). Synchronous: with one id returns key=value lines with status, exit_code, session, last_action, followed by the output or result. With several ids returns one compact entry per job with its final answer. Without any id returns active and recent jobs, one line each.",
 				tiers),
 			parameters: []toolParameter{
-				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, or a session UUID", required: true},
+				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, or a session UUID"},
+				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn, checked in one call"},
 			},
 			call: m.status,
 		},
@@ -93,6 +95,9 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 		required := []string{}
 		for _, parameter := range tool.parameters {
 			property := map[string]any{"type": parameter.kind, "description": parameter.description}
+			if parameter.kind == "array" {
+				property["items"] = map[string]any{"type": "string"}
+			}
 			if parameter.name == "tier" {
 				property["default"] = TierCheap
 				if names := m.Config.TierNames(); len(names) > 0 {
@@ -168,6 +173,16 @@ func (m *MCPServer) checkArguments(tool mcpTool, args map[string]any) error {
 			continue
 		}
 		switch parameter.kind {
+		case "array":
+			items, ok := value.([]any)
+			if !ok {
+				return fmt.Errorf("%s must be an array of strings", parameter.name)
+			}
+			for _, item := range items {
+				if text, ok := item.(string); !ok || strings.TrimSpace(text) == "" {
+					return fmt.Errorf("%s must be an array of non-empty strings", parameter.name)
+				}
+			}
 		case "string":
 			text, ok := value.(string)
 			if !ok {
@@ -251,6 +266,20 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	if _, err := m.Store.ReapExpiredLeases(ctx); err != nil {
 		return "", err
 	}
+	if ids, ok := args["ids"].([]any); ok && len(ids) > 0 {
+		var wanted []string
+		if id != "" {
+			wanted = append(wanted, id)
+		}
+		for _, item := range ids {
+			text, _ := item.(string)
+			wanted = append(wanted, strings.TrimSpace(text))
+		}
+		return m.batchStatus(ctx, wanted)
+	}
+	if id == "" {
+		return m.recentStatus(ctx)
+	}
 	job, err := m.Store.GetJob(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		sess, err := FindSession(ctx, m.Store, m.Config, m.SSHRunner, id)
@@ -312,6 +341,93 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 		lines = append(lines, "remote_poll_error="+pollProblem)
 	}
 	return strings.Join(append(lines, describeJob(job)), "\n"), nil
+}
+
+func (m *MCPServer) batchStatus(ctx context.Context, ids []string) (string, error) {
+	jobs, err := m.Store.getJobs(ctx, ids)
+	if err != nil {
+		return "", err
+	}
+	problems, err := m.refreshRemoteJobs(ctx, jobs)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, job := range jobs {
+		lines = append(lines, describeCompactJob(job))
+	}
+	return strings.Join(append(lines, problems...), "\n"), nil
+}
+
+func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
+	all, err := m.Store.ListJobs(ctx, cmp.Or(m.Namespace, DefaultNamespace))
+	if err != nil {
+		return "", err
+	}
+	problems, err := m.refreshRemoteJobs(ctx, all)
+	if err != nil {
+		return "", err
+	}
+	var active, ended []Job
+	for _, job := range all {
+		if jobEnded(job) {
+			ended = append(ended, job)
+		} else {
+			active = append(active, job)
+		}
+	}
+	slices.Reverse(ended)
+	slices.SortStableFunc(ended, func(a, b Job) int { return cmp.Compare(b.FinishedAt.Int64, a.FinishedAt.Int64) })
+	var lines []string
+	for _, job := range append(active, ended[:min(len(ended), recentJobsLimit)]...) {
+		line := compactJobHeader(job)
+		if job.Result != "" {
+			preview := []rune(strings.Join(strings.Fields(job.Result), " "))
+			line += fmt.Sprintf(" result=%q", string(preview[:min(len(preview), promptPreviewRunes)]))
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "no jobs found")
+	}
+	return strings.Join(append(lines, problems...), "\n"), nil
+}
+
+func (m *MCPServer) refreshRemoteJobs(ctx context.Context, jobs []Job) ([]string, error) {
+	states := map[string]map[string]RemoteJobState{}
+	var problems []string
+	for i, job := range jobs {
+		if job.Host == "" || jobEnded(job) {
+			continue
+		}
+		if _, polled := states[job.Host]; !polled {
+			states[job.Host] = nil
+			host, ok := m.Config.Hosts[job.Host]
+			if !ok {
+				problems = append(problems, fmt.Sprintf("remote_poll_error=host %q is not configured", job.Host))
+				continue
+			}
+			found, err := PollRemoteHostJobs(ctx, m.SSHRunner, host)
+			if err != nil {
+				problems = append(problems, "remote_poll_error="+err.Error())
+				continue
+			}
+			states[job.Host] = found
+		}
+		state, ok := states[job.Host][job.ID]
+		if !ok {
+			continue
+		}
+		if err := m.Store.UpdateRemoteJob(ctx, job.ID, state); err != nil {
+			return nil, err
+		}
+		updated, err := m.Store.GetJob(ctx, job.ID)
+		if err != nil {
+			return nil, err
+		}
+		jobs[i] = updated
+	}
+	return problems, nil
 }
 
 func (m *MCPServer) pollRemoteJob(ctx context.Context, job Job) (Job, string, error) {
