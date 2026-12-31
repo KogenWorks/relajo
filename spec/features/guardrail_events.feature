@@ -24,7 +24,7 @@ Feature: Guardrail events
       | codex exec x |
 
   Scenario: A coordinator shell command needs the direct tag
-    Given a session that is not a worker
+    Given a session opted into coordinator mode
     When it runs "ls" without "# direct"
     Then the command is denied
     And a "guard_denial" event is recorded

@@ -196,7 +196,7 @@ func TestPreToolGuardrailsAndOverrides(t *testing.T) {
 		{"git push plus refspec denied", "worker", "git push origin +main", true, runner.GuardRuleHistoryRewritePush},
 		{"git push mirror denied", "worker", "git push --mirror origin", true, runner.GuardRuleHistoryRewritePush},
 		{"gh repo delete denied", "worker", "gh repo delete org/repo --yes", true, runner.GuardRuleRepoDelete},
-		{"glab repo delete denied", "", "glab repo delete org/repo # direct", true, runner.GuardRuleRepoDelete},
+		{"glab repo delete denied", "coordinator", "glab repo delete org/repo # direct", true, runner.GuardRuleRepoDelete},
 		{"gh repo edit public denied", "worker", "gh repo edit org/repo --visibility public", true, runner.GuardRuleRepoVisibilityPub},
 		{"gh repo edit public equals denied", "worker", "gh repo edit org/repo --visibility=public", true, runner.GuardRuleRepoVisibilityPub},
 		{"glab repo update public denied", "worker", "glab repo update org/repo --visibility public", true, runner.GuardRuleRepoVisibilityPub},
@@ -207,7 +207,8 @@ func TestPreToolGuardrailsAndOverrides(t *testing.T) {
 		{"worker while sleep poll denied", "worker", "while true; do echo wait; sleep 2; done", true, runner.GuardRuleWorkerSleepLoop},
 		{"worker until sleep poll denied", "worker", "until test -f done; do sleep 5; done", true, runner.GuardRuleWorkerSleepLoop},
 		{"worker short sleep allowed", "worker", "sleep 1", false, ""},
-		{"coordinator long sleep allowed with direct tag", "", "sleep 60 # direct", false, ""},
+		{"interactive long sleep denied", "", "sleep 60", true, runner.GuardRuleWorkerSleepLoop},
+		{"coordinator long sleep denied with direct tag", "coordinator", "sleep 60 # direct", true, runner.GuardRuleWorkerSleepLoop},
 	}
 
 	for _, tc := range cases {

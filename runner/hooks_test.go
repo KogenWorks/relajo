@@ -75,14 +75,15 @@ func TestHandlePreToolUse(t *testing.T) {
 		wantDeny bool
 		wantText string
 	}{
-		{"coordinator without tag refused", "", "Bash", "ls -la", true, "# direct"},
-		{"coordinator with tag allowed", "", "Bash", "ls -la # direct", false, ""},
+		{"coordinator without tag refused", "coordinator", "Bash", "ls -la", true, "# direct"},
+		{"coordinator with tag allowed", "coordinator", "Bash", "ls -la # direct", false, ""},
+		{"interactive without tag allowed", "", "Bash", "ls -la", false, ""},
 		{"worker without tag allowed", "worker", "Bash", "ls -la", false, ""},
-		{"coordinator claude -p refused", "", "Bash", "claude -p 'hi' # direct", true, "relajo_spawn"},
+		{"coordinator claude -p refused", "coordinator", "Bash", "claude -p 'hi' # direct", true, "relajo_spawn"},
 		{"worker claude -p refused", "worker", "Bash", "claude -p 'hi'", true, "relajo_spawn"},
 		{"worker codex refused", "worker", "Bash", "FOO=1 codex exec 'hi'", true, "relajo_spawn"},
 		{"worker agy new-conversation refused", "worker", "Bash", "agy agentapi new-conversation 'hi'", true, "relajo_spawn"},
-		{"coordinator chained claude -p refused", "", "Bash", "echo ok && claude -p hi # direct", true, "relajo_spawn"},
+		{"coordinator chained claude -p refused", "coordinator", "Bash", "echo ok && claude -p hi # direct", true, "relajo_spawn"},
 		{"non-bash tool allowed", "", "Read", "", false, ""},
 		{"worker mentioning codex in echo allowed", "worker", "Bash", "echo codex", false, ""},
 	}

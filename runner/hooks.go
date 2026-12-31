@@ -304,18 +304,16 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 			return denyPreToolUse(reason)
 		}
 	}
-	if role == "worker" {
-		if rule, reason, badSleep := CommandIsLongWorkerSleepOrPoll(cmd, DefaultLongSleepThreshold); badSleep {
-			logGuardEvent(EventGuardDenial, rule, reason, nil)
-			return denyPreToolUse(reason)
-		}
+	if rule, reason, badSleep := CommandIsLongWorkerSleepOrPoll(cmd, DefaultLongSleepThreshold); badSleep {
+		logGuardEvent(EventGuardDenial, rule, reason, nil)
+		return denyPreToolUse(reason)
 	}
 	if match, spawns := CommandSpawnsAgent(cmd); spawns {
 		reason := fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", match)
 		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, nil)
 		return denyPreToolUse(reason)
 	}
-	if role != "worker" && !strings.Contains(cmd, "# direct") {
+	if role == "coordinator" && !strings.Contains(cmd, "# direct") {
 		reason := "refused: coordinator shell command requires # direct tag or delegate via relajo_spawn"
 		logGuardEvent(EventGuardDenial, GuardRuleCoordinatorDirect, reason, nil)
 		return denyPreToolUse(reason)

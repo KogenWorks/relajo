@@ -144,14 +144,14 @@ func CommandIsLongWorkerSleepOrPoll(cmd string, threshold time.Duration) (string
 				}
 				if i+1 < len(words) {
 					if dur, ok := ParseSleepDuration(words[i+1]); ok && dur >= threshold {
-						return GuardRuleWorkerSleepLoop, fmt.Sprintf("refused: long sleep (%s) inside delegated worker is not allowed", words[i+1]), true
+						return GuardRuleWorkerSleepLoop, fmt.Sprintf("refused: long sleep (%s) is not allowed", words[i+1]), true
 					}
 				}
 			}
 		}
 	}
 	if hasSleepInLoop {
-		return GuardRuleWorkerSleepLoop, "refused: polling loop with sleep inside delegated worker is not allowed", true
+		return GuardRuleWorkerSleepLoop, "refused: polling loop with sleep is not allowed", true
 	}
 	return "", "", false
 }
