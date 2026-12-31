@@ -25,24 +25,61 @@ const (
 )
 
 type HookInput struct {
-	SessionID      string         `json:"session_id"`
-	ConversationID string         `json:"conversation_id"`
-	Cwd            string         `json:"cwd"`
-	HookEventName  string         `json:"hook_event_name"`
-	ToolName       string         `json:"tool_name"`
-	ToolInput      map[string]any `json:"tool_input"`
-	ToolResponse   any            `json:"tool_response"`
-	TranscriptPath string         `json:"transcript_path,omitempty"`
-	Harness        string         `json:"harness,omitempty"`
-	Model          string         `json:"model,omitempty"`
-	Kind           string         `json:"kind,omitempty"`
-	Provider       string         `json:"provider,omitempty"`
-	CacheMode      string         `json:"cache_mode,omitempty"`
-	Prompt         string         `json:"prompt,omitempty"`
-	Source         string         `json:"source,omitempty"`
-	InputTokens    int64          `json:"input_tokens,omitempty"`
-	OutputTokens   int64          `json:"output_tokens,omitempty"`
-	ContextTokens  int64          `json:"context_tokens,omitempty"`
+	SessionID        string         `json:"session_id"`
+	ConversationID   string         `json:"conversation_id"`
+	Cwd              string         `json:"cwd"`
+	HookEventName    string         `json:"hook_event_name"`
+	ToolName         string         `json:"tool_name"`
+	ToolInput        map[string]any `json:"tool_input"`
+	ToolResponse     any            `json:"tool_response"`
+	TranscriptPath   string         `json:"transcript_path,omitempty"`
+	Harness          string         `json:"harness,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	Kind             string         `json:"kind,omitempty"`
+	Provider         string         `json:"provider,omitempty"`
+	CacheMode        string         `json:"cache_mode,omitempty"`
+	Prompt           string         `json:"prompt,omitempty"`
+	Source           string         `json:"source,omitempty"`
+	InputTokens      int64          `json:"input_tokens,omitempty"`
+	OutputTokens     int64          `json:"output_tokens,omitempty"`
+	ContextTokens    int64          `json:"context_tokens,omitempty"`
+	CacheReadTokens  *int64         `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens *int64         `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  *int64         `json:"reasoning_tokens,omitempty"`
+	CostUSD          *float64       `json:"cost_usd,omitempty"`
+	Usage            *TokenUsage    `json:"usage,omitempty"`
+}
+
+func (in HookInput) ReportedUsage() TokenUsage {
+	var u TokenUsage
+	if in.Usage != nil {
+		u = *in.Usage
+	}
+	if u.InputTokens == nil && in.InputTokens > 0 {
+		v := in.InputTokens
+		u.InputTokens = &v
+	}
+	if u.OutputTokens == nil && in.OutputTokens > 0 {
+		v := in.OutputTokens
+		u.OutputTokens = &v
+	}
+	if u.CacheReadTokens == nil && in.CacheReadTokens != nil {
+		v := *in.CacheReadTokens
+		u.CacheReadTokens = &v
+	}
+	if u.CacheWriteTokens == nil && in.CacheWriteTokens != nil {
+		v := *in.CacheWriteTokens
+		u.CacheWriteTokens = &v
+	}
+	if u.ReasoningTokens == nil && in.ReasoningTokens != nil {
+		v := *in.ReasoningTokens
+		u.ReasoningTokens = &v
+	}
+	if u.CostUSD == nil && in.CostUSD != nil {
+		v := *in.CostUSD
+		u.CostUSD = &v
+	}
+	return u
 }
 
 func (in HookInput) EffectiveSessionID(fallback string) string {
@@ -212,6 +249,10 @@ func isRelHookEntry(item any, subcmd string) bool {
 }
 
 func HandlePreToolUse(in HookInput, role string) ([]byte, error) {
+	return HandlePreToolUseWithStore(context.Background(), nil, in, role, DefaultNamespace)
+}
+
+func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, role, namespace string) ([]byte, error) {
 	if in.ToolName != "" && in.ToolName != "Bash" {
 		return nil, nil
 	}
@@ -219,11 +260,65 @@ func HandlePreToolUse(in HookInput, role string) ([]byte, error) {
 	if cmd == "" {
 		return nil, nil
 	}
+	if namespace == "" {
+		namespace = DefaultNamespace
+	}
+	harness := in.Harness
+	if harness == "" {
+		harness = HarnessClaude
+	}
+	sessID := in.EffectiveSessionID("")
+	logGuardEvent := func(kind, rule, reason string, extra map[string]any) {
+		if store == nil {
+			return
+		}
+		detail := map[string]any{
+			"rule":    rule,
+			"command": cmd,
+			"role":    role,
+		}
+		for k, v := range extra {
+			detail[k] = v
+		}
+		_, _ = store.RecordEvent(ctx, Event{
+			Namespace: namespace,
+			SessionID: sessID,
+			Harness:   harness,
+			Kind:      kind,
+			Reason:    reason,
+			Detail:    detail,
+		})
+	}
+	if rule, reason, destructive := CommandIsDestructiveRepo(cmd); destructive {
+		if store != nil {
+			if ov, found, err := store.FindValidGuardOverride(ctx, cmd, store.nowTime()); err == nil && found {
+				logGuardEvent(EventGuardOverride, rule, reason, map[string]any{
+					"override_id": ov.ID,
+					"approved_by": ov.ApprovedBy,
+				})
+			} else {
+				logGuardEvent(EventGuardDenial, rule, reason, nil)
+				return denyPreToolUse(reason)
+			}
+		} else {
+			return denyPreToolUse(reason)
+		}
+	}
+	if role == "worker" {
+		if rule, reason, badSleep := CommandIsLongWorkerSleepOrPoll(cmd, DefaultLongSleepThreshold); badSleep {
+			logGuardEvent(EventGuardDenial, rule, reason, nil)
+			return denyPreToolUse(reason)
+		}
+	}
 	if match, spawns := CommandSpawnsAgent(cmd); spawns {
-		return denyPreToolUse(fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", match))
+		reason := fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", match)
+		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, nil)
+		return denyPreToolUse(reason)
 	}
 	if role != "worker" && !strings.Contains(cmd, "# direct") {
-		return denyPreToolUse("refused: coordinator shell command requires # direct tag or delegate via relajo_spawn")
+		reason := "refused: coordinator shell command requires # direct tag or delegate via relajo_spawn"
+		logGuardEvent(EventGuardDenial, GuardRuleCoordinatorDirect, reason, nil)
+		return denyPreToolUse(reason)
 	}
 	return nil, nil
 }
@@ -239,6 +334,10 @@ func denyPreToolUse(reason string) ([]byte, error) {
 }
 
 func HandlePostToolUse(in HookInput, cfg Config, spoolDir string) ([]byte, error) {
+	return HandlePostToolUseWithStore(context.Background(), nil, in, cfg, spoolDir, DefaultNamespace)
+}
+
+func HandlePostToolUseWithStore(ctx context.Context, store *Store, in HookInput, cfg Config, spoolDir, namespace string) ([]byte, error) {
 	threshold := cfg.SpoolBytes
 	if threshold <= 0 {
 		threshold = DefaultSpoolBytes
@@ -266,6 +365,28 @@ func HandlePostToolUse(in HookInput, cfg Config, spoolDir string) ([]byte, error
 	spoolPath := filepath.Join(spoolDir, id+".out")
 	if err := os.WriteFile(spoolPath, raw, 0o644); err != nil {
 		return nil, err
+	}
+	if store != nil {
+		ns := namespace
+		if ns == "" {
+			ns = DefaultNamespace
+		}
+		harness := in.Harness
+		if harness == "" {
+			harness = HarnessClaude
+		}
+		_, _ = store.RecordEvent(ctx, Event{
+			Namespace: ns,
+			SessionID: in.EffectiveSessionID(""),
+			Harness:   harness,
+			Kind:      EventOutputSpool,
+			Reason:    fmt.Sprintf("spooled %d bytes", len(raw)),
+			Detail: map[string]any{
+				"bytes":      len(raw),
+				"spool_path": spoolPath,
+				"tool_name":  in.ToolName,
+			},
+		})
 	}
 	out := postToolUseOutput{
 		HookEventName: "PostToolUse",
@@ -334,7 +455,10 @@ func HandleSessionEnd(ctx context.Context, store *Store, in HookInput, envSessio
 	if sess.ID == "" {
 		return nil
 	}
-	return store.RecordSessionHookEvent(ctx, sess, false, false, false, true)
+	if err := store.RecordSessionHookEvent(ctx, sess, false, false, false, true); err != nil {
+		return err
+	}
+	return store.RecordSessionUsage(ctx, sess.ID, in.ReportedUsage())
 }
 
 func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, envSession string, incUserTurn, isTool bool) error {
@@ -342,7 +466,10 @@ func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, 
 	if sess.ID == "" {
 		return nil
 	}
-	return store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false)
+	if err := store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false); err != nil {
+		return err
+	}
+	return store.RecordSessionUsage(ctx, sess.ID, in.ReportedUsage())
 }
 
 func HandlePostCompact(ctx context.Context, store *Store, cfg Config, extractor CommitmentExtractor, in HookInput, envSession string) ([]byte, error) {
@@ -371,6 +498,24 @@ func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.
 		if err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
 			return "", err
 		}
+		ns := DefaultNamespace
+		harness := in.Harness
+		if sess, sErr := store.GetSession(ctx, in.SessionID); sErr == nil {
+			if sess.Namespace != "" {
+				ns = sess.Namespace
+			}
+			if harness == "" {
+				harness = sess.Harness
+			}
+		}
+		_, _ = store.RecordEvent(ctx, Event{
+			Namespace: ns,
+			SessionID: in.SessionID,
+			Harness:   harness,
+			Kind:      EventCompaction,
+			Reason:    "pre-compact",
+			CreatedAt: now.Unix(),
+		})
 		cfg, cfgErr := LoadConfig("")
 		if cfgErr == nil {
 			_, _ = ExtractSessionCommitments(ctx, store, cfg, nil, in.SessionID, ExtractCommitmentsOptions{

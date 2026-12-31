@@ -88,6 +88,8 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
 	root.AddCommand(commitmentCmd(opts))
+	root.AddCommand(guardCmd(opts))
+	root.AddCommand(statsCmd(opts))
 	root.AddCommand(reviewCmd(opts))
 	root.AddCommand(checkCmd(opts))
 	root.AddCommand(serveCmd(opts))
@@ -893,6 +895,14 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 							}
 						}
 					}
+					if recordedID != "" {
+						if usage, ok := runner.ParseHarnessUsageLine(h, line); ok {
+							if _, _, store, openErr := opts.openEnv(); openErr == nil {
+								_ = store.RecordSessionUsage(cmd.Context(), recordedID, usage)
+								_ = store.Close()
+							}
+						}
+					}
 					if recordedID == "" {
 						var foundID string
 						if h == runner.HarnessCodex {
@@ -1270,13 +1280,15 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookPreToolUse:
-				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
-					if _, _, store, openErr := opts.openEnv(); openErr == nil {
-						_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, false, true)
-						_ = store.Close()
+				var preStore *runner.Store
+				if _, _, opened, openErr := opts.openEnv(); openErr == nil {
+					preStore = opened
+					defer preStore.Close()
+					if sessID := in.EffectiveSessionID(envSession); sessID != "" {
+						_ = runner.RecordHookSessionActivity(cmd.Context(), preStore, in, envSession, false, true)
 					}
 				}
-				out, err := runner.HandlePreToolUse(in, os.Getenv("RELAJO_ROLE"))
+				out, err := runner.HandlePreToolUseWithStore(cmd.Context(), preStore, in, os.Getenv("RELAJO_ROLE"), opts.namespace)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1290,23 +1302,25 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				out, err := runner.HandlePostToolUse(in, cfg, "")
+				var postStore *runner.Store
+				if _, _, opened, openErr := opts.openEnv(); openErr == nil {
+					postStore = opened
+					defer postStore.Close()
+				}
+				out, err := runner.HandlePostToolUseWithStore(cmd.Context(), postStore, in, cfg, "", opts.namespace)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				if sessID := in.EffectiveSessionID(envSession); sessID != "" {
-					if _, _, store, openErr := opts.openEnv(); openErr == nil {
-						_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, false, true)
-						msgs, msgErr := store.TakeUndeliveredMessages(cmd.Context(), sessID)
-						_ = store.Close()
-						if msgErr != nil {
-							return opts.fail("hook", msgErr.Error())
-						}
-						if len(msgs) > 0 {
-							out, err = runner.AppendPostToolUseMessages(out, runner.FormatMessages(msgs))
-							if err != nil {
-								return opts.fail("hook", err.Error())
-							}
+				if sessID := in.EffectiveSessionID(envSession); sessID != "" && postStore != nil {
+					_ = runner.RecordHookSessionActivity(cmd.Context(), postStore, in, envSession, false, true)
+					msgs, msgErr := postStore.TakeUndeliveredMessages(cmd.Context(), sessID)
+					if msgErr != nil {
+						return opts.fail("hook", msgErr.Error())
+					}
+					if len(msgs) > 0 {
+						out, err = runner.AppendPostToolUseMessages(out, runner.FormatMessages(msgs))
+						if err != nil {
+							return opts.fail("hook", err.Error())
 						}
 					}
 				}

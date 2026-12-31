@@ -194,6 +194,16 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 						Reason:     reason,
 						CreatedAt:  now.Unix(),
 					})
+					_, _ = s.Store.RecordEvent(ctx, Event{
+						Namespace: candidate.Namespace,
+						JobID:     candidate.ID,
+						SessionID: candidate.SessionID,
+						Tier:      candidate.Tier,
+						Kind:      EventHeadroomRefusal,
+						Reason:    reason,
+						Detail:    map[string]any{"host": hostName, "capability": candidate.Capability},
+						CreatedAt: now.Unix(),
+					})
 					continue
 				}
 				dec := CheckHostHeadroom(s.Config, res, true)
@@ -206,6 +216,16 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 						Reason:     dec.Reason,
 						CreatedAt:  now.Unix(),
 					})
+					_, _ = s.Store.RecordEvent(ctx, Event{
+						Namespace: candidate.Namespace,
+						JobID:     candidate.ID,
+						SessionID: candidate.SessionID,
+						Tier:      candidate.Tier,
+						Kind:      EventHeadroomRefusal,
+						Reason:    dec.Reason,
+						Detail:    map[string]any{"host": hostName, "capability": candidate.Capability},
+						CreatedAt: now.Unix(),
+					})
 					continue
 				}
 			}
@@ -215,6 +235,16 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
 					_ = s.Store.SetJobWaitReason(ctx, candidate.ID, dec.WaitReason)
+					_, _ = s.Store.RecordEvent(ctx, Event{
+						Namespace: candidate.Namespace,
+						JobID:     candidate.ID,
+						SessionID: candidate.SessionID,
+						Harness:   harness,
+						Tier:      candidate.Tier,
+						Kind:      EventMeterWait,
+						Reason:    dec.WaitReason,
+						CreatedAt: now.Unix(),
+					})
 					continue
 				}
 				account = dec.Account.Name
@@ -343,17 +373,15 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	var output cappedBuffer
 	output.limit = maxResultBytes
 	harness, _ := JobHarnessAndModel(j, s.Config)
-	var rateWriter *rateLimitWriter
-	if harness == HarnessClaude && j.Account != "" {
-		rateWriter = &rateLimitWriter{
-			account: j.Account,
-			store:   s.Store,
-			inner:   &output,
-		}
-		cmd.Stdout = rateWriter
-	} else {
-		cmd.Stdout = &output
+	rateWriter := &rateLimitWriter{
+		account:   j.Account,
+		harness:   harness,
+		jobID:     j.ID,
+		sessionID: j.SessionID,
+		store:     s.Store,
+		inner:     &output,
 	}
+	cmd.Stdout = rateWriter
 	cmd.Stderr = &output
 
 	if err := cmd.Start(); err != nil {
@@ -502,6 +530,16 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 				continue
 			}
 			_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "fresh_start", msg)
+			_, _ = s.Store.RecordEvent(ctx, Event{
+				Namespace: j.Namespace,
+				SessionID: sess.ID,
+				JobID:     j.ID,
+				Harness:   sess.Harness,
+				Tier:      j.Tier,
+				Kind:      EventWakeDecision,
+				Reason:    "fresh_start",
+				CreatedAt: now.Unix(),
+			})
 			_ = s.wakeRunner().RunResume(ctx, hc)
 			continue
 		}
@@ -514,6 +552,16 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 			continue
 		}
 		_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "wake", msg)
+		_, _ = s.Store.RecordEvent(ctx, Event{
+			Namespace: j.Namespace,
+			SessionID: sess.ID,
+			JobID:     j.ID,
+			Harness:   sess.Harness,
+			Tier:      j.Tier,
+			Kind:      EventWakeDecision,
+			Reason:    "wake",
+			CreatedAt: now.Unix(),
+		})
 		_ = s.Store.IncrementSessionWakeup(ctx, sess.ID)
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
@@ -641,6 +689,15 @@ func (s *Server) CheckRunningWorkers(ctx context.Context) error {
 		}
 		body := fmt.Sprintf("Worker session %s is %s (last action: %s).", sess.ID, state, action)
 		_, _ = s.Store.SendMessage(ctx, sess.Namespace, sess.ID, sess.ParentSessionID, sess.JobID, "stuck", body)
+		_, _ = s.Store.RecordEvent(ctx, Event{
+			Namespace: sess.Namespace,
+			SessionID: sess.ID,
+			JobID:     sess.JobID,
+			Harness:   sess.Harness,
+			Kind:      EventStuckDetected,
+			Reason:    state + ": " + action,
+			CreatedAt: now.Unix(),
+		})
 	}
 	return nil
 }
@@ -723,11 +780,14 @@ func (c *cappedBuffer) String() string {
 }
 
 type rateLimitWriter struct {
-	account string
-	store   *Store
-	inner   *cappedBuffer
-	mu      sync.Mutex
-	partial []byte
+	account   string
+	harness   string
+	jobID     string
+	sessionID string
+	store     *Store
+	inner     *cappedBuffer
+	mu        sync.Mutex
+	partial   []byte
 }
 
 func (w *rateLimitWriter) Write(p []byte) (int, error) {
@@ -756,9 +816,19 @@ func (w *rateLimitWriter) Flush() {
 }
 
 func (w *rateLimitWriter) processLine(line string) {
-	if readings, ok := ParseClaudeRateLimitEvent(w.account, line, w.store.nowTime()); ok {
-		for _, r := range readings {
-			_ = w.store.RecordUsageReading(context.Background(), r)
+	if w.harness == HarnessClaude && w.account != "" {
+		if readings, ok := ParseClaudeRateLimitEvent(w.account, line, w.store.nowTime()); ok {
+			for _, r := range readings {
+				_ = w.store.RecordUsageReading(context.Background(), r)
+			}
+		}
+	}
+	if u, ok := ParseHarnessUsageLine(w.harness, line); ok {
+		if w.jobID != "" {
+			_ = w.store.RecordJobUsage(context.Background(), w.jobID, u)
+		}
+		if w.sessionID != "" {
+			_ = w.store.RecordSessionUsage(context.Background(), w.sessionID, u)
 		}
 	}
 }

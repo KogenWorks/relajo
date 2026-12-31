@@ -404,6 +404,31 @@ func migrateStore(db *sql.DB) error {
 			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_commitments_session_status ON commitments(session_id, status)`,
+		`CREATE TABLE IF NOT EXISTS events (
+			id TEXT PRIMARY KEY,
+			namespace TEXT NOT NULL DEFAULT 'default',
+			session_id TEXT NOT NULL DEFAULT '',
+			job_id TEXT NOT NULL DEFAULT '',
+			harness TEXT NOT NULL DEFAULT '',
+			tier TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL,
+			reason TEXT NOT NULL DEFAULT '',
+			detail_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_created_at ON events(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_events_kind_created ON events(kind, created_at)`,
+		`CREATE TABLE IF NOT EXISTS guard_overrides (
+			id TEXT PRIMARY KEY,
+			namespace TEXT NOT NULL DEFAULT 'default',
+			command TEXT NOT NULL,
+			rule TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			approved_by TEXT NOT NULL,
+			expires_at INTEGER,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_guard_overrides_command ON guard_overrides(command)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -457,6 +482,12 @@ func ensureJobColumns(db *sql.DB) error {
 		{"checks_json", `ALTER TABLE jobs ADD COLUMN checks_json TEXT NOT NULL DEFAULT '[]'`},
 		{"check_status", `ALTER TABLE jobs ADD COLUMN check_status TEXT NOT NULL DEFAULT 'unchecked'`},
 		{"check_results_json", `ALTER TABLE jobs ADD COLUMN check_results_json TEXT NOT NULL DEFAULT '[]'`},
+		{"input_tokens", `ALTER TABLE jobs ADD COLUMN input_tokens INTEGER`},
+		{"output_tokens", `ALTER TABLE jobs ADD COLUMN output_tokens INTEGER`},
+		{"cache_read_tokens", `ALTER TABLE jobs ADD COLUMN cache_read_tokens INTEGER`},
+		{"cache_write_tokens", `ALTER TABLE jobs ADD COLUMN cache_write_tokens INTEGER`},
+		{"reasoning_tokens", `ALTER TABLE jobs ADD COLUMN reasoning_tokens INTEGER`},
+		{"cost_usd", `ALTER TABLE jobs ADD COLUMN cost_usd REAL`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -533,6 +564,12 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"commitment_line", `ALTER TABLE sessions ADD COLUMN commitment_line INTEGER NOT NULL DEFAULT 0`},
 		{"last_injected_compaction_count", `ALTER TABLE sessions ADD COLUMN last_injected_compaction_count INTEGER NOT NULL DEFAULT 0`},
 		{"last_injected_compaction_at", `ALTER TABLE sessions ADD COLUMN last_injected_compaction_at INTEGER NOT NULL DEFAULT 0`},
+		{"usage_input_tokens", `ALTER TABLE sessions ADD COLUMN usage_input_tokens INTEGER`},
+		{"usage_output_tokens", `ALTER TABLE sessions ADD COLUMN usage_output_tokens INTEGER`},
+		{"cache_read_tokens", `ALTER TABLE sessions ADD COLUMN cache_read_tokens INTEGER`},
+		{"cache_write_tokens", `ALTER TABLE sessions ADD COLUMN cache_write_tokens INTEGER`},
+		{"reasoning_tokens", `ALTER TABLE sessions ADD COLUMN reasoning_tokens INTEGER`},
+		{"cost_usd", `ALTER TABLE sessions ADD COLUMN cost_usd REAL`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {

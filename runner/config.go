@@ -25,6 +25,7 @@ const (
 	DefaultWorkerSystemPrompt      = "You are a coding worker.\nUse only Bash, Read, Edit, and Write tools.\nFinish the assigned task and report the result clearly and concisely."
 	DefaultSpoolBytes              = 1024 * 1024
 	DefaultMinRemaining            = 0.2
+	DefaultEventRetentionDays      = 30
 )
 
 func ValidateEffort(effort string) (string, error) {
@@ -85,6 +86,7 @@ type Config struct {
 	SummarizerCommand          string
 	CommitmentDeltaBytes       int64
 	CommitmentExtractorCommand string
+	EventRetentionDays         int
 	StandingOrdersPointers     []string
 	Prefer                     []string
 	Tiers                      map[string]Tier
@@ -128,6 +130,7 @@ func LoadConfig(path string) (Config, error) {
 		SummarizeDeltaBytes:  DefaultSummarizeDeltaBytes,
 		SummarizeIdleMinutes: DefaultSummarizeIdleMinutes,
 		CommitmentDeltaBytes: DefaultCommitmentDeltaBytes,
+		EventRetentionDays:   DefaultEventRetentionDays,
 		Tiers:                map[string]Tier{},
 		Hosts:                map[string]HostConfig{},
 		Accounts:             map[string]AccountConfig{},
@@ -349,6 +352,15 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					return cfg, fmt.Errorf("%s:%d: commitment_extractor_command: %w", cfg.Path, lineNum, err)
 				}
 				cfg.CommitmentExtractorCommand = s
+			case "event_retention_days":
+				n, err := strconv.Atoi(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: event_retention_days: %w", cfg.Path, lineNum, err)
+				}
+				if n <= 0 {
+					return cfg, fmt.Errorf("%s:%d: event_retention_days must be positive, got %d", cfg.Path, lineNum, n)
+				}
+				cfg.EventRetentionDays = n
 			case "standing_orders_pointers":
 				ptrs, err := parseTOMLStringArray(val)
 				if err != nil {
