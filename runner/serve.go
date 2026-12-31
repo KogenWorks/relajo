@@ -3,10 +3,12 @@ package runner
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -164,9 +166,31 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	if err := s.PollUsage(ctx); err != nil {
 		return err
 	}
+	if err := s.dispatchQueuedJobs(ctx, wg, ""); err != nil {
+		return err
+	}
+	if err := s.PollRemoteHosts(ctx); err != nil {
+		return err
+	}
+	if err := s.ProcessWakes(ctx); err != nil {
+		return err
+	}
+	if err := s.ProcessIdlePings(ctx); err != nil {
+		return err
+	}
+	if err := s.CheckRunningWorkers(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onlyJobID string) error {
 	queued, err := s.Store.ListQueuedLocalJobs(ctx)
 	if err != nil {
 		return err
+	}
+	if onlyJobID != "" {
+		queued = slices.DeleteFunc(queued, func(j Job) bool { return j.ID != onlyJobID })
 	}
 	if len(queued) > 0 {
 		readings, err := s.Store.ListUsageReadings(ctx)
@@ -267,19 +291,31 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 			}
 		}
 	}
-	if err := s.PollRemoteHosts(ctx); err != nil {
-		return err
-	}
-	if err := s.ProcessWakes(ctx); err != nil {
-		return err
-	}
-	if err := s.ProcessIdlePings(ctx); err != nil {
-		return err
-	}
-	if err := s.CheckRunningWorkers(ctx); err != nil {
-		return err
-	}
 	return nil
+}
+
+func (s *Server) RunQueuedJob(ctx context.Context, dbPath, jobID string, report func(error)) error {
+	for {
+		if _, err := os.Stat(dbPath); err != nil {
+			return err
+		}
+		job, err := s.Store.GetJob(ctx, jobID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("job %s not found", jobID)
+		}
+		if err == nil && job.Status != JobStatusQueued {
+			return nil
+		}
+		_, reapErr := s.Store.ReapExpiredLeases(ctx)
+		if err := errors.Join(err, reapErr, s.PollUsage(ctx), s.dispatchQueuedJobs(ctx, nil, jobID)); err != nil {
+			report(err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(s.pollInterval()):
+		}
+	}
 }
 
 func (s *Server) PollUsage(ctx context.Context) error {
@@ -345,24 +381,22 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
 	cmd.Dir = j.Cwd
-	env := os.Environ()
-	envChanged := false
+	env := withEnvVar(os.Environ(), JobEnvKey, j.ID)
+	if j.ParentSessionID != "" {
+		env = withEnvVar(env, "RELAJO_SESSION", j.ParentSessionID)
+	}
 	if j.AttachmentsDir != "" {
 		env = withEnvVar(env, "RELAJO_ATTACHMENTS", j.AttachmentsDir)
-		envChanged = true
 	}
 	if j.Account != "" {
 		env = withEnvVar(env, "RELAJO_ACCOUNT", j.Account)
-		envChanged = true
 		if acct, ok := s.accountForName(j.Account); ok {
 			if key, home, ok := accountHomeEnv(acct); ok {
 				env = withEnvVar(env, key, home)
 			}
 		}
 	}
-	if envChanged {
-		cmd.Env = env
-	}
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var output cappedBuffer
 	output.limit = maxResultBytes
@@ -435,6 +469,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		}
 	}
 	result := strings.TrimSpace(output.String())
+	if answer := rateWriter.finalAnswer; exitCode == 0 && answer != "" {
+		result = answer[:min(len(answer), maxResultBytes)]
+	}
 	if result == "" && err != nil && exitCode != 0 {
 		result = err.Error()
 	}
@@ -775,6 +812,8 @@ type rateLimitWriter struct {
 	inner     *cappedBuffer
 	mu        sync.Mutex
 	partial   []byte
+
+	finalAnswer string
 }
 
 func (w *rateLimitWriter) Write(p []byte) (int, error) {
@@ -803,6 +842,9 @@ func (w *rateLimitWriter) Flush() {
 }
 
 func (w *rateLimitWriter) processLine(line string) {
+	if answer, ok := harnessFinalAnswer(w.harness, line); ok {
+		w.finalAnswer = answer
+	}
 	if w.harness == HarnessClaude && w.account != "" {
 		if readings, ok := ParseClaudeRateLimitEvent(w.account, line, w.store.nowTime()); ok {
 			for _, r := range readings {

@@ -1,0 +1,397 @@
+package runner
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	toolSpawn            = "relajo_spawn"
+	toolStatus           = "relajo_status"
+	toolMessage          = "relajo_message"
+	toolSessions         = "relajo_sessions"
+	defaultSessionsLimit = 20
+	promptPreviewRunes   = 80
+)
+
+type toolParameter struct {
+	name        string
+	kind        string
+	description string
+	required    bool
+}
+
+type mcpTool struct {
+	name        string
+	description string
+	parameters  []toolParameter
+	call        func(context.Context, map[string]any) (string, error)
+}
+
+func (m *MCPServer) tools() []mcpTool {
+	tiers := strings.Join(m.Config.TierNames(), ", ")
+	if tiers == "" {
+		tiers = "none configured; add [tiers.<name>] tables to " + m.Config.Path
+	}
+	return []mcpTool{
+		{
+			name: toolSpawn,
+			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits; poll relajo_status for the result. Returns the job id on the first line, followed by any warning.",
+				tiers, TierCheap),
+			parameters: []toolParameter{
+				{name: "task", kind: "string", description: "Prompt for the spawned worker", required: true},
+				{name: "tier", kind: "string", description: "Worker tier configured in " + m.Config.Path},
+				{name: "cwd", kind: "string", description: "Existing directory the worker runs in (default: the tool server's directory)"},
+				{name: "capability", kind: "string", description: "Capability override; runs on the configured remote host offering it when this machine lacks it"},
+				{name: "host", kind: "string", description: "Configured [hosts.<name>] to run on"},
+			},
+			call: m.spawn,
+		},
+		{
+			name: toolStatus,
+			description: fmt.Sprintf("Show the live status of a worker job or session, including workers of any tier (%s). Synchronous: returns key=value lines with status, exit_code, session, last_action, followed by the output or result.",
+				tiers),
+			parameters: []toolParameter{
+				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, or a session UUID", required: true},
+			},
+			call: m.status,
+		},
+		{
+			name: toolMessage,
+			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.",
+				tiers),
+			parameters: []toolParameter{
+				{name: "session", kind: "string", description: "Receiving session UUID", required: true},
+				{name: "message", kind: "string", description: "Message text", required: true},
+			},
+			call: m.message,
+		},
+		{
+			name: toolSessions,
+			description: fmt.Sprintf("Search or list recent sessions of all tiers (%s). Synchronous: returns one line per session, newest first, starting with the session UUID and followed by key=value fields.",
+				tiers),
+			parameters: []toolParameter{
+				{name: "query", kind: "string", description: "Full-text search; omit to list recent sessions"},
+				{name: "limit", kind: "integer", description: fmt.Sprintf("Maximum sessions to return (default %d)", defaultSessionsLimit)},
+			},
+			call: m.sessions,
+		},
+	}
+}
+
+func (m *MCPServer) toolDefinitions() []map[string]any {
+	var definitions []map[string]any
+	for _, tool := range m.tools() {
+		properties := map[string]any{}
+		required := []string{}
+		for _, parameter := range tool.parameters {
+			property := map[string]any{"type": parameter.kind, "description": parameter.description}
+			if parameter.name == "tier" {
+				property["default"] = TierCheap
+				if names := m.Config.TierNames(); len(names) > 0 {
+					property["enum"] = names
+				}
+			}
+			properties[parameter.name] = property
+			if parameter.required {
+				required = append(required, parameter.name)
+			}
+		}
+		definitions = append(definitions, map[string]any{
+			"name":        tool.name,
+			"description": tool.description,
+			"inputSchema": map[string]any{
+				"type":                 "object",
+				"properties":           properties,
+				"required":             required,
+				"additionalProperties": false,
+			},
+		})
+	}
+	return definitions
+}
+
+func (m *MCPServer) callTool(ctx context.Context, name string, args map[string]any) (text string, isError, known bool) {
+	for _, tool := range m.tools() {
+		if tool.name != name {
+			continue
+		}
+		if err := m.checkArguments(tool, args); err != nil {
+			return err.Error(), true, true
+		}
+		text, err := tool.call(ctx, args)
+		if err != nil {
+			return err.Error(), true, true
+		}
+		return text, false, true
+	}
+	return "", true, false
+}
+
+func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string, bool) {
+	text, isError, _ := m.callTool(ctx, toolSpawn, args)
+	return text, isError
+}
+
+func isBypassName(name string) bool {
+	flat := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(name))
+	return strings.Contains(flat, "bypass") || strings.Contains(flat, "dangerously") || strings.Contains(flat, "permission")
+}
+
+func (m *MCPServer) checkArguments(tool mcpTool, args map[string]any) error {
+	var names []string
+	for _, parameter := range tool.parameters {
+		names = append(names, parameter.name)
+	}
+	for key, value := range args {
+		text, _ := value.(string)
+		if isBypassName(key) || IsBypassArg(text) {
+			return fmt.Errorf("bypass argument %q is refused; configure permissions with allow_bypass = true in %s", key, m.Config.Path)
+		}
+		if !slices.Contains(names, key) {
+			return fmt.Errorf("unknown argument %q for %s (allowed: %s)", key, tool.name, strings.Join(names, ", "))
+		}
+	}
+	for _, parameter := range tool.parameters {
+		value := args[parameter.name]
+		if value == nil {
+			if parameter.required {
+				return fmt.Errorf("missing required argument: %s", parameter.name)
+			}
+			continue
+		}
+		switch parameter.kind {
+		case "string":
+			text, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", parameter.name)
+			}
+			if parameter.required && strings.TrimSpace(text) == "" {
+				return fmt.Errorf("%s must be a non-empty string", parameter.name)
+			}
+		case "integer":
+			number, ok := value.(float64)
+			if !ok || number < 1 || number != float64(int(number)) {
+				return fmt.Errorf("%s must be a positive integer", parameter.name)
+			}
+		}
+	}
+	return nil
+}
+
+func stringArgument(args map[string]any, name string) string {
+	text, _ := args[name].(string)
+	return strings.TrimSpace(text)
+}
+
+func (m *MCPServer) parentSession() string {
+	if m.ParentEnv != "" {
+		return m.ParentEnv
+	}
+	parent, _ := m.lookupEnv("RELAJO_SESSION")
+	return parent
+}
+
+func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, error) {
+	if _, ok := m.lookupEnv("RELAJO_ALLOW_BYPASS"); ok {
+		return "", fmt.Errorf("RELAJO_ALLOW_BYPASS is refused; set allow_bypass = true in %s", m.Config.Path)
+	}
+	tierName := cmp.Or(stringArgument(args, "tier"), TierCheap)
+	tier, err := m.Config.LookupTier(tierName)
+	if err != nil {
+		return "", err
+	}
+	effort, err := ValidateEffort(tier.Effort)
+	if err != nil {
+		return "", fmt.Errorf("tier %q has invalid effort in %s: %w", tierName, m.Config.Path, err)
+	}
+	spawner := Spawner{
+		Store:           m.Store,
+		Config:          m.Config,
+		DBPath:          m.DBPath,
+		Namespace:       m.Namespace,
+		RelBinary:       m.RelBinary,
+		ParentSessionID: m.parentSession(),
+		SSHRunner:       m.SSHRunner,
+	}
+	route, err := spawner.Route(ctx, cmp.Or(stringArgument(args, "capability"), tier.Capability), stringArgument(args, "host"))
+	if err != nil {
+		return "", fmt.Errorf("tier %q: %w", tierName, err)
+	}
+	cwd := stringArgument(args, "cwd")
+	if cwd != "" && !route.Remote {
+		if cwd, err = ResolveWorkDir(cwd); err != nil {
+			return "", err
+		}
+	}
+	result, err := spawner.Spawn(ctx, SpawnRequest{
+		Task:    stringArgument(args, "task"),
+		Harness: tier.Harness,
+		Model:   tier.Model,
+		Effort:  effort,
+		Tier:    tierName,
+		Cwd:     cwd,
+		Route:   route,
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.Text(), nil
+}
+
+func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, error) {
+	id := stringArgument(args, "id")
+	if _, err := m.Store.ReapExpiredLeases(ctx); err != nil {
+		return "", err
+	}
+	job, err := m.Store.GetJob(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		sess, err := m.Store.GetSession(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("job or session %q not found", id)
+		}
+		if err != nil {
+			return "", err
+		}
+		text := m.describeSession(ctx, sess)
+		if sess.JobID != "" {
+			if job, err := m.Store.GetJob(ctx, sess.JobID); err == nil {
+				text += "\n" + describeJob(job)
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+		}
+		if sess.Summary != "" {
+			text += "\nsummary:\n" + sess.Summary
+		}
+		return text, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var pollProblem string
+	if job.Host != "" && (job.Status == JobStatusQueued || job.Status == JobStatusRunning) {
+		if job, pollProblem, err = m.pollRemoteJob(ctx, job); err != nil {
+			return "", err
+		}
+	}
+	sessions, err := m.Store.ListJobSessions(ctx, job.ID)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, sess := range sessions {
+		lines = append(lines, m.describeSession(ctx, sess))
+	}
+	if len(sessions) == 0 {
+		lines = append(lines, "last_action=unknown")
+	}
+	if pollProblem != "" {
+		lines = append(lines, "remote_poll_error="+pollProblem)
+	}
+	return strings.Join(append(lines, describeJob(job)), "\n"), nil
+}
+
+func (m *MCPServer) pollRemoteJob(ctx context.Context, job Job) (Job, string, error) {
+	host, ok := m.Config.Hosts[job.Host]
+	if !ok {
+		return job, fmt.Sprintf("host %q is not configured", job.Host), nil
+	}
+	states, err := PollRemoteHostJobs(ctx, m.SSHRunner, host)
+	if err != nil {
+		return job, err.Error(), nil
+	}
+	state, ok := states[job.ID]
+	if !ok {
+		return job, "", nil
+	}
+	if err := m.Store.UpdateRemoteJob(ctx, job.ID, state); err != nil {
+		return job, "", err
+	}
+	updated, err := m.Store.GetJob(ctx, job.ID)
+	return updated, "", err
+}
+
+func describeJob(job Job) string {
+	text := fmt.Sprintf("job=%s status=%s tier=%s capability=%s cwd=%s", job.ID, job.Status, job.Tier, job.Capability, job.Cwd)
+	if job.Host != "" {
+		text += " host=" + job.Host
+	}
+	if job.ExitCode.Valid {
+		text += fmt.Sprintf(" exit_code=%d", job.ExitCode.Int64)
+	}
+	if job.Status == JobStatusQueued && job.WaitReason != "" {
+		text += fmt.Sprintf(" reason=%q", job.WaitReason)
+	}
+	if job.Result != "" {
+		text += "\nresult:\n" + job.Result
+	}
+	return text
+}
+
+func (m *MCPServer) describeSession(ctx context.Context, sess Session) string {
+	view := ViewSession(ctx, m.Store, sess, time.Now())
+	text := fmt.Sprintf("session=%s harness=%s session_state=%s host=%s cwd=%s last_action=%s",
+		sess.ID, sess.Harness, cmp.Or(view.State, "unknown"), sess.Host, sess.Cwd, cmp.Or(view.LastAction, "unknown"))
+	if view.LastEntryAt > 0 {
+		text += " time=" + time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
+	}
+	return text
+}
+
+func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, error) {
+	result, err := SendPeerMessage(ctx, m.Store, m.Config, PeerMessageOptions{
+		DBPath:    m.DBPath,
+		Sender:    m.parentSession(),
+		Target:    stringArgument(args, "session"),
+		Body:      stringArgument(args, "message"),
+		SSHRunner: m.SSHRunner,
+		Now:       time.Now(),
+	})
+	if err != nil {
+		return "", err
+	}
+	text := result.Message.ID
+	if result.TargetSession.Harness == HarnessCodex && !result.Remote {
+		text += "\nwarning: codex has no message delivery yet"
+	}
+	return text, nil
+}
+
+func lastSeen(sess Session) int64 {
+	return max(sess.LastActivityAt, sess.LastEntryAt, sess.StartedAt, sess.CreatedAt)
+}
+
+func (m *MCPServer) sessions(ctx context.Context, args map[string]any) (string, error) {
+	var sessions []Session
+	var err error
+	if query := stringArgument(args, "query"); query != "" {
+		sessions, err = m.Store.SearchSessionsFTS(ctx, query)
+	} else {
+		sessions, err = m.Store.ListSessions(ctx, "")
+	}
+	if err != nil {
+		return "", err
+	}
+	slices.SortStableFunc(sessions, func(a, b Session) int { return cmp.Compare(lastSeen(b), lastSeen(a)) })
+	limit := defaultSessionsLimit
+	if requested, ok := args["limit"].(float64); ok {
+		limit = int(requested)
+	}
+	if len(sessions) == 0 {
+		return "no sessions found", nil
+	}
+	var lines []string
+	for _, sess := range sessions[:min(limit, len(sessions))] {
+		prompt := []rune(strings.Join(strings.Fields(sess.FirstPrompt), " "))
+		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s prompt=%q",
+			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, string(prompt[:min(len(prompt), promptPreviewRunes)])))
+	}
+	return strings.Join(lines, "\n"), nil
+}

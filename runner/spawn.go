@@ -1,0 +1,252 @@
+package runner
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+const (
+	DefaultLocalCapability = "local"
+	JobEnvKey              = "RELAJO_JOB"
+	executorLogSuffix      = ".executor.log"
+)
+
+type Spawner struct {
+	Store           *Store
+	Config          Config
+	DBPath          string
+	Namespace       string
+	RelBinary       string
+	ParentSessionID string
+	SSHRunner       SSHRunner
+}
+
+type Route struct {
+	Capability string
+	Remote     bool
+	Host       HostConfig
+}
+
+type SpawnRequest struct {
+	Task    string
+	Harness string
+	Model   string
+	Effort  string
+	Tier    string
+	Cwd     string
+	Route   Route
+}
+
+type SpawnResult struct {
+	JobID             string
+	Host              string
+	Depth             int
+	WarnDepth         int
+	WarnDepthExceeded bool
+}
+
+func (r SpawnResult) Text() string {
+	if r.WarnDepthExceeded {
+		return fmt.Sprintf("%s\nwarning: spawn depth %d exceeds warn_depth %d", r.JobID, r.Depth, r.WarnDepth)
+	}
+	return r.JobID
+}
+
+func (c Config) TierNames() []string {
+	return slices.Sorted(maps.Keys(c.Tiers))
+}
+
+func (c Config) LookupTier(name string) (Tier, error) {
+	tier, ok := c.Tiers[name]
+	if !ok {
+		return Tier{}, fmt.Errorf("unknown tier %q: add a [tiers.%s] table to %s (defined tiers: %s)",
+			name, name, c.Path, strings.Join(c.TierNames(), ", "))
+	}
+	if !ValidHarness(tier.Harness) {
+		return Tier{}, fmt.Errorf("tier %q has invalid or missing harness in %s", name, c.Path)
+	}
+	return tier, nil
+}
+
+func ResolveWorkDir(cwd string) (string, error) {
+	absolute, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("cwd %q: %w", cwd, err)
+	}
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return "", fmt.Errorf("cwd %q is not usable: %w", cwd, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("cwd %q is not a directory", cwd)
+	}
+	return absolute, nil
+}
+
+func (s Spawner) Route(ctx context.Context, capability, host string) (Route, error) {
+	route := Route{Capability: capability}
+	if route.Capability == "" {
+		route.Capability = DefaultLocalCapability
+	}
+	localName, err := os.Hostname()
+	if err != nil {
+		return Route{}, err
+	}
+	if host != "" && host != localName {
+		configured, ok := s.Config.Hosts[host]
+		if !ok || configured.SSH == "" {
+			return Route{}, fmt.Errorf("host %q is not configured with ssh in %s", host, s.Config.Path)
+		}
+		configured.Name = host
+		route.Remote, route.Host = true, configured
+		return route, nil
+	}
+	_, err = s.Store.GetLocalCapability(ctx, route.Capability)
+	switch {
+	case err == nil:
+		return route, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return Route{}, err
+	case route.Capability == DefaultLocalCapability:
+		return route, s.Store.EnsureDefaultCapability(ctx)
+	}
+	if host == "" {
+		if found, ok := FindHostForCapability(s.Config, route.Capability); ok {
+			route.Remote, route.Host = true, found
+			return route, nil
+		}
+	}
+	return Route{}, fmt.Errorf("capability %q is not registered on this machine or any configured host", route.Capability)
+}
+
+func (s *Store) EnsureDefaultCapability(ctx context.Context) error {
+	_, err := s.GetLocalCapability(ctx, DefaultLocalCapability)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.AddCapability(ctx, DefaultLocalCapability, runtime.NumCPU())
+	}
+	return err
+}
+
+func (s Spawner) relBinary() (string, error) {
+	if s.RelBinary != "" {
+		return s.RelBinary, nil
+	}
+	return os.Executable()
+}
+
+func (s Spawner) depth(ctx context.Context) (int, error) {
+	if s.ParentSessionID == "" {
+		return 0, nil
+	}
+	parent, err := s.Store.GetSession(ctx, s.ParentSessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 1, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return parent.Depth + 1, nil
+}
+
+func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, error) {
+	depth, err := s.depth(ctx)
+	if err != nil {
+		return SpawnResult{}, err
+	}
+	warnDepth := s.Config.WarnDepth
+	if warnDepth < 0 {
+		warnDepth = DefaultWarnDepth
+	}
+	result := SpawnResult{Depth: depth, WarnDepth: warnDepth, WarnDepthExceeded: depth > warnDepth}
+
+	namespace := s.Namespace
+	if namespace == "" {
+		namespace = DefaultNamespace
+	}
+	relBin, err := s.relBinary()
+	if err != nil {
+		return SpawnResult{}, err
+	}
+	dbPath := s.DBPath
+	if dbPath != "" {
+		if dbPath, err = filepath.Abs(dbPath); err != nil {
+			return SpawnResult{}, err
+		}
+	}
+
+	command := []string{relBin}
+	if req.Route.Remote {
+		command = []string{"rel"}
+	} else if dbPath != "" {
+		command = append(command, "--db", dbPath)
+	}
+	command = append(command, "--namespace", namespace, "session", "start", req.Harness)
+	if req.Effort != "" {
+		command = append(command, "--effort", req.Effort)
+	}
+	if req.Model != "" {
+		command = append(command, "--model", req.Model)
+	}
+	command = append(command, "--", req.Task)
+
+	params := AddJobParams{
+		Namespace:         namespace,
+		Capability:        req.Route.Capability,
+		Command:           command,
+		Cwd:               req.Cwd,
+		ParentSessionID:   s.ParentSessionID,
+		Tier:              req.Tier,
+		Depth:             depth,
+		WarnDepthExceeded: result.WarnDepthExceeded,
+	}
+	if req.Route.Remote {
+		remoteID, err := DispatchRemoteJob(ctx, s.SSHRunner, req.Route.Host, RemoteJobParams{
+			Namespace:  namespace,
+			Capability: req.Route.Capability,
+			Command:    command,
+			Cwd:        req.Cwd,
+			Tier:       req.Tier,
+			Depth:      depth,
+		})
+		if err != nil {
+			return SpawnResult{}, err
+		}
+		params.ID = remoteID
+		params.Host = req.Route.Host.Name
+		result.Host = req.Route.Host.Name
+	}
+
+	job, err := s.Store.AddJob(ctx, params)
+	if err != nil {
+		return SpawnResult{}, err
+	}
+	result.JobID = job.ID
+	if req.Route.Remote || dbPath == "" {
+		return result, nil
+	}
+	if err := ensureExecutor(relBin, dbPath, job.ID); err != nil {
+		return SpawnResult{}, fmt.Errorf("job %s is queued but no executor could be started: %w", job.ID, err)
+	}
+	return result, nil
+}
+
+func ensureExecutor(relBin, dbPath, jobID string) (err error) {
+	running, err := ServeRunning(dbPath)
+	if err != nil || running {
+		return err
+	}
+	log, err := os.OpenFile(dbPath+executorLogSuffix, os.O_CREATE|os.O_WRONLY|os.O_APPEND, privateFileMode)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, log.Close()) }()
+	return startDetached(relBin, []string{"--db", dbPath, "job", "run", jobID}, log)
+}

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -447,22 +446,5 @@ func SpawnBackgroundSummarize(relBin, dbPath, sessionID string, trigger ...strin
 	if len(trigger) > 0 && trigger[0] != "" {
 		args = append(args, "--trigger", trigger[0])
 	}
-	cmd := exec.Command(relBin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if err != nil {
-		return err
-	}
-	cmd.Stdin = devNull
-	cmd.Stdout = devNull
-	cmd.Stderr = devNull
-	startErr := cmd.Start()
-	_ = devNull.Close()
-	if startErr != nil {
-		return startErr
-	}
-	if cmd.Process != nil {
-		_ = cmd.Process.Release()
-	}
-	return nil
+	return startDetached(relBin, args, nil)
 }

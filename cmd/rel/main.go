@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +23,8 @@ import (
 )
 
 var version = "dev"
+
+const executorPollInterval = time.Second
 
 const rootDescription = `rel is a local-first tool for running, delegating and tracking AI agent
 sessions across harnesses (Claude Code, Codex, Antigravity) and your own
@@ -296,6 +300,12 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return err
 			}
 
+			if capName == runner.DefaultLocalCapability {
+				if err := store.EnsureDefaultCapability(cmd.Context()); err != nil {
+					return opts.fail("job", err.Error())
+				}
+			}
+
 			params := runner.AddJobParams{
 				Namespace:       opts.namespace,
 				Capability:      capName,
@@ -465,7 +475,27 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd)
+	runCmd := &cobra.Command{
+		Use:    "run <id>",
+		Short:  "Execute one queued job without a background service",
+		Args:   cobra.ExactArgs(1),
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, dbPath, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(args[0], err.Error())
+			}
+			defer store.Close()
+			srv := &runner.Server{Store: store, Config: cfg, PollInterval: executorPollInterval}
+			report := func(err error) { fmt.Fprintf(opts.errOut, "%s:0:0: error: %v\n", args[0], err) }
+			if err := srv.RunQueuedJob(cmd.Context(), dbPath, args[0], report); err != nil {
+				return opts.fail(args[0], err.Error())
+			}
+			return nil
+		},
+	}
+
+	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, runCmd)
 	return jc
 }
 
@@ -563,34 +593,8 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			now := time.Now()
 			r := opts.report(opts.out)
 			for _, s := range sessions {
-				transcript := s.Transcript
-				if transcript == "" {
-					if found := runner.FindTranscript(s.Harness, s.ID); found != "" {
-						transcript = found
-						_ = store.UpdateSessionTranscript(cmd.Context(), s.ID, found)
-					}
-				}
-				state := s.State
-				lastAction := s.LastAction
-				lastEntryAt := s.LastEntryAt
-				hasSuccess := false
-				if transcript != "" {
-					if sum, parseErr := runner.ParseTranscript(s.Harness, transcript, now, s.StuckClearedCount, s.State == runner.StateStuck); parseErr == nil {
-						state = sum.State
-						lastAction = sum.LastAction
-						if !sum.LastEntryAt.IsZero() {
-							lastEntryAt = sum.LastEntryAt.Unix()
-						}
-						hasSuccess = sum.HasSuccessfulToolResult
-					}
-				}
-				if s.StartedByRel && runner.SessionProcessExited(s) {
-					if hasSuccess {
-						state = runner.StateEnded
-					} else {
-						state = runner.StateGaveUp
-					}
-				}
+				view := runner.ViewSession(cmd.Context(), store, s, now)
+				state, lastAction, lastEntryAt := view.State, view.LastAction, view.LastEntryAt
 				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d", s.Harness, s.Namespace, s.Host, state, s.StartedAt)
 				if lastAction != "" {
 					msg += " last_action=" + lastAction
@@ -745,7 +749,8 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model)")
 	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
-	var startModel, startEffort, startPermMode string
+	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
+	var startBackground bool
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
@@ -771,6 +776,58 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			}
 			if !runner.ValidHarness(h) {
 				return opts.fail(h, fmt.Sprintf("unsupported harness %q", h))
+			}
+			var tier runner.Tier
+			if startTier != "" {
+				if tier, err = cfg.LookupTier(startTier); err != nil {
+					return opts.fail(h, err.Error())
+				}
+				if tier.Harness != h {
+					return opts.fail(h, fmt.Sprintf("tier %q uses harness %q, not %q", startTier, tier.Harness, h))
+				}
+				startModel = cmp.Or(startModel, tier.Model)
+				startEffort = cmp.Or(startEffort, tier.Effort)
+			}
+			if _, err := runner.ValidateEffort(startEffort); err != nil {
+				return opts.fail(h, err.Error())
+			}
+			workDir := startCwd
+			capability := cmp.Or(startCapability, tier.Capability)
+			var spawner runner.Spawner
+			var route runner.Route
+			routed := startBackground || capability != "" || startHost != ""
+			if routed && !startPrint {
+				_, dbPath, store, openErr := opts.openEnv()
+				if openErr != nil {
+					return opts.fail(h, openErr.Error())
+				}
+				defer store.Close()
+				parent, _ := os.LookupEnv("RELAJO_SESSION")
+				spawner = runner.Spawner{Store: store, Config: cfg, DBPath: dbPath, Namespace: opts.namespace, ParentSessionID: parent}
+				if route, err = spawner.Route(cmd.Context(), capability, startHost); err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
+			if workDir != "" && !route.Remote {
+				if workDir, err = runner.ResolveWorkDir(workDir); err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
+			if (startBackground || route.Remote) && !startPrint {
+				result, err := spawner.Spawn(cmd.Context(), runner.SpawnRequest{
+					Task:    prompt,
+					Harness: h,
+					Model:   startModel,
+					Effort:  startEffort,
+					Tier:    startTier,
+					Cwd:     workDir,
+					Route:   route,
+				})
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+				_, err = fmt.Fprintln(opts.out, result.Text())
+				return err
 			}
 			launch := runner.LaunchSelection{Model: startModel}
 			if startModel == "" {
@@ -806,7 +863,12 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 				_ = r.Flush()
 			}
 
-			cwd, _ := os.Getwd()
+			cwd := workDir
+			if cwd == "" {
+				if cwd, err = os.Getwd(); err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
 			if h == runner.HarnessClaude {
 				if err := runner.InstallClaudeHooks(cwd, "", opts.dbPath); err != nil {
 					return opts.fail(h, err.Error())
@@ -814,6 +876,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			}
 			host, _ := os.Hostname()
 			parentID, _ := os.LookupEnv("RELAJO_SESSION")
+			jobID, _ := os.LookupEnv(runner.JobEnvKey)
 			startedAt := time.Now().Unix()
 			recordedID := hc.Session
 
@@ -835,6 +898,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 					ID:              id,
 					Namespace:       opts.namespace,
 					Harness:         h,
+					JobID:           jobID,
 					Transcript:      runner.FindTranscript(h, id),
 					Model:           launch.Model,
 					ParentSessionID: parentID,
@@ -857,7 +921,11 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			}
 
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
-			execCmd.Env = append(os.Environ(), hc.Env...)
+			harnessEnv := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+				return strings.HasPrefix(entry, runner.JobEnvKey+"=")
+			})
+			execCmd.Env = append(harnessEnv, hc.Env...)
+			execCmd.Dir = cwd
 			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			execCmd.Stdin = os.Stdin
 			execCmd.Stderr = opts.errOut
@@ -973,6 +1041,11 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	startCmd.Flags().BoolVar(&startDangerSandbox, "dangerously-bypass-approvals-and-sandbox", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSkip, "dangerously-skip-permissions", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().StringVar(&startPermMode, "permission-mode", "", "refused when bypassPermissions")
+	startCmd.Flags().StringVar(&startCwd, "cwd", "", "working directory for the session")
+	startCmd.Flags().StringVar(&startCapability, "capability", "", "capability the session needs")
+	startCmd.Flags().StringVar(&startHost, "host", "", "configured host to run on")
+	startCmd.Flags().StringVar(&startTier, "tier", "", "tier supplying model, effort and capability")
+	startCmd.Flags().BoolVar(&startBackground, "background", false, "queue as a detached job and print its id")
 
 	baseCmd := &cobra.Command{
 		Use:   "base <session>",
@@ -1147,7 +1220,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 		Use:   "serve",
 		Short: "Run the rel job and wake daemon",
 		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (err error) {
 			lease, err := time.ParseDuration(leaseStr)
 			if err != nil || lease <= 0 {
 				return opts.fail("serve", fmt.Sprintf("invalid lease duration %q", leaseStr))
@@ -1156,7 +1229,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 			if err != nil || poll <= 0 {
 				return opts.fail("serve", fmt.Sprintf("invalid poll duration %q", pollStr))
 			}
-			cfg, _, store, err := opts.openEnv()
+			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("serve", err.Error())
 			}
@@ -1164,6 +1237,12 @@ func serveCmd(opts *appOpts) *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+
+			release, err := runner.HoldServeLock(dbPath)
+			if err != nil {
+				return opts.fail("serve", err.Error())
+			}
+			defer func() { err = errors.Join(err, release()) }()
 
 			srv := &runner.Server{
 				Store:         store,
@@ -1185,7 +1264,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 func mcpCmd(opts *appOpts) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
-		Short: "Run stdio MCP server exposing relajo_spawn",
+		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_message and relajo_sessions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, dbPath, store, err := opts.openEnv()

@@ -7,6 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,6 +20,8 @@ import (
 const (
 	summaryPass = "pass: "
 	summaryFail = "fail: "
+
+	alreadySetUp = "already set up"
 )
 
 type firstRunSetup struct {
@@ -24,6 +29,7 @@ type firstRunSetup struct {
 	report   *runner.Report
 	hostName string
 	dryRun   bool
+	service  bool
 	home     string
 	relBin   string
 	failures int
@@ -40,10 +46,10 @@ func (s *firstRunSetup) fail(path string, err error) {
 
 func initCmd(opts *appOpts) *cobra.Command {
 	var hostName string
-	var dryRun bool
+	var dryRun, noService bool
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Set up this machine: config, host probe, harness hooks and MCP, first session scan",
+		Short: "Set up this machine: config, host probe, harness hooks and MCP, background service, first session scan",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := os.UserHomeDir()
@@ -59,6 +65,7 @@ func initCmd(opts *appOpts) *cobra.Command {
 				report:   opts.report(opts.out),
 				hostName: hostName,
 				dryRun:   dryRun,
+				service:  !noService,
 				home:     home,
 				relBin:   relBin,
 			}
@@ -67,6 +74,7 @@ func initCmd(opts *appOpts) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report planned changes without modifying any file")
+	cmd.Flags().BoolVar(&noService, "no-service", false, "do not install the background service that runs queued jobs")
 	return cmd
 }
 
@@ -78,6 +86,9 @@ func (s *firstRunSetup) run(ctx context.Context) error {
 	}
 	for _, harness := range []string{runner.HarnessClaude, runner.HarnessCodex, runner.HarnessAgy} {
 		s.wireHarness(harness)
+	}
+	if s.service {
+		s.setUpService(ctx)
 	}
 	if s.dryRun {
 		found := len(runner.ScanTranscriptsInHome(s.home))
@@ -196,7 +207,7 @@ func (s *firstRunSetup) applyChange(plan func() (*runner.ConfigChange, error)) (
 		return "", err
 	}
 	if change == nil {
-		return "already set up", nil
+		return alreadySetUp, nil
 	}
 	if s.dryRun {
 		if change.NeedsBackup() {
@@ -232,4 +243,58 @@ func (s *firstRunSetup) scan(ctx context.Context) {
 		return
 	}
 	s.pass("scan", fmt.Sprintf("indexed=%d", indexed))
+}
+
+func (s *firstRunSetup) serviceSpec() (runner.ServiceSpec, error) {
+	dbPath := s.opts.dbPath
+	if dbPath != "" {
+		absolute, err := filepath.Abs(dbPath)
+		if err != nil {
+			return runner.ServiceSpec{}, err
+		}
+		dbPath = absolute
+	}
+	path, _ := os.LookupEnv("PATH")
+	return runner.ServiceSpec{GOOS: runtime.GOOS, Home: s.home, RelBin: s.relBin, DBPath: dbPath, Path: path, UID: os.Getuid()}, nil
+}
+
+func (s *firstRunSetup) setUpService(ctx context.Context) {
+	spec, err := s.serviceSpec()
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
+	outcome, err := s.applyChange(spec.Plan)
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
+	definition, err := spec.DefinitionPath()
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
+	message := fmt.Sprintf("%s: %s; %s", definition, outcome, spec.Summary())
+	if s.dryRun {
+		s.report.Note("service", message)
+		return
+	}
+	account, err := user.Current()
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
+	if filepath.Clean(account.HomeDir) != filepath.Clean(s.home) {
+		s.pass("service", message+"; not activated because HOME is not this account's home directory")
+		return
+	}
+	warnings, err := spec.Activate(ctx, runner.ExecCommandRunner{}, outcome != alreadySetUp)
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
+	for _, warning := range warnings {
+		s.report.Warning("service", warning)
+	}
+	s.pass("service", message+"; active")
 }

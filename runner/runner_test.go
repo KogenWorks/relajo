@@ -597,8 +597,11 @@ func TestMCPRelajoSpawn(t *testing.T) {
 	if _, isErr := mcp.CallSpawn(ctx, map[string]any{"task": "do it", "tier": "review"}); !isErr {
 		t.Fatal("missing tier table was not refused")
 	}
-	if msg, isErr := mcp.CallSpawn(ctx, map[string]any{"task": "do it", "extra": true}); !isErr || !strings.Contains(msg, cfg.Path) {
-		t.Fatalf("extra arg got (%q, %v), want refusal naming %q", msg, isErr, cfg.Path)
+	if msg, isErr := mcp.CallSpawn(ctx, map[string]any{"task": "do it", "extra": true}); !isErr || !strings.Contains(msg, `unknown argument "extra"`) || strings.Contains(msg, "bypass") {
+		t.Fatalf("extra arg got (%q, %v), want a plain unknown argument error", msg, isErr)
+	}
+	if msg, isErr := mcp.CallSpawn(ctx, map[string]any{"task": "do it", "permission_mode": "bypassPermissions"}); !isErr || !strings.Contains(msg, cfg.Path) {
+		t.Fatalf("bypass arg got (%q, %v), want refusal naming %q", msg, isErr, cfg.Path)
 	}
 
 	in := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"relajo_spawn","arguments":{"task":"build feature"}}}` + "\n"

@@ -21,13 +21,23 @@ It is at an early stage: expect rough edges and breaking changes.
    rel init
    ```
 
-   `rel init` writes a default `~/.config/relajo/config.toml` (an existing one is kept), probes this host, and for each harness found on `PATH` registers the Relajo MCP server. It also installs hooks for Claude Code and Antigravity; `rel` has no Codex hooks. A harness config file is backed up next to the original before it is changed. It then indexes existing sessions and prints a readiness summary. Running it again is safe.
+   `rel init` writes a default `~/.config/relajo/config.toml` (an existing one is kept), probes this host, and for each harness found on `PATH` registers the Relajo MCP server. It also installs hooks for Claude Code and Antigravity; `rel` has no Codex hooks. A harness config file is backed up next to the original before it is changed. It also installs a user-level background service that runs `rel serve` (a launchd agent on macOS, a systemd user unit on Linux), so queued jobs survive closed terminals, killed agents and reboots; `--no-service` skips it. The service is only activated when `HOME` is your account's home directory. It then indexes existing sessions and prints a readiness summary. Running it again is safe.
 
 3. Verify, then chat in your harness as you normally do.
 
    ```sh
    rel sessions list
    ```
+
+### Workers
+
+The MCP server gives agents four tools: `relajo_spawn`, `relajo_status`, `relajo_message` and `relajo_sessions`. A tier needs no `capability` to run on this machine. Without a running service, each spawned job gets its own detached executor. From a shell:
+
+```sh
+rel session start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
+```
+
+`--capability` and `--host` send the work to a configured remote host.
 
 ### More machines (optional)
 
