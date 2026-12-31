@@ -347,6 +347,7 @@ func SaveHostProbe(ctx context.Context, store *Store, cfg Config, snap HostSnaps
 
 type HeadroomDecision struct {
 	Allowed bool
+	Floor   string
 	Reason  string
 }
 
@@ -377,18 +378,21 @@ func CheckHostHeadroom(cfg Config, res HostResources, isHeavy bool) HeadroomDeci
 	if cfg.MinFreeDiskBytes > 0 && res.FreeDiskBytes < cfg.MinFreeDiskBytes {
 		return HeadroomDecision{
 			Allowed: false,
+			Floor:   "free disk",
 			Reason:  fmt.Sprintf("free disk %d bytes below floor %d bytes", res.FreeDiskBytes, cfg.MinFreeDiskBytes),
 		}
 	}
 	if cfg.MinFreeMemoryBytes > 0 && res.FreeMemoryBytes < cfg.MinFreeMemoryBytes {
 		return HeadroomDecision{
 			Allowed: false,
+			Floor:   "free memory",
 			Reason:  fmt.Sprintf("free memory %d bytes below floor %d bytes", res.FreeMemoryBytes, cfg.MinFreeMemoryBytes),
 		}
 	}
 	if cfg.MaxLocalModelMemoryBytes > 0 && res.LocalModelMemoryBytes > cfg.MaxLocalModelMemoryBytes {
 		return HeadroomDecision{
 			Allowed: false,
+			Floor:   "local model memory",
 			Reason:  fmt.Sprintf("local model memory %d bytes exceeds limit %d bytes", res.LocalModelMemoryBytes, cfg.MaxLocalModelMemoryBytes),
 		}
 	}

@@ -527,3 +527,77 @@ func TestSaveHostProbeKeepsCustomLimitsAndAppliesDeclaredOnes(t *testing.T) {
 		})
 	}
 }
+
+type sequenceResourceReader struct {
+	readings []HostResources
+	next     int
+}
+
+func (s *sequenceResourceReader) ReadResources(_ context.Context, _ string) (HostResources, error) {
+	res := s.readings[min(s.next, len(s.readings)-1)]
+	s.next++
+	return res, nil
+}
+
+func TestDispatchRecordsHeadroomWaitOnlyWhenViolatedFloorChanges(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	defer store.Close()
+	if err := store.AddCapability(ctx, "ollama", 1); err != nil {
+		t.Fatalf("AddCapability: %v", err)
+	}
+	job, err := store.AddJob(ctx, AddJobParams{Capability: "ollama", Command: []string{"true"}, Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("AddJob: %v", err)
+	}
+	reader := &sequenceResourceReader{}
+	for free := range int64(30) {
+		reader.readings = append(reader.readings, HostResources{FreeDiskBytes: 100 + free, FreeMemoryBytes: 1000})
+	}
+	for free := range int64(30) {
+		reader.readings = append(reader.readings, HostResources{FreeDiskBytes: 1000, FreeMemoryBytes: 100 + free})
+	}
+	reader.readings = append(reader.readings, HostResources{FreeDiskBytes: 1000, FreeMemoryBytes: 1000})
+	newServer := func() *Server {
+		return &Server{
+			Store:          store,
+			Config:         Config{MinFreeDiskBytes: 500, MinFreeMemoryBytes: 500},
+			Host:           "test-host",
+			AgyUsageRunner: stubAgyUsageRunner{},
+			ResourceReader: reader,
+		}
+	}
+	srv := newServer()
+	for range 60 {
+		if err := srv.Tick(ctx, nil); err != nil {
+			t.Fatalf("Tick: %v", err)
+		}
+	}
+	events, err := store.ListEvents(ctx, EventFilter{Kind: EventHeadroomRefusal})
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events got %d, want 2", len(events))
+	}
+	refusals, err := store.ListDispatchRefusals(ctx, "test-host")
+	if err != nil {
+		t.Fatalf("ListDispatchRefusals: %v", err)
+	}
+	if len(refusals) != 2 {
+		t.Fatalf("refusals got %d, want 2", len(refusals))
+	}
+	if err := newServer().Tick(ctx, nil); err != nil {
+		t.Fatalf("Tick after restart: %v", err)
+	}
+	got, err := store.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if got.Status != JobStatusFinished {
+		t.Fatalf("status got %q, want %q", got.Status, JobStatusFinished)
+	}
+}

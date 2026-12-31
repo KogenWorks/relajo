@@ -59,7 +59,7 @@ type Server struct {
 	AgyUsageRunner      AgyUsageRunner
 	ResourceReader      ResourceReader
 	Logger              *log.Logger
-	announcedWaits      map[string]bool
+	waitCauses          map[string]string
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
 	lastUsagePoll       time.Time
@@ -144,18 +144,43 @@ func (s *Server) logf(format string, args ...any) {
 	}
 }
 
-func (s *Server) holdQueuedJob(ctx context.Context, job Job, reason string) {
+func (s *Server) holdQueuedJob(ctx context.Context, job Job, cause, reason string) (reasonChanged bool) {
+	if job.WaitReason != "" && s.waitCauses[job.ID] == cause {
+		return false
+	}
 	if err := s.Store.SetJobWaitReason(ctx, job.ID, reason); err != nil {
 		s.logf("job %s: record wait reason: %v", job.ID, err)
+		return false
 	}
-	if s.announcedWaits[job.ID] {
+	if s.waitCauses == nil {
+		s.waitCauses = map[string]string{}
+	}
+	s.waitCauses[job.ID] = cause
+	s.logf("job %s waiting: %s", job.ID, reason)
+	return job.WaitReason != reason
+}
+
+func (s *Server) refuseForHeadroom(ctx context.Context, job Job, host, cause, reason string, now time.Time) {
+	if !s.holdQueuedJob(ctx, job, cause, reason) {
 		return
 	}
-	if s.announcedWaits == nil {
-		s.announcedWaits = map[string]bool{}
-	}
-	s.announcedWaits[job.ID] = true
-	s.logf("job %s waiting: %s", job.ID, reason)
+	_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
+		Host:       host,
+		JobID:      job.ID,
+		Capability: job.Capability,
+		Reason:     reason,
+		CreatedAt:  now.Unix(),
+	})
+	_, _ = s.Store.RecordEvent(ctx, Event{
+		Namespace: job.Namespace,
+		JobID:     job.ID,
+		SessionID: job.SessionID,
+		Tier:      job.Tier,
+		Kind:      EventHeadroomRefusal,
+		Reason:    reason,
+		Detail:    map[string]any{"host": host, "capability": job.Capability},
+		CreatedAt: now.Unix(),
+	})
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -236,46 +261,12 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				res, resErr := s.resourceReader().ReadResources(ctx, candidate.Cwd)
 				if resErr != nil {
 					reason := fmt.Sprintf("unable to read live host resources: %v", resErr)
-					s.holdQueuedJob(ctx, candidate, reason)
-					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
-						Host:       hostName,
-						JobID:      candidate.ID,
-						Capability: candidate.Capability,
-						Reason:     reason,
-						CreatedAt:  now.Unix(),
-					})
-					_, _ = s.Store.RecordEvent(ctx, Event{
-						Namespace: candidate.Namespace,
-						JobID:     candidate.ID,
-						SessionID: candidate.SessionID,
-						Tier:      candidate.Tier,
-						Kind:      EventHeadroomRefusal,
-						Reason:    reason,
-						Detail:    map[string]any{"host": hostName, "capability": candidate.Capability},
-						CreatedAt: now.Unix(),
-					})
+					s.refuseForHeadroom(ctx, candidate, hostName, reason, reason, now)
 					continue
 				}
 				dec := CheckHostHeadroom(s.Config, res, true)
 				if !dec.Allowed {
-					s.holdQueuedJob(ctx, candidate, dec.Reason)
-					_ = s.Store.RecordDispatchRefusal(ctx, DispatchRefusal{
-						Host:       hostName,
-						JobID:      candidate.ID,
-						Capability: candidate.Capability,
-						Reason:     dec.Reason,
-						CreatedAt:  now.Unix(),
-					})
-					_, _ = s.Store.RecordEvent(ctx, Event{
-						Namespace: candidate.Namespace,
-						JobID:     candidate.ID,
-						SessionID: candidate.SessionID,
-						Tier:      candidate.Tier,
-						Kind:      EventHeadroomRefusal,
-						Reason:    dec.Reason,
-						Detail:    map[string]any{"host": hostName, "capability": candidate.Capability},
-						CreatedAt: now.Unix(),
-					})
+					s.refuseForHeadroom(ctx, candidate, hostName, dec.Floor, dec.Reason, now)
 					continue
 				}
 			}
@@ -284,17 +275,18 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			if harness != "" {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
-					s.holdQueuedJob(ctx, candidate, dec.WaitReason)
-					_, _ = s.Store.RecordEvent(ctx, Event{
-						Namespace: candidate.Namespace,
-						JobID:     candidate.ID,
-						SessionID: candidate.SessionID,
-						Harness:   harness,
-						Tier:      candidate.Tier,
-						Kind:      EventMeterWait,
-						Reason:    dec.WaitReason,
-						CreatedAt: now.Unix(),
-					})
+					if s.holdQueuedJob(ctx, candidate, dec.WaitReason, dec.WaitReason) {
+						_, _ = s.Store.RecordEvent(ctx, Event{
+							Namespace: candidate.Namespace,
+							JobID:     candidate.ID,
+							SessionID: candidate.SessionID,
+							Harness:   harness,
+							Tier:      candidate.Tier,
+							Kind:      EventMeterWait,
+							Reason:    dec.WaitReason,
+							CreatedAt: now.Unix(),
+						})
+					}
 					continue
 				}
 				account = dec.Account.Name
@@ -309,11 +301,11 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 					return err
 				}
 				if reason != "" {
-					s.holdQueuedJob(ctx, candidate, reason)
+					s.holdQueuedJob(ctx, candidate, reason, reason)
 				}
 				continue
 			}
-			delete(s.announcedWaits, job.ID)
+			delete(s.waitCauses, job.ID)
 			s.logf("job %s dispatched capability=%s tier=%s", job.ID, job.Capability, job.Tier)
 			if wg != nil {
 				wg.Add(1)
@@ -593,7 +585,7 @@ func (s *Server) PollRemoteHosts(ctx context.Context) error {
 func (s *Server) holdRemoteJobs(ctx context.Context, jobs []Job, reason string) {
 	for _, job := range jobs {
 		if job.Status == JobStatusQueued {
-			s.holdQueuedJob(ctx, job, reason)
+			s.holdQueuedJob(ctx, job, reason, reason)
 		}
 	}
 }
@@ -604,7 +596,7 @@ func (s *Server) updateRemoteJob(ctx context.Context, job Job, state RemoteJobSt
 		return
 	}
 	if state.Status == JobStatusQueued && state.WaitReason != "" {
-		s.holdQueuedJob(ctx, job, state.WaitReason)
+		s.holdQueuedJob(ctx, job, state.WaitReason, state.WaitReason)
 	}
 	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
 		job.Status, job.Result = state.Status, state.Result

@@ -42,6 +42,11 @@ Feature: Worker run lifecycle
     When the runner tries to dispatch the job
     Then the job stays queued with a wait reason naming the capability
 
+  Scenario: A wait is recorded when its cause changes, not on every tick
+    Given a queued local job held back by a quota floor or a host headroom floor
+    When the runner tries to dispatch the job many times
+    Then one wait event is recorded until the account reset or the violated floor changes
+
   Scenario: A queued job is stopped by its id
     Given a queued job
     When it is stopped with the job command or the stop tool
