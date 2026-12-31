@@ -16,6 +16,8 @@ commands:
       run: 'CGO_ENABLED=1 go test -race ./...'
     - name: release-config
       run: '.bin/goreleaser check'
+    - name: spec
+      run: 'sh spec/check.sh'
   acceptance:
     run: 'NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require ''features/steps/*.js'' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"'
     steps_dir: 'features/steps'

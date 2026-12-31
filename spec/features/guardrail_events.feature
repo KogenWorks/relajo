@@ -1,0 +1,42 @@
+Feature: Guardrail events
+
+  Scenario: A force push is denied
+    Given a session without an override for the command
+    When the session runs "git push --force"
+    Then the command is denied
+    And a "guard_denial" event is recorded
+
+  Scenario: An owner override lets a destructive command pass the destructive rule
+    Given a valid override for the exact command "git push --force # direct"
+    When a session runs that command
+    Then a "guard_override" event is recorded
+    And the command is allowed
+
+  Scenario Outline: A worker command is denied
+    Given a worker session
+    When it runs "<command>"
+    Then the command is denied
+    And a "guard_denial" event is recorded
+
+    Examples:
+      | command      |
+      | sleep 60     |
+      | codex exec x |
+
+  Scenario: A coordinator shell command needs the direct tag
+    Given a session that is not a worker
+    When it runs "ls" without "# direct"
+    Then the command is denied
+    And a "guard_denial" event is recorded
+
+  Scenario: Large tool output is spooled
+    Given a tool output larger than the spool threshold
+    When the post tool use hook handles it
+    Then the output is saved unchanged to a file
+    And an "output_spool" event is recorded
+
+  Scenario: A stuck worker is reported to its parent once
+    Given a worker session with a parent that is stuck
+    When the runner checks running workers twice
+    Then the parent receives one "stuck" message
+    And one "stuck_detected" event is recorded
