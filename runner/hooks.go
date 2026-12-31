@@ -49,6 +49,7 @@ type HookInput struct {
 	CostUSD          *float64       `json:"cost_usd,omitempty"`
 	Usage            *TokenUsage    `json:"usage,omitempty"`
 	CamelCase        bool           `json:"-"`
+	AgentID          string         `json:"agent_id,omitempty"`
 }
 
 func (in HookInput) ReportedUsage() TokenUsage {
@@ -330,7 +331,17 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 			Detail:    detail,
 		})
 	}
-	if rule, reason, destructive := CommandIsDestructiveRepo(cmd); destructive {
+	rule, reason, destructive := CommandIsDestructiveRepo(cmd)
+	if !destructive && role == RoleCoordinator {
+		if hardRule, hardReason, blocked := coordinatorHardBlock(cmd); blocked {
+			if hardRule == GuardRuleSpawnAgentDirect || hardRule == GuardRuleWorkerSleepLoop {
+				logGuardEvent(EventGuardDenial, hardRule, hardReason, nil)
+				return denyPreToolUse(hardReason)
+			}
+			rule, reason, destructive = hardRule, hardReason, true
+		}
+	}
+	if destructive {
 		if store != nil {
 			if ov, found, err := store.FindValidGuardOverride(ctx, cmd, store.nowTime()); err == nil && found {
 				logGuardEvent(EventGuardOverride, rule, reason, map[string]any{
@@ -354,7 +365,7 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, nil)
 		return denyPreToolUse(reason)
 	}
-	if role == "coordinator" && !strings.Contains(cmd, "# direct") {
+	if role == RoleCoordinator && !strings.Contains(cmd, "# direct") && !coordinatorRoutineCommand(cmd) {
 		reason := "refused: coordinator shell command requires # direct tag or delegate via relajo_spawn"
 		logGuardEvent(EventGuardDenial, GuardRuleCoordinatorDirect, reason, nil)
 		return denyPreToolUse(reason)

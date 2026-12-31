@@ -1254,6 +1254,26 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 			}
 			envSession := os.Getenv("RELAJO_SESSION")
+			detectRole := func() string {
+				headless, err := runner.HarnessProcessIsHeadless(cmd.Context(), os.Getppid())
+				if err != nil {
+					fmt.Fprintf(opts.errOut, "rel hook: cannot inspect parent processes: %v\n", err)
+				}
+				role, err := runner.SessionRole(in, runner.OriginSignals{
+					Role:            os.Getenv("RELAJO_ROLE"),
+					Entrypoint:      os.Getenv("CLAUDE_CODE_ENTRYPOINT"),
+					HeadlessProcess: headless,
+				})
+				if err != nil {
+					fmt.Fprintf(opts.errOut, "rel hook: cannot read session origin: %v\n", err)
+				}
+				return role
+			}
+			classify := func(store *runner.Store) {
+				if runner.SessionNeedsKind(cmd.Context(), store, in, envSession) {
+					in.Kind = runner.KindForRole(detectRole())
+				}
+			}
 			switch event {
 			case runner.HookSessionStart:
 				cfg, _, store, err := opts.openEnv()
@@ -1261,6 +1281,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
+				classify(store)
 				if err := runner.HandleSessionStart(cmd.Context(), store, in, envSession); err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1309,11 +1330,12 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				if _, _, opened, openErr := opts.openEnv(); openErr == nil {
 					preStore = opened
 					defer preStore.Close()
+					classify(preStore)
 					if sessID := in.EffectiveSessionID(envSession); sessID != "" {
 						_ = runner.RecordHookSessionActivity(cmd.Context(), preStore, in, envSession, false, true)
 					}
 				}
-				out, err := runner.HandlePreToolUseWithStore(cmd.Context(), preStore, in, os.Getenv("RELAJO_ROLE"), opts.namespace)
+				out, err := runner.HandlePreToolUseWithStore(cmd.Context(), preStore, in, detectRole(), opts.namespace)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1360,6 +1382,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
+				classify(store)
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				out, err := runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "UserPromptSubmit", in, envSession)
 				if err != nil {
@@ -1376,6 +1399,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				defer store.Close()
+				classify(store)
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				var out []byte
 				if in.CamelCase {

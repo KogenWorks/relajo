@@ -69,7 +69,7 @@ func TestCLIHookInstallAndPreToolUse(t *testing.T) {
 	}
 
 	t.Setenv("RELAJO_ROLE", "coordinator")
-	code, stdout, stderr := runWithStdin(t, `{"tool_name":"Bash","tool_input":{"command":"ls"}}`, []string{"hook", "run", "pre-tool-use"})
+	code, stdout, stderr := runWithStdin(t, `{"tool_name":"Bash","tool_input":{"command":"make deploy"}}`, []string{"hook", "run", "pre-tool-use"})
 	if code != 0 || !strings.Contains(stdout, `"deny"`) {
 		t.Fatalf("coordinator without tag: code=%d out=%q err=%q", code, stdout, stderr)
 	}

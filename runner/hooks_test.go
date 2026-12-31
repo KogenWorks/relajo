@@ -75,7 +75,22 @@ func TestHandlePreToolUse(t *testing.T) {
 		wantDeny bool
 		wantText string
 	}{
-		{"coordinator without tag refused", "coordinator", "Bash", "ls -la", true, "# direct"},
+		{"coordinator without tag refused", "coordinator", "Bash", "make deploy", true, "# direct"},
+		{"coordinator routine read allowed", "coordinator", "Bash", "ls -la", false, ""},
+		{"coordinator routine chain allowed", "coordinator", "Bash", "git status && go test ./... 2>&1 | tail -5", false, ""},
+		{"coordinator own command allowed", "coordinator", "Bash", "rel session start claude -- 'fix it'", false, ""},
+		{"coordinator redirect to file refused", "coordinator", "Bash", "echo x > main.go", true, "# direct"},
+		{"coordinator substitution refused", "coordinator", "Bash", "echo \"$(rm -rf build)\"", true, "# direct"},
+		{"coordinator background refused", "coordinator", "Bash", "ls & rm -rf build", true, "# direct"},
+		{"coordinator quote in comment refused", "coordinator", "Bash", "ls # '\nrm -rf build", true, "# direct"},
+		{"coordinator find delete refused", "coordinator", "Bash", "find . -delete", true, "# direct"},
+		{"coordinator git pager config refused", "coordinator", "Bash", "git -c core.pager=x log", true, "# direct"},
+		{"coordinator hard reset refused", "coordinator", "Bash", "git reset --hard HEAD~1 # direct", true, "destructive"},
+		{"coordinator wrapped launch refused", "coordinator", "Bash", "nohup claude -p hi & # direct", true, "relajo_spawn"},
+		{"coordinator shell launch refused", "coordinator", "Bash", "bash -c 'claude -p hi' # direct", true, "relajo_spawn"},
+		{"coordinator prompt launch refused", "coordinator", "Bash", "claude 'fix it' # direct", true, "relajo_spawn"},
+		{"coordinator agy print refused", "coordinator", "Bash", "agy --print hi # direct", true, "relajo_spawn"},
+		{"worker hard reset allowed", "worker", "Bash", "git reset --hard", false, ""},
 		{"coordinator with tag allowed", "coordinator", "Bash", "ls -la # direct", false, ""},
 		{"interactive without tag allowed", "", "Bash", "ls -la", false, ""},
 		{"worker without tag allowed", "worker", "Bash", "ls -la", false, ""},

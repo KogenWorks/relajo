@@ -25,9 +25,30 @@ Feature: Guardrail events
 
   Scenario: A coordinator shell command needs the direct tag
     Given a session opted into coordinator mode
-    When it runs "ls" without "# direct"
+    When it runs "make deploy" without "# direct"
     Then the command is denied
     And a "guard_denial" event is recorded
+
+  Scenario: A coordinator runs routine commands without the direct tag
+    Given a session opted into coordinator mode
+    When it runs "git status && go test ./..." without "# direct"
+    Then the command is allowed
+
+  Scenario: A coordinator cannot bypass a hard block with the direct tag
+    Given a session opted into coordinator mode
+    When it runs "git reset --hard # direct"
+    Then the command is denied
+    And a "guard_denial" event is recorded
+
+  Scenario: A human interactive session is a coordinator by default
+    Given an interactive session started by a human without a configured role
+    When it runs "make deploy" without "# direct"
+    Then the command is denied
+
+  Scenario: A headless or subagent session is a worker
+    Given a session whose harness reports it as headless or as a subagent
+    When it runs "make deploy" without "# direct"
+    Then the command is allowed
 
   Scenario: Large tool output is spooled
     Given a tool output larger than the spool threshold
