@@ -10,6 +10,7 @@ import (
 )
 
 func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
+	setCheapClaudeHome(t)
 	dbPath := filepath.Join(t.TempDir(), "relajo.db")
 	binDir := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "claude.log")

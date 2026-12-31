@@ -26,6 +26,7 @@ func runSessionsCLI(t *testing.T, args ...string) (string, error) {
 }
 
 func TestSessionsCLIScanFindListRetryAndShow(t *testing.T) {
+	setCheapClaudeHome(t)
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "rel.db")

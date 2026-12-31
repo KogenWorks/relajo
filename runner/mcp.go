@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -123,12 +125,7 @@ func (m *MCPServer) handleRequest(ctx context.Context, req rpcRequest) rpcRespon
 								"type":        "string",
 								"description": "Prompt for the spawned worker",
 							},
-							"tier": map[string]any{
-								"type":        "string",
-								"enum":        []string{"local", "cheap", "review"},
-								"default":     "cheap",
-								"description": "Worker tier configured in ~/.config/relajo/config.toml",
-							},
+							"tier": m.tierSchema(),
 						},
 						"required":             []string{"task"},
 						"additionalProperties": false,
@@ -162,6 +159,22 @@ func (m *MCPServer) handleRequest(ctx context.Context, req rpcRequest) rpcRespon
 	return resp
 }
 
+func (m *MCPServer) tierNames() []string {
+	return slices.Sorted(maps.Keys(m.Config.Tiers))
+}
+
+func (m *MCPServer) tierSchema() map[string]any {
+	schema := map[string]any{
+		"type":        "string",
+		"default":     TierCheap,
+		"description": "Worker tier configured in ~/.config/relajo/config.toml",
+	}
+	if names := m.tierNames(); len(names) > 0 {
+		schema["enum"] = names
+	}
+	return schema
+}
+
 func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string, bool) {
 	if _, ok := m.lookupEnv("RELAJO_ALLOW_BYPASS"); ok {
 		return fmt.Sprintf("RELAJO_ALLOW_BYPASS is refused; set allow_bypass = true in %s", m.Config.Path), true
@@ -179,7 +192,7 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 	if !ok || strings.TrimSpace(task) == "" {
 		return "task must be a non-empty string", true
 	}
-	tierName := "cheap"
+	tierName := TierCheap
 	if tierRaw, exists := args["tier"]; exists && tierRaw != nil {
 		s, ok := tierRaw.(string)
 		if !ok {
@@ -189,12 +202,10 @@ func (m *MCPServer) CallSpawn(ctx context.Context, args map[string]any) (string,
 			tierName = strings.TrimSpace(s)
 		}
 	}
-	if tierName != "local" && tierName != "cheap" && tierName != "review" {
-		return fmt.Sprintf("unsupported tier %q (want local, cheap, or review)", tierName), true
-	}
 	tier, exists := m.Config.Tiers[tierName]
 	if !exists {
-		return fmt.Sprintf("tier %q is missing [tiers.%s] table in %s", tierName, tierName, m.Config.Path), true
+		return fmt.Sprintf("unknown tier %q: add a [tiers.%s] table to %s (defined tiers: %s)",
+			tierName, tierName, m.Config.Path, strings.Join(m.tierNames(), ", ")), true
 	}
 	if tier.Harness == "" || !ValidHarness(tier.Harness) {
 		return fmt.Sprintf("tier %q has invalid or missing harness in %s", tierName, m.Config.Path), true

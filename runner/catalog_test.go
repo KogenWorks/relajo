@@ -431,7 +431,7 @@ func TestChildSummaryDigestAndParentDelivery(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	now := time.Unix(1_700_000_000, 0)
-	cfg := runner.Config{}
+	cfg := runner.Config{Tiers: cheapClaudeTiers()}
 
 	longLines := make([]string, 0, 20)
 	for i := 1; i <= 20; i++ {
@@ -516,6 +516,7 @@ func TestChildSummaryDigestAndParentDelivery(t *testing.T) {
 func TestDecideRetrySmartRetry(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	cfg := runner.Config{
+		Tiers:          cheapClaudeTiers(),
 		CacheMaxTokens: 100000,
 		CacheTTLs: map[string]runner.CacheTTLConfig{
 			"anthropic": {ImplicitMinutes: 5, ExplicitMinutes: 60},

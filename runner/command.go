@@ -90,33 +90,26 @@ func harnessSessionID(harness, sessionID string) (string, error) {
 	return "", fmt.Errorf("rollout filename %q holds no session id", sessionID)
 }
 
-func defaultModel(harness, effort string) string {
-	switch harness {
-	case HarnessClaude:
-		return "sonnet"
-	case HarnessCodex:
-		return "gpt-6.3-astra"
-	case HarnessAgy:
-		return "gemini-4-neon-" + effort
-	default:
-		return ""
-	}
-}
-
-func SelectModel(harness, model, effort string) (string, string, error) {
+func SelectModel(cfg Config, harness, model, effort string) (string, string, error) {
 	level, err := ValidateEffort(effort)
 	if err != nil {
 		return "", "", err
 	}
 	if model == "" {
-		model = defaultModel(harness, level)
+		model, err = ConfiguredModel(cfg, harness, TierCheap)
+		if err != nil {
+			return "", "", err
+		}
 	}
 	return model, level, nil
 }
 
-func BuildResumeCommand(sess Session, message, effort string) (HarnessCommand, error) {
+func BuildResumeCommand(cfg Config, sess Session, message, effort string) (HarnessCommand, error) {
 	if message != "" {
-		model, level, err := SelectModel(sess.Harness, sess.Model, effort)
+		if !ValidHarness(sess.Harness) {
+			return HarnessCommand{}, fmt.Errorf("unsupported harness %q", sess.Harness)
+		}
+		model, level, err := SelectModel(cfg, sess.Harness, sess.Model, effort)
 		if err != nil {
 			return HarnessCommand{}, err
 		}

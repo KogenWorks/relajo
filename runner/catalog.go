@@ -563,7 +563,7 @@ func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time
 	if err != nil {
 		return RetryDecision{}, err
 	}
-	model, level, err := SelectModel(sess.Harness, sess.Model, effort)
+	model, level, err := SelectModel(cfg, sess.Harness, sess.Model, effort)
 	if err != nil {
 		return RetryDecision{}, err
 	}

@@ -179,7 +179,7 @@ func TestCLIReviewStartsReviewerInDirectoryWithOnlyArtifacts(t *testing.T) {
 	t.Setenv("RELAJO_DB", dbPath)
 
 	var out, errOut bytes.Buffer
-	code := run([]string{"--db", dbPath, "review", "--job", jobID, "--harness", "codex"}, &out, &errOut)
+	code := run([]string{"--db", dbPath, "review", "--job", jobID, "--harness", "codex", "--model", "m1"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("review exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}

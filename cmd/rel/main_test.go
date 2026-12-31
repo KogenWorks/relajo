@@ -69,6 +69,8 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	writeCheapClaudeTier(t, home)
+
 	transcript := filepath.Join(t.TempDir(), "claude.jsonl")
 	ts := time.Now().UTC().Format(time.RFC3339)
 	if err := os.WriteFile(transcript, []byte(`{"type":"assistant","timestamp":"`+ts+`"}`+"\n"), 0o644); err != nil {
@@ -133,7 +135,7 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
 		t.Fatalf("session start codex exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "--approve-for-me") || !strings.Contains(out.String(), "model_reasoning_effort=low") {
@@ -142,7 +144,7 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--print", "--", "hello"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--model", "m1", "--print", "--", "hello"}, &out, &errOut); code != 0 {
 		t.Fatalf("session start agy exit = %d, out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "--mode auto") || !strings.Contains(out.String(), "--effort low") {
@@ -240,12 +242,12 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--", "run codex"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--", "run codex"}, &out, &errOut); code != 0 {
 		t.Fatalf("start codex exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--", "run agy"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "session", "start", "agy", "--model", "m1", "--", "run agy"}, &out, &errOut); code != 0 {
 		t.Fatalf("start agy exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 
@@ -269,7 +271,7 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		var wOut, wErr bytes.Buffer
-		done <- run([]string{"--db", dbPath, "session", "start", "codex", "--", "sleep"}, &wOut, &wErr)
+		done <- run([]string{"--db", dbPath, "session", "start", "codex", "--model", "m1", "--", "sleep"}, &wOut, &wErr)
 	}()
 
 	var childPID int

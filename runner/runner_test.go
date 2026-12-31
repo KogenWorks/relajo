@@ -399,11 +399,12 @@ func TestResumeCommandModelSelection(t *testing.T) {
 		{"claude stored", runner.Session{ID: "s1", Harness: runner.HarnessClaude, Model: "m1"}, "", "", "claude --model m1 --resume s1"},
 		{"codex effort", runner.Session{ID: "s1", Harness: runner.HarnessCodex, Model: "m1"}, "", "high", "codex resume --model m1 -c model_reasoning_effort=high s1"},
 		{"agy headless stored", runner.Session{ID: "s1", Harness: runner.HarnessAgy, Model: "m1"}, "go", "", "agy --print go --conversation s1 --model m1 --effort low"},
-		{"claude headless default", runner.Session{ID: "s1", Harness: runner.HarnessClaude}, "go", "", "claude --print --resume s1 go --model sonnet --effort low"},
+		{"claude headless configured cheap", runner.Session{ID: "s1", Harness: runner.HarnessClaude}, "go", "", "claude --print --resume s1 go --model cheap-model --effort low"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			hc, err := runner.BuildResumeCommand(tc.sess, tc.message, tc.effort)
+			cfg := runner.Config{Tiers: map[string]runner.Tier{"cheap": {Harness: runner.HarnessClaude, Model: "cheap-model"}}}
+			hc, err := runner.BuildResumeCommand(cfg, tc.sess, tc.message, tc.effort)
 			if err != nil {
 				t.Fatalf("BuildResumeCommand error = %v", err)
 			}
@@ -425,7 +426,7 @@ func TestResumeAndStartCommands(t *testing.T) {
 	}
 	for _, tc := range resumeCases {
 		t.Run("resume/"+tc.harness, func(t *testing.T) {
-			hc, err := runner.BuildResumeCommand(runner.Session{ID: "s1", Harness: tc.harness}, "", "")
+			hc, err := runner.BuildResumeCommand(runner.Config{}, runner.Session{ID: "s1", Harness: tc.harness}, "", "")
 			if err != nil {
 				t.Fatalf("BuildResumeCommand error = %v", err)
 			}
@@ -728,7 +729,7 @@ func TestWakeOnJobEndAndWaitingPingsAndCacheExpiry(t *testing.T) {
 	waker := &stubWakeRunner{}
 	srv := &runner.Server{
 		Store:      store,
-		Config:     runner.Config{WarmAfterMinutes: 55},
+		Config:     runner.Config{WarmAfterMinutes: 55, Tiers: cheapClaudeTiers()},
 		WakeRunner: waker,
 	}
 

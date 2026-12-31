@@ -316,6 +316,7 @@ func TestRemoteJobPollThrottlingAndWakeOnce(t *testing.T) {
 	srv := &runner.Server{
 		Store: store,
 		Config: runner.Config{
+			Tiers: cheapClaudeTiers(),
 			Hosts: map[string]runner.HostConfig{
 				"mini": {Name: "mini", SSH: "bot@mini.local", Capabilities: []string{"browser"}},
 			},

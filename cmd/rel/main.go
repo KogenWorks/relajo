@@ -62,6 +62,19 @@ func (o *appOpts) openEnv() (runner.Config, string, *runner.Store, error) {
 	return cfg, dbPath, store, nil
 }
 
+func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ...string) (runner.LaunchSelection, error) {
+	cfg, _, store, err := o.openEnv()
+	if err != nil {
+		return runner.LaunchSelection{}, err
+	}
+	defer store.Close()
+	readings, err := store.ListUsageReadings(ctx)
+	if err != nil {
+		return runner.LaunchSelection{}, err
+	}
+	return runner.SelectLaunch(cfg, harness, readings, time.Now(), tierNames...)
+}
+
 func command(opts *appOpts) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "rel",
@@ -693,7 +706,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sessID := args[0]
-			_, _, store, err := opts.openEnv()
+			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
@@ -711,7 +724,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if resumeModel != "" {
 				sess.Model = resumeModel
 			}
-			hc, err := runner.BuildResumeCommand(sess, message, resumeEffort)
+			hc, err := runner.BuildResumeCommand(cfg, sess, message, resumeEffort)
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
@@ -737,7 +750,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	}
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
-	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the harness default)")
+	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model)")
 	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
 	var startModel, startEffort, startPermMode string
@@ -767,10 +780,18 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if !runner.ValidHarness(h) {
 				return opts.fail(h, fmt.Sprintf("unsupported harness %q", h))
 			}
-			hc, err := runner.BuildStartCommand(h, startModel, startEffort, prompt, "", cfg)
+			launch := runner.LaunchSelection{Model: startModel}
+			if startModel == "" {
+				launch, err = opts.selectLaunch(cmd.Context(), h, runner.TierCheap)
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
+			hc, err := runner.BuildStartCommand(h, launch.Model, startEffort, prompt, "", cfg)
 			if err != nil {
 				return opts.fail(h, err.Error())
 			}
+			hc.Env = append(hc.Env, launch.Env...)
 			if startPrint {
 				for _, w := range hc.Warnings {
 					fmt.Fprintf(opts.errOut, "%s:0:0: warning: %s\n", h, w)
@@ -823,7 +844,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 					Namespace:       opts.namespace,
 					Harness:         h,
 					Transcript:      runner.FindTranscript(h, id),
-					Model:           startModel,
+					Model:           launch.Model,
 					ParentSessionID: parentID,
 					Depth:           depth,
 					Host:            host,
@@ -861,7 +882,10 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 
 			claudeAccount := ""
 			if h == runner.HarnessClaude {
-				claudeAccount = os.Getenv("RELAJO_ACCOUNT")
+				claudeAccount = launch.Account
+				if claudeAccount == "" {
+					claudeAccount = os.Getenv("RELAJO_ACCOUNT")
+				}
 				if claudeAccount == "" {
 					if accts := runner.OrderedAccounts(cfg, runner.HarnessClaude); len(accts) > 0 {
 						claudeAccount = accts[0].Name
@@ -950,7 +974,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			return nil
 		},
 	}
-	startCmd.Flags().StringVar(&startModel, "model", "", "model name")
+	startCmd.Flags().StringVar(&startModel, "model", "", "model name (default: the [tiers.cheap] model)")
 	startCmd.Flags().StringVar(&startEffort, "effort", "", "reasoning effort (low, medium, high)")
 	startCmd.Flags().BoolVar(&startPrint, "print", false, "print command without running")
 	startCmd.Flags().BoolVar(&startBypass, "bypass", false, "refused; use allow_bypass in config.toml")
@@ -1706,7 +1730,7 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 			if !runner.ValidHarness(harness) {
 				return opts.fail(jobID, fmt.Sprintf("unsupported harness %q", harness))
 			}
-			reviewModel, reviewEffort, err := runner.SelectModel(harness, model, effort)
+			reviewEffort, err := runner.ValidateEffort(effort)
 			if err != nil {
 				return opts.fail(jobID, err.Error())
 			}
@@ -1750,7 +1774,14 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 			if len(missing) > 0 {
 				return opts.fail(jobID, "review refused: missing "+strings.Join(missing, ", "))
 			}
-			if err := runner.CheckReviewFamily(harness, reviewModel, sessions); err != nil {
+			launch := runner.LaunchSelection{Model: model}
+			if model == "" && !printOnly {
+				launch, err = opts.selectLaunch(cmd.Context(), harness, runner.TierCheap, runner.TierReview)
+				if err != nil {
+					return opts.fail(jobID, err.Error())
+				}
+			}
+			if err := runner.CheckReviewFamily(harness, launch.Model, sessions); err != nil {
 				return opts.fail(jobID, err.Error())
 			}
 			prompt := runner.BuildReviewPrompt(promises, artifacts)
@@ -1758,10 +1789,11 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 				_, err := io.WriteString(opts.out, prompt)
 				return err
 			}
-			hc, err := runner.BuildReviewCommand(harness, reviewModel, reviewEffort, prompt, cfg)
+			hc, err := runner.BuildReviewCommand(harness, launch.Model, reviewEffort, prompt, cfg)
 			if err != nil {
 				return opts.fail(jobID, err.Error())
 			}
+			hc.Env = append(hc.Env, launch.Env...)
 			reviewDir, err := runner.PrepareReviewDir(dbPath, jobID, artifacts)
 			if err != nil {
 				return opts.fail(jobID, err.Error())
@@ -1782,7 +1814,7 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&jobID, "job", "", "job id to review")
 	cmd.Flags().StringVar(&harness, "harness", "", "reviewer harness (claude, codex, agy)")
-	cmd.Flags().StringVar(&model, "model", "", "reviewer model (default: the harness default)")
+	cmd.Flags().StringVar(&model, "model", "", "reviewer model (default: the [tiers.cheap] model, else the [tiers.review] model)")
 	cmd.Flags().StringVar(&effort, "effort", "", "reasoning effort (low, medium, high)")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print review prompt without starting reviewer")
 	_ = cmd.MarkFlagRequired("job")

@@ -255,7 +255,7 @@ func WakeSessionWithAdapter(ctx context.Context, store *Store, cfg Config, wr Re
 				Reason:    "session is working",
 			}, nil
 		}
-		hc, err := BuildResumeCommand(sess, payload, "")
+		hc, err := BuildResumeCommand(cfg, sess, payload, "")
 		if err != nil {
 			return WakeResult{Transport: WakeTransportResume}, err
 		}

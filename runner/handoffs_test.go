@@ -408,7 +408,7 @@ func TestSelectAndExecuteSafeWakeTransport(t *testing.T) {
 			}
 			adapter := &stubLiveWakeAdapter{nativeHarnesses: tc.nativeHarnesses}
 			resumeFake := &stubWakeRunner{}
-			res, err := runner.WakeSessionWithAdapter(ctx, store, runner.Config{}, resumeFake, adapter, tc.sess, msg, now)
+			res, err := runner.WakeSessionWithAdapter(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, resumeFake, adapter, tc.sess, msg, now)
 			if err != nil {
 				t.Fatalf("WakeSessionWithAdapter() error = %v", err)
 			}
@@ -445,7 +445,7 @@ func TestTrackedHandoffAndOwnerInbox(t *testing.T) {
 		}
 	}
 
-	sendRes, err := runner.SendPeerMessage(ctx, store, runner.Config{}, runner.PeerMessageOptions{
+	sendRes, err := runner.SendPeerMessage(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, runner.PeerMessageOptions{
 		LocalHost:  "local",
 		Sender:     "sess-a",
 		Target:     "sess-b",
@@ -461,7 +461,7 @@ func TestTrackedHandoffAndOwnerInbox(t *testing.T) {
 	}
 
 	resumeFake := &stubWakeRunner{}
-	doneHandoff, notifyRes, err := runner.CompleteAndNotifyHandoff(ctx, store, runner.Config{}, runner.CompleteHandoffOptions{
+	doneHandoff, notifyRes, err := runner.CompleteAndNotifyHandoff(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, runner.CompleteHandoffOptions{
 		LocalHost:  "local",
 		ID:         sendRes.Handoff.ID,
 		Proof:      "sha256:abc",
@@ -485,7 +485,7 @@ func TestTrackedHandoffAndOwnerInbox(t *testing.T) {
 		t.Fatalf("expected sess-c wake call, got %d", len(resumeFake.Calls()))
 	}
 
-	if _, _, err := runner.CompleteAndNotifyHandoff(ctx, store, runner.Config{}, runner.CompleteHandoffOptions{
+	if _, _, err := runner.CompleteAndNotifyHandoff(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, runner.CompleteHandoffOptions{
 		LocalHost:  "local",
 		ID:         sendRes.Handoff.ID,
 		Proof:      "sha256:def",
@@ -495,7 +495,7 @@ func TestTrackedHandoffAndOwnerInbox(t *testing.T) {
 		t.Fatalf("expected error completing already-done handoff, got nil")
 	}
 
-	ownerRes, err := runner.SendPeerMessage(ctx, store, runner.Config{}, runner.PeerMessageOptions{
+	ownerRes, err := runner.SendPeerMessage(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, runner.PeerMessageOptions{
 		LocalHost:  "local",
 		Sender:     "sess-b",
 		Target:     "sess-c",

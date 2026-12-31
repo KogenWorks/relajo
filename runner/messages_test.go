@@ -158,7 +158,7 @@ func TestWakeSessionForMessageWarmAndExpired(t *testing.T) {
 			t.Fatal(err)
 		}
 		fake := &stubWakeRunner{}
-		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{}, fake, sess, msg, now); err != nil {
+		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, fake, sess, msg, now); err != nil {
 			t.Fatalf("WakeSessionForMessage() error = %v", err)
 		}
 		calls := fake.Calls()
@@ -199,7 +199,7 @@ func TestWakeSessionForMessageWarmAndExpired(t *testing.T) {
 			t.Fatal(err)
 		}
 		fake := &stubWakeRunner{}
-		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{}, fake, sess, msg, now); err != nil {
+		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, fake, sess, msg, now); err != nil {
 			t.Fatalf("WakeSessionForMessage() error = %v", err)
 		}
 		if len(fake.Calls()) != 0 {
@@ -231,7 +231,7 @@ func TestWakeSessionForMessageWarmAndExpired(t *testing.T) {
 			t.Fatal(err)
 		}
 		fake := &stubWakeRunner{}
-		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{}, fake, sess, msg, now); err != nil {
+		if err := runner.WakeSessionForMessage(ctx, store, runner.Config{Tiers: cheapClaudeTiers()}, fake, sess, msg, now); err != nil {
 			t.Fatalf("WakeSessionForMessage() error = %v", err)
 		}
 		calls := fake.Calls()

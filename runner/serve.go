@@ -355,14 +355,8 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		env = withEnvVar(env, "RELAJO_ACCOUNT", j.Account)
 		envChanged = true
 		if acct, ok := s.accountForName(j.Account); ok {
-			home := EffectiveAccountHome(acct)
-			if home != "" {
-				switch acct.Harness {
-				case HarnessClaude:
-					env = withEnvVar(env, "CLAUDE_CONFIG_DIR", home)
-				case HarnessCodex:
-					env = withEnvVar(env, "CODEX_HOME", home)
-				}
+			if key, home, ok := accountHomeEnv(acct); ok {
+				env = withEnvVar(env, key, home)
 			}
 		}
 	}
@@ -525,8 +519,9 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 				"Previous session %s cache expired. Continuing in a fresh session.\nFirst prompt: %s\nDirectory: %s\nOld transcript: %s\nJob ID: %s\nJob status: %s (exit %d)\nResult: %s",
 				sess.ID, firstPrompt, dir, sess.Transcript, j.ID, j.Status, exitCode, j.Result,
 			)
-			hc, err := BuildStartCommand(sess.Harness, sess.Model, "", msg, "", s.Config)
+			hc, err := s.freshStartCommand(ctx, sess, msg, now)
 			if err != nil {
+				s.recordWakeFailure(ctx, j.Namespace, sess, j.ID, j.Tier, err, now)
 				continue
 			}
 			_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "fresh_start", msg)
@@ -547,8 +542,9 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 		if j.Result != "" {
 			msg += ": " + j.Result
 		}
-		hc, err := BuildResumeCommand(sess, msg, "")
+		hc, err := BuildResumeCommand(s.Config, sess, msg, "")
 		if err != nil {
+			s.recordWakeFailure(ctx, j.Namespace, sess, j.ID, j.Tier, err, now)
 			continue
 		}
 		_ = s.Store.RecordMessage(ctx, j.Namespace, sess.ID, j.ID, "wake", msg)
@@ -566,6 +562,39 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
 	return nil
+}
+
+func (s *Server) freshStartCommand(ctx context.Context, sess Session, prompt string, now time.Time) (HarnessCommand, error) {
+	if sess.Model != "" {
+		return BuildStartCommand(sess.Harness, sess.Model, "", prompt, "", s.Config)
+	}
+	readings, err := s.Store.ListUsageReadings(ctx)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	launch, err := SelectLaunch(s.Config, sess.Harness, readings, now, TierCheap)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	hc, err := BuildStartCommand(sess.Harness, launch.Model, "", prompt, "", s.Config)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	hc.Env = append(hc.Env, launch.Env...)
+	return hc, nil
+}
+
+func (s *Server) recordWakeFailure(ctx context.Context, namespace string, sess Session, jobID, tier string, cause error, now time.Time) {
+	_, _ = s.Store.RecordEvent(ctx, Event{
+		Namespace: namespace,
+		SessionID: sess.ID,
+		JobID:     jobID,
+		Harness:   sess.Harness,
+		Tier:      tier,
+		Kind:      EventWakeDecision,
+		Reason:    cause.Error(),
+		CreatedAt: now.Unix(),
+	})
 }
 
 func (s *Server) ProcessIdlePings(ctx context.Context) error {
@@ -618,8 +647,9 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 			continue
 		}
 		msg := "Ping: waiting on an unfinished job. Please give a short reply."
-		hc, err := BuildResumeCommand(sess, msg, "")
+		hc, err := BuildResumeCommand(s.Config, sess, msg, "")
 		if err != nil {
+			s.recordWakeFailure(ctx, sess.Namespace, sess, "", "", err, now)
 			continue
 		}
 		_ = s.Store.RecordMessage(ctx, sess.Namespace, sess.ID, "", "ping", msg)
