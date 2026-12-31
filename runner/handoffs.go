@@ -548,7 +548,8 @@ func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Conf
 			return hostCfg, true, nil
 		}
 	}
-	return HostConfig{}, false, errors.Join(queryErrs...)
+	notConfigured := fmt.Errorf("target host %q is not configured", hostname)
+	return HostConfig{}, false, errors.Join(append([]error{notConfigured}, queryErrs...)...)
 }
 
 func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMessageOptions) (PeerMessageResult, error) {
