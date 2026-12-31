@@ -18,6 +18,7 @@ const (
 	toolStop             = "relajo_stop"
 	toolMessage          = "relajo_message"
 	toolSessions         = "relajo_sessions"
+	toolFleet            = "relajo_fleet"
 	defaultSessionsLimit = 20
 	promptPreviewRunes   = 80
 	recentJobsLimit      = 10
@@ -94,6 +95,11 @@ func (m *MCPServer) tools() []mcpTool {
 				{name: "limit", kind: "integer", description: fmt.Sprintf("Maximum sessions to return (default %d)", defaultSessionsLimit)},
 			},
 			call: m.sessions,
+		},
+		{
+			name:        toolFleet,
+			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.",
+			call:        m.fleet,
 		},
 	}
 }
@@ -534,6 +540,14 @@ func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, e
 		text += "\nwarning: codex has no message delivery yet"
 	}
 	return text, nil
+}
+
+func (m *MCPServer) fleet(ctx context.Context, _ map[string]any) (string, error) {
+	snapshot, err := FleetQuery{Store: m.Store, Config: m.Config, SSHRunner: m.SSHRunner}.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	return snapshot.Text(), nil
 }
 
 func singleLinePreview(text string, limit int) string {

@@ -45,7 +45,7 @@ For Claude Code the hooks are passed to that session only, so no settings file i
 
 ### Workers
 
-The MCP server gives agents five tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message` and `relajo_sessions`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
+The MCP server gives agents six tools: `relajo_spawn`, `relajo_status`, `relajo_stop`, `relajo_message`, `relajo_sessions` and `relajo_fleet`. A tier without `capability` uses its harness name (`claude`, `codex` or `agy`) as the capability. `rel init` registers that capability for each harness used by a tier or found on `PATH`, one job per CPU core; a dispatch registers it too if it is missing. A limit you set with `rel capability add` is kept. Without a running service, each spawned job gets its own detached executor. From a shell:
 
 ```sh
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
@@ -54,6 +54,10 @@ rel sessions start claude --background --tier cheap --cwd /path/to/project -- "f
 Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
 `--capability` and `--host` send the work to a configured remote host. A capability that neither this machine nor a configured host offers is refused with the registered names. A queued job records why it is waiting, and `rel serve` logs startup, dispatch, waits and job ends to stderr.
+
+### Fleet state
+
+`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs with status, wait reason and age. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
 
 ### More machines (optional)
 
@@ -65,7 +69,7 @@ ssh = "you@studio.local"
 capabilities = ["ollama"]
 ```
 
-Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
+The fleet commands ask each configured host for its own state, so `rel` there must be a version that has `rel fleet`. Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
 
 ## Development
 

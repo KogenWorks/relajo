@@ -1,0 +1,607 @@
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	FleetLocationLocal  = "local"
+	FleetLocationRemote = "remote"
+
+	fleetKindHost    = "host"
+	fleetKindTier    = "tier"
+	fleetKindJob     = "job"
+	fleetKindSession = "session"
+
+	fleetHostTimeout         = 10 * time.Second
+	fleetActiveSessionWindow = 24 * time.Hour
+	recentSessionsLimit      = 10
+	fleetMaxRecordBytes      = 4 * 1024 * 1024
+	fleetUnknown             = "unknown"
+)
+
+type FleetCapability struct {
+	Name string `json:"name"`
+	Used *int   `json:"used"`
+	Max  *int   `json:"max"`
+}
+
+type FleetHost struct {
+	Name         string            `json:"name"`
+	Location     string            `json:"location"`
+	SSH          string            `json:"ssh,omitempty"`
+	Reachable    bool              `json:"reachable"`
+	Error        string            `json:"error,omitempty"`
+	Capabilities []FleetCapability `json:"capabilities"`
+}
+
+type FleetMeter struct {
+	Account   string   `json:"account"`
+	Window    string   `json:"window,omitempty"`
+	Remaining *float64 `json:"remaining"`
+	ResetAt   string   `json:"reset_at,omitempty"`
+}
+
+type FleetTier struct {
+	Name       string       `json:"name"`
+	Harness    string       `json:"harness"`
+	Model      string       `json:"model"`
+	Effort     string       `json:"effort"`
+	Capability string       `json:"capability"`
+	Meters     []FleetMeter `json:"meters"`
+}
+
+type FleetNode struct {
+	Kind       string `json:"type"`
+	ID         string `json:"id"`
+	Parent     string `json:"parent,omitempty"`
+	Role       string `json:"role"`
+	Namespace  string `json:"namespace,omitempty"`
+	Host       string `json:"host"`
+	Harness    string `json:"harness,omitempty"`
+	Tier       string `json:"tier,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Capability string `json:"capability,omitempty"`
+	Status     string `json:"status"`
+	WaitReason string `json:"wait_reason,omitempty"`
+	AgeSeconds int64  `json:"age_seconds"`
+	SessionID  string `json:"session_id,omitempty"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
+}
+
+type FleetSnapshot struct {
+	Hosts []FleetHost
+	Tiers []FleetTier
+	Nodes []FleetNode
+}
+
+type FleetQuery struct {
+	Store     *Store
+	Config    Config
+	SSHRunner SSHRunner
+	Namespace string
+	LocalOnly bool
+}
+
+func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
+	now := time.Now()
+	localName, err := os.Hostname()
+	if err != nil {
+		return FleetSnapshot{}, err
+	}
+	jobs, err := q.Store.ListJobs(ctx, "")
+	if err != nil {
+		return FleetSnapshot{}, err
+	}
+	local, err := q.localHost(ctx, localName, jobs)
+	if err != nil {
+		return FleetSnapshot{}, err
+	}
+	snapshot := FleetSnapshot{Hosts: []FleetHost{local}}
+
+	jobNodes := map[string]FleetNode{}
+	for _, job := range jobs {
+		if q.Namespace != "" && job.Namespace != q.Namespace || q.LocalOnly && job.Host != "" {
+			continue
+		}
+		node, err := q.jobNode(ctx, job, localName, now)
+		if err != nil {
+			return FleetSnapshot{}, err
+		}
+		jobNodes[node.ID] = node
+	}
+
+	remoteSessions := map[string]FleetNode{}
+	if !q.LocalOnly {
+		for _, remote := range q.remoteHosts(ctx, localName) {
+			snapshot.Hosts = append(snapshot.Hosts, remote.host)
+			for _, node := range remote.nodes {
+				node.Host = remote.host.Name
+				if node.Kind == fleetKindJob {
+					jobNodes[node.ID] = mergeRemoteJob(jobNodes[node.ID], node)
+				} else {
+					remoteSessions[node.ID] = node
+				}
+			}
+		}
+		snapshot.Tiers, err = q.tiers(ctx, now)
+		if err != nil {
+			return FleetSnapshot{}, err
+		}
+	}
+
+	all := slices.SortedFunc(maps.Values(jobNodes), func(a, b FleetNode) int {
+		return cmp.Or(cmp.Compare(b.AgeSeconds, a.AgeSeconds), cmp.Compare(a.ID, b.ID))
+	})
+	selected := activeAndRecentNodes(all)
+	sessions, err := q.sessionNodes(ctx, localName, selected, remoteSessions, now)
+	if err != nil {
+		return FleetSnapshot{}, err
+	}
+	if q.LocalOnly {
+		selected = all
+	}
+	snapshot.Nodes = linkFleetNodes(selected, sessions)
+	return snapshot, nil
+}
+
+func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job) (FleetHost, error) {
+	limits := map[string]int{}
+	for _, scope := range []string{"", localName} {
+		capabilities, err := q.Store.ListHostCapabilities(ctx, scope)
+		if err != nil {
+			return FleetHost{}, err
+		}
+		for _, capability := range capabilities {
+			limits[capability.Name] = capability.MaxConcurrent
+		}
+	}
+	running := map[string]int{}
+	for _, job := range jobs {
+		if job.Host == "" && job.Status == JobStatusRunning {
+			running[job.Capability]++
+		}
+	}
+	host := FleetHost{Name: localName, Location: FleetLocationLocal, Reachable: true, Capabilities: []FleetCapability{}}
+	for _, name := range slices.Sorted(maps.Keys(limits)) {
+		used, limit := running[name], limits[name]
+		host.Capabilities = append(host.Capabilities, FleetCapability{Name: name, Used: &used, Max: &limit})
+	}
+	return host, nil
+}
+
+type remoteFleet struct {
+	host  FleetHost
+	nodes []FleetNode
+}
+
+func (q FleetQuery) remoteHosts(ctx context.Context, localName string) []remoteFleet {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(q.Config.Hosts)), func(name string) bool { return name == localName })
+	out := make([]remoteFleet, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			config := q.Config.Hosts[name]
+			host := FleetHost{Name: name, Location: FleetLocationRemote, SSH: config.SSH}
+			capabilities, nodes, err := q.inspectRemote(ctx, config)
+			if err != nil {
+				host.Error = singleLinePreview(err.Error(), fleetMaxRecordBytes)
+				host.Capabilities = configuredCapabilities(config)
+			} else {
+				host.Reachable = true
+				host.Capabilities = capabilities
+			}
+			out[i] = remoteFleet{host: host, nodes: nodes}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+func configuredCapabilities(config HostConfig) []FleetCapability {
+	names := slices.Concat(config.Capabilities, slices.Collect(maps.Keys(config.CapabilityLimits)))
+	slices.Sort(names)
+	out := []FleetCapability{}
+	for _, name := range slices.Compact(names) {
+		capability := FleetCapability{Name: name}
+		if limit, ok := config.CapabilityLimits[name]; ok {
+			capability.Max = &limit
+		}
+		out = append(out, capability)
+	}
+	return out
+}
+
+func (q FleetQuery) inspectRemote(ctx context.Context, host HostConfig) ([]FleetCapability, []FleetNode, error) {
+	if host.SSH == "" {
+		return nil, nil, errors.New("no ssh destination configured")
+	}
+	runner := q.SSHRunner
+	if runner == nil {
+		runner = ExecSSHRunner{}
+	}
+	args := []string{"rel", "--jsonl"}
+	if q.Namespace != "" {
+		args = append(args, "--namespace", q.Namespace)
+	}
+	ctx, cancel := context.WithTimeout(ctx, fleetHostTimeout)
+	defer cancel()
+	out, err := runner.RunSSH(ctx, host.SSH, append(args, "fleet", "--local"), nil)
+	if ctx.Err() != nil {
+		return nil, nil, fmt.Errorf("no answer within %s: %w", fleetHostTimeout, ctx.Err())
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return parseFleetJSONL(out)
+}
+
+func parseFleetJSONL(data []byte) ([]FleetCapability, []FleetNode, error) {
+	var capabilities []FleetCapability
+	var nodes []FleetNode
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), fleetMaxRecordBytes)
+	for scanner.Scan() {
+		var record struct {
+			Kind string `json:"type"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			return nil, nil, fmt.Errorf("parse remote fleet record: %w", err)
+		}
+		switch record.Kind {
+		case fleetKindHost:
+			var host FleetHost
+			if err := json.Unmarshal(scanner.Bytes(), &host); err != nil {
+				return nil, nil, fmt.Errorf("parse remote fleet host: %w", err)
+			}
+			capabilities = host.Capabilities
+		case fleetKindJob, fleetKindSession:
+			var node FleetNode
+			if err := json.Unmarshal(scanner.Bytes(), &node); err != nil {
+				return nil, nil, fmt.Errorf("parse remote fleet %s: %w", record.Kind, err)
+			}
+			nodes = append(nodes, node)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, nil, err
+	}
+	if capabilities == nil {
+		return nil, nil, errors.New("remote fleet output has no host record")
+	}
+	return capabilities, nodes, nil
+}
+
+func mergeRemoteJob(recorded, remote FleetNode) FleetNode {
+	remote.Parent = cmp.Or(remote.Parent, recorded.Parent)
+	remote.Tier = cmp.Or(remote.Tier, recorded.Tier)
+	remote.Model = cmp.Or(remote.Model, recorded.Model)
+	remote.Harness = cmp.Or(remote.Harness, recorded.Harness)
+	remote.SessionID = cmp.Or(remote.SessionID, recorded.SessionID)
+	return remote
+}
+
+func (q FleetQuery) jobNode(ctx context.Context, job Job, localName string, now time.Time) (FleetNode, error) {
+	sessionID, err := q.Store.JobSessionID(ctx, job)
+	if err != nil {
+		return FleetNode{}, err
+	}
+	harness, model := JobHarnessAndModel(job, q.Config)
+	node := FleetNode{
+		Kind:       fleetKindJob,
+		ID:         job.ID,
+		Parent:     job.ParentSessionID,
+		Role:       RoleWorker,
+		Namespace:  job.Namespace,
+		Host:       cmp.Or(job.Host, localName),
+		Harness:    harness,
+		Tier:       job.Tier,
+		Model:      model,
+		Capability: job.Capability,
+		Status:     job.Status,
+		AgeSeconds: ageSeconds(job.CreatedAt, now),
+		SessionID:  sessionID,
+		FinishedAt: job.FinishedAt.Int64,
+	}
+	if job.Status == JobStatusQueued {
+		node.WaitReason = job.WaitReason
+	}
+	return node, nil
+}
+
+func ageSeconds(since int64, now time.Time) int64 {
+	return max(0, now.Unix()-since)
+}
+
+func activeAndRecentNodes(jobs []FleetNode) []FleetNode {
+	var active, ended []FleetNode
+	for _, job := range jobs {
+		if job.Status == JobStatusFinished || job.Status == JobStatusFailed {
+			ended = append(ended, job)
+		} else {
+			active = append(active, job)
+		}
+	}
+	slices.SortStableFunc(ended, func(a, b FleetNode) int { return cmp.Compare(b.FinishedAt, a.FinishedAt) })
+	return append(active, ended[:min(len(ended), recentJobsLimit)]...)
+}
+
+func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []FleetNode, remote map[string]FleetNode, now time.Time) ([]FleetNode, error) {
+	stored, err := q.Store.ListSessions(ctx, q.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	if q.LocalOnly {
+		stored = slices.DeleteFunc(stored, func(s Session) bool { return s.Host != "" && s.Host != localName })
+	}
+	slices.SortStableFunc(stored, func(a, b Session) int { return cmp.Compare(lastSeen(b), lastSeen(a)) })
+	byID := map[string]Session{}
+	for _, sess := range stored {
+		byID[sess.ID] = sess
+	}
+	jobBySession, jobByID := map[string]FleetNode{}, map[string]FleetNode{}
+	var wanted []string
+	for _, job := range jobs {
+		jobByID[job.ID] = job
+		if job.SessionID != "" {
+			jobBySession[job.SessionID] = job
+			wanted = append(wanted, job.SessionID)
+		}
+		wanted = append(wanted, job.Parent)
+	}
+	recent := 0
+	for _, sess := range stored {
+		active := !sess.ExitedAt.Valid && sess.State != StateEnded && sess.State != StateGaveUp &&
+			now.Sub(time.Unix(lastSeen(sess), 0)) < fleetActiveSessionWindow
+		_, linked := jobByID[sess.JobID]
+		if !active && recent < recentSessionsLimit {
+			recent++
+			wanted = append(wanted, sess.ID)
+		} else if active || linked {
+			wanted = append(wanted, sess.ID)
+		}
+	}
+	for _, node := range remote {
+		wanted = append(wanted, node.Parent)
+	}
+
+	nodes := maps.Clone(remote)
+	for len(wanted) > 0 {
+		id := wanted[0]
+		wanted = wanted[1:]
+		sess, known := byID[id]
+		if _, done := nodes[id]; done || !known {
+			continue
+		}
+		job, linked := jobByID[sess.JobID]
+		if !linked {
+			job, linked = jobBySession[id]
+		}
+		node := FleetNode{
+			Kind:       fleetKindSession,
+			ID:         sess.ID,
+			Parent:     sess.ParentSessionID,
+			Namespace:  sess.Namespace,
+			Host:       cmp.Or(sess.Host, localName),
+			Harness:    sess.Harness,
+			Model:      sess.Model,
+			Status:     cmp.Or(ViewSession(ctx, q.Store, sess, now).State, fleetUnknown),
+			AgeSeconds: ageSeconds(cmp.Or(sess.StartedAt, sess.CreatedAt), now),
+		}
+		if sess.Kind == KindWorker || sess.JobID != "" {
+			node.Role = RoleWorker
+		}
+		if linked {
+			node.Role = RoleWorker
+			node.Parent = job.ID
+			node.Tier = job.Tier
+			node.Capability = job.Capability
+			node.Model = cmp.Or(node.Model, job.Model)
+		}
+		nodes[id] = node
+		wanted = append(wanted, sess.ParentSessionID)
+	}
+	return slices.SortedFunc(maps.Values(nodes), func(a, b FleetNode) int {
+		return cmp.Or(cmp.Compare(b.AgeSeconds, a.AgeSeconds), cmp.Compare(a.ID, b.ID))
+	}), nil
+}
+
+func linkFleetNodes(jobs, sessions []FleetNode) []FleetNode {
+	nodes := slices.Concat(sessions, jobs)
+	jobBySession := map[string]string{}
+	for _, job := range jobs {
+		if job.SessionID != "" {
+			jobBySession[job.SessionID] = job.ID
+		}
+	}
+	parents := map[string]bool{}
+	for i, node := range nodes {
+		if job, ok := jobBySession[node.ID]; ok && node.Kind == fleetKindSession {
+			nodes[i].Parent, nodes[i].Role = job, RoleWorker
+		}
+		parents[nodes[i].Parent] = true
+	}
+	for i, node := range nodes {
+		if node.Role == RoleWorker || node.Role == RoleOrchestrator {
+			continue
+		}
+		if parents[node.ID] {
+			nodes[i].Role = RoleOrchestrator
+		} else {
+			nodes[i].Role = KindInteractive
+		}
+	}
+	return nodes
+}
+
+func (q FleetQuery) tiers(ctx context.Context, now time.Time) ([]FleetTier, error) {
+	readings, err := q.Store.ListUsageReadings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var tiers []FleetTier
+	for _, name := range q.Config.TierNames() {
+		tier := q.Config.Tiers[name]
+		entry := FleetTier{Name: name, Harness: tier.Harness, Model: tier.Model, Effort: cmp.Or(tier.Effort, DefaultEffort), Capability: tier.Capability, Meters: []FleetMeter{}}
+		group := ""
+		if tier.Harness == HarnessAgy {
+			group = AgyModelGroup(tier.Model)
+		}
+		for _, account := range OrderedAccounts(q.Config, tier.Harness) {
+			known := false
+			for _, reading := range readings {
+				if reading.Account != account.Name || reading.Harness != "" && reading.Harness != tier.Harness ||
+					group != "" && !strings.HasPrefix(reading.WindowName, group+":") {
+					continue
+				}
+				known = true
+				remaining := EffectiveRemaining(reading, now)
+				meter := FleetMeter{Account: account.Name, Window: reading.WindowName, Remaining: &remaining}
+				if reading.ResetAt > 0 {
+					meter.ResetAt = time.Unix(reading.ResetAt, 0).UTC().Format(time.RFC3339)
+				}
+				entry.Meters = append(entry.Meters, meter)
+			}
+			if !known {
+				entry.Meters = append(entry.Meters, FleetMeter{Account: account.Name})
+			}
+		}
+		tiers = append(tiers, entry)
+	}
+	return tiers, nil
+}
+
+func (s FleetSnapshot) WriteJSONL(out io.Writer) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	for _, host := range s.Hosts {
+		record := struct {
+			Kind string `json:"type"`
+			FleetHost
+		}{fleetKindHost, host}
+		if err := encoder.Encode(record); err != nil {
+			return err
+		}
+	}
+	for _, tier := range s.Tiers {
+		record := struct {
+			Kind string `json:"type"`
+			FleetTier
+		}{fleetKindTier, tier}
+		if err := encoder.Encode(record); err != nil {
+			return err
+		}
+	}
+	for _, node := range s.Nodes {
+		if err := encoder.Encode(node); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c FleetCapability) Slots() string {
+	used, limit := fleetUnknown, fleetUnknown
+	if c.Used != nil {
+		used = fmt.Sprint(*c.Used)
+	}
+	if c.Max != nil {
+		limit = fmt.Sprint(*c.Max)
+	}
+	return fmt.Sprintf("used=%s max=%s", used, limit)
+}
+
+func (s FleetSnapshot) Text() string {
+	lines := []string{"hosts:"}
+	for _, host := range s.Hosts {
+		reachability := "reachable"
+		if !host.Reachable {
+			reachability = fmt.Sprintf("unreachable error=%q", host.Error)
+		}
+		lines = append(lines, fmt.Sprintf("  %s %s %s", host.Name, host.Location, reachability))
+		for _, capability := range host.Capabilities {
+			lines = append(lines, fmt.Sprintf("    capability %s %s", capability.Name, capability.Slots()))
+		}
+	}
+	lines = append(lines, "tiers:")
+	for _, tier := range s.Tiers {
+		lines = append(lines, fmt.Sprintf("  %s harness=%s model=%s effort=%s capability=%s", tier.Name, tier.Harness, tier.Model, tier.Effort, tier.Capability))
+		for _, meter := range tier.Meters {
+			line := "    meter account=" + meter.Account
+			if meter.Window != "" {
+				line += fmt.Sprintf(" window=%q", meter.Window)
+			}
+			if meter.Remaining == nil {
+				line += " remaining=" + fleetUnknown
+			} else {
+				line += fmt.Sprintf(" remaining=%.2f", *meter.Remaining)
+			}
+			if meter.ResetAt != "" {
+				line += " reset=" + meter.ResetAt
+			}
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, "tree:")
+	return strings.Join(append(lines, fleetTreeLines(s.Nodes)...), "\n")
+}
+
+func fleetTreeLines(nodes []FleetNode) []string {
+	present := map[string]bool{}
+	children := map[string][]FleetNode{}
+	for _, node := range nodes {
+		present[node.ID] = true
+		children[node.Parent] = append(children[node.Parent], node)
+	}
+	var lines []string
+	written := map[string]bool{}
+	var write func(FleetNode, int)
+	write = func(node FleetNode, level int) {
+		if written[node.ID] {
+			return
+		}
+		written[node.ID] = true
+		line := strings.Repeat("  ", level) + node.Kind + " " + node.ID
+		for _, field := range [][2]string{
+			{"role", node.Role}, {"host", node.Host}, {"tier", node.Tier}, {"model", node.Model},
+			{"capability", node.Capability}, {"status", node.Status},
+		} {
+			if field[1] != "" {
+				line += " " + field[0] + "=" + field[1]
+			}
+		}
+		if node.WaitReason != "" {
+			line += fmt.Sprintf(" reason=%q", node.WaitReason)
+		}
+		line += " age=" + (time.Duration(node.AgeSeconds) * time.Second).String()
+		if level == 1 && node.Parent != "" {
+			line += " parent=" + node.Parent
+		}
+		lines = append(lines, line)
+		for _, child := range children[node.ID] {
+			write(child, level+1)
+		}
+	}
+	for _, node := range nodes {
+		if !present[node.Parent] {
+			write(node, 1)
+		}
+	}
+	for _, node := range nodes {
+		write(node, 1)
+	}
+	return lines
+}

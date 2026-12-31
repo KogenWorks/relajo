@@ -125,6 +125,7 @@ func command(opts *appOpts) *cobra.Command {
 
 	root.AddCommand(versionCmd(opts))
 	root.AddCommand(initCmd(opts))
+	root.AddCommand(fleetCmd(opts))
 	root.AddCommand(hostCmd(opts))
 	root.AddCommand(capabilityCmd(opts))
 	root.AddCommand(jobCmd(opts))
@@ -200,6 +201,7 @@ func hostCmd(opts *appOpts) *cobra.Command {
 	}
 	probeCmd.Flags().StringVar(&hostName, "host", "", "host name override for snapshot and capabilities")
 	hc.AddCommand(probeCmd)
+	hc.AddCommand(hostListCmd(opts))
 	return hc
 }
 
@@ -240,6 +242,7 @@ func capabilityCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringVar(&hostName, "host", "", "host name to scope the capability to")
 	_ = addCmd.MarkFlagRequired("max")
 	capCmd.AddCommand(addCmd)
+	capCmd.AddCommand(capabilityListCmd(opts))
 	return capCmd
 }
 
@@ -1260,7 +1263,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 func mcpCmd(opts *appOpts) *cobra.Command {
 	return &cobra.Command{
 		Use:   "mcp",
-		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message and relajo_sessions",
+		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message, relajo_sessions and relajo_fleet",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, dbPath, store, err := opts.openEnv()
