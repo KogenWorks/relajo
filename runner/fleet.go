@@ -65,6 +65,18 @@ type FleetTier struct {
 	Meters          []FleetMeter `json:"meters"`
 	SelectedAccount string       `json:"selected_account,omitempty"`
 	SelectionReason string       `json:"selection_reason,omitempty"`
+
+	Candidates []FleetCandidate `json:"candidates,omitempty"`
+}
+
+type FleetCandidate struct {
+	Harness         string       `json:"harness"`
+	Model           string       `json:"model"`
+	Effort          string       `json:"effort"`
+	Capability      string       `json:"capability"`
+	Meters          []FleetMeter `json:"meters"`
+	SelectedAccount string       `json:"selected_account,omitempty"`
+	SelectionReason string       `json:"selection_reason,omitempty"`
 }
 
 type FleetNode struct {
@@ -499,36 +511,51 @@ func (q FleetQuery) tiers(ctx context.Context, now time.Time) ([]FleetTier, erro
 	var tiers []FleetTier
 	for _, name := range q.Config.TierNames() {
 		tier := q.Config.Tiers[name]
-		entry := FleetTier{Name: name, Harness: tier.Harness, Model: tier.Model, Effort: cmp.Or(tier.Effort, DefaultEffort), Capability: tier.Capability, Description: tier.Description, Meters: []FleetMeter{}}
-		group := ""
-		if tier.Harness == HarnessAgy {
-			group = AgyModelGroup(tier.Model)
-		}
-		for _, account := range OrderedAccounts(q.Config, tier.Harness) {
-			known := false
-			for _, reading := range readings {
-				if reading.Account != account.Name || reading.Harness != "" && reading.Harness != tier.Harness ||
-					group != "" && !strings.HasPrefix(reading.WindowName, group+":") {
-					continue
-				}
-				known = true
-				remaining := EffectiveRemaining(reading, now)
-				meter := FleetMeter{Account: account.Name, Window: reading.WindowName, Remaining: &remaining}
-				if reading.ResetAt > 0 {
-					meter.ResetAt = time.Unix(reading.ResetAt, 0).UTC().Format(time.RFC3339)
-				}
-				entry.Meters = append(entry.Meters, meter)
+		entry := FleetTier{Name: name, Description: tier.Description, Meters: []FleetMeter{}}
+		if tier.IsPool() {
+			for _, option := range tier.Candidates {
+				candidate := FleetCandidate{Harness: option.Harness, Model: option.Model, Effort: option.Effort, Capability: option.Capability}
+				candidate.Meters, candidate.SelectedAccount, candidate.SelectionReason = q.quota(option.Harness, option.Model, readings, now)
+				entry.Candidates = append(entry.Candidates, candidate)
 			}
-			if !known {
-				entry.Meters = append(entry.Meters, FleetMeter{Account: account.Name})
-			}
-		}
-		if decision := SelectAccount(q.Config, tier.Harness, tier.Model, readings, now); decision.Reason != "" {
-			entry.SelectedAccount, entry.SelectionReason = decision.Account.Name, decision.Reason
+		} else {
+			entry.Harness, entry.Model, entry.Effort, entry.Capability = tier.Harness, tier.Model, cmp.Or(tier.Effort, DefaultEffort), tier.Capability
+			entry.Meters, entry.SelectedAccount, entry.SelectionReason = q.quota(tier.Harness, tier.Model, readings, now)
 		}
 		tiers = append(tiers, entry)
 	}
 	return tiers, nil
+}
+
+func (q FleetQuery) quota(harness, model string, readings []UsageReading, now time.Time) (meters []FleetMeter, selected, reason string) {
+	meters = []FleetMeter{}
+	group := ""
+	if harness == HarnessAgy {
+		group = AgyModelGroup(model)
+	}
+	for _, account := range OrderedAccounts(q.Config, harness) {
+		known := false
+		for _, reading := range readings {
+			if reading.Account != account.Name || reading.Harness != "" && reading.Harness != harness ||
+				group != "" && !strings.HasPrefix(reading.WindowName, group+":") {
+				continue
+			}
+			known = true
+			remaining := EffectiveRemaining(reading, now)
+			meter := FleetMeter{Account: account.Name, Window: reading.WindowName, Remaining: &remaining}
+			if reading.ResetAt > 0 {
+				meter.ResetAt = time.Unix(reading.ResetAt, 0).UTC().Format(time.RFC3339)
+			}
+			meters = append(meters, meter)
+		}
+		if !known {
+			meters = append(meters, FleetMeter{Account: account.Name})
+		}
+	}
+	if decision := SelectAccount(q.Config, harness, model, readings, now); decision.Reason != "" {
+		selected, reason = decision.Account.Name, decision.Reason
+	}
+	return meters, selected, reason
 }
 
 func (s FleetSnapshot) WriteJSONL(out io.Writer) error {
@@ -585,32 +612,48 @@ func (s FleetSnapshot) Text() string {
 	}
 	lines = append(lines, "tiers:")
 	for _, tier := range s.Tiers {
-		tierLine := fmt.Sprintf("  %s harness=%s model=%s effort=%s capability=%s", tier.Name, tier.Harness, tier.Model, tier.Effort, tier.Capability)
+		tierLine := "  " + tier.Name
+		if len(tier.Candidates) == 0 {
+			tierLine += fmt.Sprintf(" harness=%s model=%s effort=%s capability=%s", tier.Harness, tier.Model, tier.Effort, tier.Capability)
+		} else {
+			tierLine += fmt.Sprintf(" candidates=%d", len(tier.Candidates))
+		}
 		if tier.Description != "" {
 			tierLine += fmt.Sprintf(" description=%q", tier.Description)
 		}
 		lines = append(lines, tierLine)
-		for _, meter := range tier.Meters {
-			line := "    meter account=" + meter.Account
-			if meter.Window != "" {
-				line += fmt.Sprintf(" window=%q", meter.Window)
-			}
-			if meter.Remaining == nil {
-				line += " remaining=" + fleetUnknown
-			} else {
-				line += fmt.Sprintf(" remaining=%.2f", *meter.Remaining)
-			}
-			if meter.ResetAt != "" {
-				line += " reset=" + meter.ResetAt
-			}
-			lines = append(lines, line)
-		}
-		if tier.SelectedAccount != "" {
-			lines = append(lines, fmt.Sprintf("    selected account=%s reason=%q", tier.SelectedAccount, tier.SelectionReason))
+		lines = append(lines, quotaLines("    ", tier.Meters, tier.SelectedAccount, tier.SelectionReason)...)
+		for i, candidate := range tier.Candidates {
+			lines = append(lines, fmt.Sprintf("    candidate %d harness=%s model=%s effort=%s capability=%s",
+				i+1, candidate.Harness, candidate.Model, candidate.Effort, candidate.Capability))
+			lines = append(lines, quotaLines("      ", candidate.Meters, candidate.SelectedAccount, candidate.SelectionReason)...)
 		}
 	}
 	lines = append(lines, "tree:")
 	return strings.Join(append(lines, fleetTreeLines(s.Nodes)...), "\n")
+}
+
+func quotaLines(indent string, meters []FleetMeter, selected, reason string) []string {
+	var lines []string
+	for _, meter := range meters {
+		line := indent + "meter account=" + meter.Account
+		if meter.Window != "" {
+			line += fmt.Sprintf(" window=%q", meter.Window)
+		}
+		if meter.Remaining == nil {
+			line += " remaining=" + fleetUnknown
+		} else {
+			line += fmt.Sprintf(" remaining=%.2f", *meter.Remaining)
+		}
+		if meter.ResetAt != "" {
+			line += " reset=" + meter.ResetAt
+		}
+		lines = append(lines, line)
+	}
+	if selected != "" {
+		lines = append(lines, fmt.Sprintf("%sselected account=%s reason=%q", indent, selected, reason))
+	}
+	return lines
 }
 
 func fleetTreeLines(nodes []FleetNode) []string {

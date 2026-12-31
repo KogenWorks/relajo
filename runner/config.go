@@ -2,6 +2,8 @@ package runner
 
 import (
 	"bufio"
+	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +51,14 @@ type Tier struct {
 	Effort      string
 	Capability  string
 	Description string
+	Candidates  []Candidate
+}
+
+type Candidate struct {
+	Harness    string
+	Model      string
+	Effort     string
+	Capability string
 }
 
 type HostConfig struct {
@@ -157,6 +167,7 @@ func LoadConfig(path string) (Config, error) {
 
 func parseConfigTOML(cfg Config, content string) (Config, error) {
 	section := ""
+	candidateTier := ""
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	lineNum := 0
 	for scanner.Scan() {
@@ -166,7 +177,19 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 		if line == "" {
 			continue
 		}
+		if tierName, ok := candidatesTableTier(line); ok {
+			if tierName == "" {
+				return cfg, fmt.Errorf("%s:%d: empty tier name", cfg.Path, lineNum)
+			}
+			t := cfg.Tiers[tierName]
+			t.Name = tierName
+			t.Candidates = append(t.Candidates, Candidate{})
+			cfg.Tiers[tierName] = t
+			section, candidateTier = "", tierName
+			continue
+		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			candidateTier = ""
 			section = strings.TrimSpace(line[1 : len(line)-1])
 			if strings.HasPrefix(section, "tiers.") {
 				tierName := strings.TrimSpace(strings.TrimPrefix(section, "tiers."))
@@ -234,7 +257,12 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 		}
 		key := strings.TrimSpace(line[:eq])
 		val := strings.TrimSpace(line[eq+1:])
-		if section == "" {
+		if candidateTier != "" {
+			candidates := cfg.Tiers[candidateTier].Candidates
+			if err := setCandidateKey(&candidates[len(candidates)-1], key, val); err != nil {
+				return cfg, fmt.Errorf("%s:%d: tiers.%s.candidates.%s: %w", cfg.Path, lineNum, candidateTier, key, err)
+			}
+		} else if section == "" {
 			switch key {
 			case "db":
 				s, err := parseTOMLString(val)
@@ -490,6 +518,12 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 		return cfg, err
 	}
 	for name, t := range cfg.Tiers {
+		if t.IsPool() {
+			if err := completeCandidates(t); err != nil {
+				return cfg, fmt.Errorf("%s: tiers.%s: %w", cfg.Path, name, err)
+			}
+			continue
+		}
 		if t.Capability == "" {
 			t.Capability = t.Harness
 			cfg.Tiers[name] = t
@@ -508,6 +542,50 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func candidatesTableTier(line string) (string, bool) {
+	table, opened := strings.CutPrefix(line, "[[")
+	table, closed := strings.CutSuffix(table, "]]")
+	table, isTier := strings.CutPrefix(strings.TrimSpace(table), "tiers.")
+	table, isCandidates := strings.CutSuffix(table, ".candidates")
+	return strings.TrimSpace(table), opened && closed && isTier && isCandidates
+}
+
+func setCandidateKey(c *Candidate, key, val string) error {
+	s, err := parseTOMLString(val)
+	if err != nil {
+		return err
+	}
+	switch key {
+	case "harness":
+		c.Harness = s
+	case "model":
+		c.Model = s
+	case "effort":
+		c.Effort, err = ValidateEffort(s)
+	case "capability":
+		c.Capability = s
+	}
+	return err
+}
+
+func completeCandidates(t Tier) error {
+	if t.Harness != "" || t.Model != "" || t.Effort != "" || t.Capability != "" {
+		return errors.New("set harness, model, effort and capability either on the tier or in [[candidates]] entries, not both")
+	}
+	for i := range t.Candidates {
+		c := &t.Candidates[i]
+		if !ValidHarness(c.Harness) {
+			return fmt.Errorf("candidate %d has invalid or missing harness %q", i+1, c.Harness)
+		}
+		if c.Model == "" {
+			return fmt.Errorf("candidate %d: model is required", i+1)
+		}
+		c.Effort = cmp.Or(c.Effort, DefaultEffort)
+		c.Capability = cmp.Or(c.Capability, c.Harness)
+	}
+	return nil
 }
 
 func stripTOMLComment(line string) string {

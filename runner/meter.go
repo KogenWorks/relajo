@@ -52,6 +52,7 @@ type AccountDecision struct {
 	Reason        string
 	WaitReason    string
 	EarliestReset int64
+	WeeklyReset   int64
 }
 
 type AgyUsageRunner interface {
@@ -429,11 +430,11 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 		for _, r := range acctReadings {
 			floor := minRem
 			under := EffectiveRemaining(r, now) < floor
-			if len(accounts) > 1 && longest > shortWindow && windowDuration(r.WindowName) == longest && r.ResetAt > nowUnix {
+			if longest > shortWindow && windowDuration(r.WindowName) == longest && r.ResetAt > nowUnix {
 				if reset == 0 || r.ResetAt < reset {
 					reset = r.ResetAt
 				}
-				if time.Duration(r.ResetAt-nowUnix)*time.Second <= expiringWithin {
+				if len(accounts) > 1 && time.Duration(r.ResetAt-nowUnix)*time.Second <= expiringWithin {
 					floor = min(ExpiringMinRemaining, minRem)
 					under = r.RemainingFraction <= floor+fractionTolerance
 				}
@@ -454,9 +455,9 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 		switch {
 		case blocked:
 		case len(accounts) == 1:
-			return AccountDecision{Account: acct, Selected: true}
+			return AccountDecision{Account: acct, Selected: true, WeeklyReset: reset}
 		case !best.Selected || reset > 0 && (bestReset == 0 || reset < bestReset):
-			best = AccountDecision{Account: acct, Selected: true}
+			best = AccountDecision{Account: acct, Selected: true, WeeklyReset: reset}
 			bestReset = reset
 			tied = false
 		case reset == bestReset:
@@ -634,6 +635,14 @@ func (s *Store) ClaimJob(ctx context.Context, id string, leaseDuration time.Dura
 }
 
 func (s *Store) ClaimJobForHost(ctx context.Context, id, host string, leaseDuration time.Duration, account string) (*Job, error) {
+	return s.claim(ctx, id, host, leaseDuration, account, nil)
+}
+
+func (s *Store) claimRoutedJob(ctx context.Context, routed Job, host string, leaseDuration time.Duration, account string) (*Job, error) {
+	return s.claim(ctx, routed.ID, host, leaseDuration, account, &routed)
+}
+
+func (s *Store) claim(ctx context.Context, id, host string, leaseDuration time.Duration, account string, routed *Job) (*Job, error) {
 	now := s.nowUnix()
 	leaseExpires := s.nowTime().Add(leaseDuration).Unix()
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -641,6 +650,16 @@ func (s *Store) ClaimJobForHost(ctx context.Context, id, host string, leaseDurat
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if routed != nil {
+		command, err := json.Marshal(routed.Command)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET capability = ?, command_json = ? WHERE id = ? AND status = ?`,
+			routed.Capability, string(command), id, JobStatusQueued); err != nil {
+			return nil, err
+		}
+	}
 	row := tx.QueryRowContext(ctx, `
 		SELECT j.id, j.namespace, j.capability, j.command_json, j.cwd, j.status,
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,

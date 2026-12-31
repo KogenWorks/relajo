@@ -265,7 +265,26 @@ func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, err
 		ParentSessionID: m.parentSession(),
 		SSHRunner:       m.SSHRunner,
 	}
-	route, err := spawner.Route(ctx, cmp.Or(stringArgument(args, "capability"), tier.Capability), stringArgument(args, "host"))
+	request := SpawnRequest{
+		Task:    stringArgument(args, "task"),
+		Harness: tier.Harness,
+		Model:   tier.Model,
+		Effort:  effort,
+		Tier:    tierName,
+		Alias:   stringArgument(args, "alias"),
+	}
+	var route Route
+	if tier.IsPool() {
+		request.Effort = ""
+		pool := PoolRequest{Tier: tier, Capability: stringArgument(args, "capability"), Host: stringArgument(args, "host")}
+		routed, routeErr := spawner.RoutePool(ctx, pool)
+		if routeErr == nil {
+			route, request = routed.Route, routed.SpawnRequest(pool, request)
+		}
+		err = routeErr
+	} else {
+		route, err = spawner.Route(ctx, cmp.Or(stringArgument(args, "capability"), tier.Capability), stringArgument(args, "host"))
+	}
 	if err != nil {
 		return "", fmt.Errorf("tier %q: %w", tierName, err)
 	}
@@ -275,16 +294,8 @@ func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, err
 			return "", err
 		}
 	}
-	result, err := spawner.Spawn(ctx, SpawnRequest{
-		Task:    stringArgument(args, "task"),
-		Harness: tier.Harness,
-		Model:   tier.Model,
-		Effort:  effort,
-		Tier:    tierName,
-		Cwd:     cwd,
-		Route:   route,
-		Alias:   stringArgument(args, "alias"),
-	})
+	request.Cwd, request.Route = cwd, route
+	result, err := spawner.Spawn(ctx, request)
 	if err != nil {
 		return "", err
 	}

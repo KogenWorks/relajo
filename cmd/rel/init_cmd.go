@@ -191,7 +191,9 @@ func configuredHarnesses(cfg runner.Config) []string {
 	var configured []string
 	for _, harness := range []string{runner.HarnessClaude, runner.HarnessCodex, runner.HarnessAgy} {
 		_, lookErr := exec.LookPath(harness)
-		usedByTier := slices.ContainsFunc(cfg.TierNames(), func(name string) bool { return cfg.Tiers[name].Harness == harness })
+		usedByTier := slices.ContainsFunc(cfg.TierNames(), func(name string) bool {
+			return slices.ContainsFunc(cfg.Tiers[name].Options(), func(option runner.Candidate) bool { return option.Harness == harness })
+		})
 		if lookErr == nil || usedByTier {
 			configured = append(configured, harness)
 		}

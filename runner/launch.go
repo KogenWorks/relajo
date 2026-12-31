@@ -21,8 +21,10 @@ type LaunchSelection struct {
 func ConfiguredModel(cfg Config, harness string, tierNames ...string) (string, error) {
 	var tables []string
 	for _, name := range tierNames {
-		if tier := cfg.Tiers[name]; tier.Harness == harness && tier.Model != "" {
-			return tier.Model, nil
+		for _, option := range cfg.Tiers[name].Options() {
+			if option.Harness == harness && option.Model != "" {
+				return option.Model, nil
+			}
 		}
 		tables = append(tables, "[tiers."+name+"]")
 	}
@@ -39,14 +41,18 @@ func SelectLaunch(cfg Config, harness string, readings []UsageReading, now time.
 	if !decision.Selected {
 		return LaunchSelection{}, errors.New(decision.WaitReason)
 	}
-	selection := LaunchSelection{Model: model, Account: decision.Account.Name}
-	if _, configured := cfg.Accounts[decision.Account.Name]; configured {
-		selection.Env = append(selection.Env, "RELAJO_ACCOUNT="+decision.Account.Name)
-		if key, home, ok := accountHomeEnv(decision.Account); ok {
+	return AccountLaunch(cfg, model, decision.Account), nil
+}
+
+func AccountLaunch(cfg Config, model string, account AccountConfig) LaunchSelection {
+	selection := LaunchSelection{Model: model, Account: account.Name}
+	if _, configured := cfg.Accounts[account.Name]; configured {
+		selection.Env = append(selection.Env, "RELAJO_ACCOUNT="+account.Name)
+		if key, home, ok := accountHomeEnv(account); ok {
 			selection.Env = append(selection.Env, key+"="+home)
 		}
 	}
-	return selection, nil
+	return selection
 }
 
 func accountHomeEnv(acct AccountConfig) (string, string, bool) {

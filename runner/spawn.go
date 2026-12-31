@@ -44,6 +44,9 @@ type SpawnRequest struct {
 	Cwd     string
 	Route   Route
 	Alias   string
+
+	PoolHarness    string
+	PoolCapability string
 }
 
 type SpawnResult struct {
@@ -81,7 +84,7 @@ func (c Config) LookupTier(name string) (Tier, error) {
 		return Tier{}, fmt.Errorf("unknown tier %q: add a [tiers.%s] table to %s (defined tiers: %s)",
 			name, name, c.Path, strings.Join(c.TierNames(), ", "))
 	}
-	if !ValidHarness(tier.Harness) {
+	if !tier.IsPool() && !ValidHarness(tier.Harness) {
 		return Tier{}, fmt.Errorf("tier %q has invalid or missing harness in %s", name, c.Path)
 	}
 	return tier, nil
@@ -142,8 +145,8 @@ func (s Spawner) Route(ctx context.Context, capability, host string) (Route, err
 	if err != nil {
 		return Route{}, err
 	}
-	return Route{}, fmt.Errorf("capability %q is not registered on this machine or any configured host (registered capabilities: %s)",
-		route.Capability, registered)
+	return Route{}, fmt.Errorf("capability %q %w (registered capabilities: %s)",
+		route.Capability, errCapabilityMissing, registered)
 }
 
 func (s Spawner) registeredCapabilities(ctx context.Context, localName string) (string, error) {
@@ -239,6 +242,12 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 		command = append(command, "--db", dbPath)
 	}
 	command = append(command, "--namespace", namespace, "sessions", "start", req.Harness)
+	if req.PoolHarness != "" {
+		command = append(command, "--harness", req.PoolHarness)
+	}
+	if req.PoolCapability != "" {
+		command = append(command, "--capability", req.PoolCapability)
+	}
 	if req.Effort != "" {
 		command = append(command, "--effort", req.Effort)
 	}

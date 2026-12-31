@@ -259,6 +259,20 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			}
 		}
 		for _, candidate := range queued {
+			var pooled *poolDispatch
+			if tier, ok := s.Config.Tiers[candidate.Tier]; ok && tier.IsPool() {
+				if harness, _ := JobHarnessAndModel(candidate, s.Config); harness == "" {
+					dispatch, err := s.routePoolJob(ctx, candidate, tier, hostName, readings, now)
+					if err != nil {
+						return err
+					}
+					if !dispatch.Decision.Selected {
+						s.holdForPool(ctx, candidate, dispatch.poolChoice, now)
+						continue
+					}
+					pooled, candidate = &dispatch, dispatch.job
+				}
+			}
 			if HasHeadroomFloors(s.Config) && IsHeavyCapability(candidate.Capability, hostSnap) {
 				res, resErr := s.resourceReader().ReadResources(ctx, candidate.Cwd)
 				if resErr != nil {
@@ -274,7 +288,9 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			}
 			harness, model := JobHarnessAndModel(candidate, s.Config)
 			account, selectionReason := "", ""
-			if harness != "" {
+			if pooled != nil {
+				account, selectionReason = pooled.Decision.Account.Name, pooled.Decision.Reason
+			} else if harness != "" {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
 					if s.holdQueuedJob(ctx, candidate, dec.WaitReason, dec.WaitReason) {
@@ -293,7 +309,12 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				}
 				account, selectionReason = dec.Account.Name, dec.Reason
 			}
-			job, err := s.Store.ClaimJobForHost(ctx, candidate.ID, hostName, s.leaseDuration(), account)
+			var job *Job
+			if pooled != nil {
+				job, err = s.Store.claimRoutedJob(ctx, candidate, hostName, s.leaseDuration(), account)
+			} else {
+				job, err = s.Store.ClaimJobForHost(ctx, candidate.ID, hostName, s.leaseDuration(), account)
+			}
 			if err != nil {
 				return err
 			}
@@ -311,6 +332,9 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			selection := ""
 			if selectionReason != "" {
 				selection = fmt.Sprintf(" account=%s reason=%q", job.Account, selectionReason)
+			}
+			if pooled != nil {
+				selection = fmt.Sprintf(" candidate=%s%s", pooled.Candidate.label(), selection)
 			}
 			s.logf("job %s dispatched capability=%s tier=%s%s", job.ID, job.Capability, job.Tier, selection)
 			if wg != nil {

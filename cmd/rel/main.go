@@ -776,11 +776,17 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				if tier, err = cfg.LookupTier(startTier); err != nil {
 					return opts.fail(h, err.Error())
 				}
-				if tier.Harness != h {
+				switch {
+				case tier.IsPool():
+					if len(tier.Matching(h, startModel)) == 0 {
+						return opts.fail(h, fmt.Sprintf("tier %q has no candidate with harness %q and model %q", startTier, h, cmp.Or(startModel, "any")))
+					}
+				case tier.Harness != h:
 					return opts.fail(h, fmt.Sprintf("tier %q uses harness %q, not %q", startTier, tier.Harness, h))
+				default:
+					startModel = cmp.Or(startModel, tier.Model)
+					startEffort = cmp.Or(startEffort, tier.Effort)
 				}
-				startModel = cmp.Or(startModel, tier.Model)
-				startEffort = cmp.Or(startEffort, tier.Effort)
 			}
 			if _, err := runner.ValidateEffort(startEffort); err != nil {
 				return opts.fail(h, err.Error())
@@ -789,8 +795,10 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			capability := cmp.Or(startCapability, tier.Capability)
 			var spawner runner.Spawner
 			var route runner.Route
-			routed := startBackground || capability != "" || startHost != ""
-			if routed && !startPrint {
+			routed := startBackground || capability != "" || startHost != "" || tier.IsPool()
+			pool := runner.PoolRequest{Tier: tier, Harness: h, Model: startModel, Capability: startCapability, Host: startHost, Preview: startPrint}
+			var pooled runner.PoolRoute
+			if routed && (!startPrint || tier.IsPool()) {
 				_, dbPath, store, openErr := opts.openEnv()
 				if openErr != nil {
 					return opts.fail(h, openErr.Error())
@@ -798,7 +806,12 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				defer store.Close()
 				parent, _ := os.LookupEnv("RELAJO_SESSION")
 				spawner = runner.Spawner{Store: store, Config: cfg, DBPath: dbPath, Namespace: opts.namespace, ParentSessionID: parent}
-				if route, err = spawner.Route(cmd.Context(), capability, startHost); err != nil {
+				if tier.IsPool() {
+					if pooled, err = spawner.RoutePool(cmd.Context(), pool); err != nil {
+						return opts.fail(h, err.Error())
+					}
+					route = pooled.Route
+				} else if route, err = spawner.Route(cmd.Context(), capability, startHost); err != nil {
 					return opts.fail(h, err.Error())
 				}
 			}
@@ -808,7 +821,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 			}
 			if (startBackground || route.Remote) && !startPrint {
-				result, err := spawner.Spawn(cmd.Context(), runner.SpawnRequest{
+				request := runner.SpawnRequest{
 					Task:    prompt,
 					Harness: h,
 					Model:   startModel,
@@ -817,7 +830,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					Cwd:     workDir,
 					Route:   route,
 					Alias:   startAlias,
-				})
+				}
+				if tier.IsPool() {
+					request = pooled.SpawnRequest(pool, request)
+				}
+				result, err := spawner.Spawn(cmd.Context(), request)
 				if err != nil {
 					return opts.fail(h, err.Error())
 				}
@@ -825,7 +842,13 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return err
 			}
 			launch := runner.LaunchSelection{Model: startModel}
-			if startModel == "" {
+			if tier.IsPool() {
+				if !pooled.Decision.Selected {
+					return opts.fail(h, pooled.WaitReason)
+				}
+				launch = runner.AccountLaunch(cfg, pooled.Candidate.Model, pooled.Decision.Account)
+				startEffort = cmp.Or(startEffort, pooled.Candidate.Effort)
+			} else if startModel == "" {
 				launch, err = opts.selectLaunch(cmd.Context(), h, runner.TierCheap)
 				if err != nil {
 					return opts.fail(h, err.Error())

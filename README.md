@@ -96,6 +96,28 @@ The command runs with `/bin/sh`, gets `RELAJO_ACCOUNT` (and `CLAUDE_CONFIG_DIR` 
 
 `reset_at` is RFC 3339 or Unix seconds. For `agy`, add `"group"` to each window (`Gemini Models` or `Claude and GPT models`). A failing command leaves that account's last readings in place, is reported as a warning and does not affect other accounts.
 
+### Candidate pools
+
+A tier can list several candidates instead of one `harness` and `model`:
+
+```toml
+[tiers.general]
+description = "coding and research"
+
+[[tiers.general.candidates]]
+harness = "claude"
+model = "<claude model>"
+
+[[tiers.general.candidates]]
+harness = "codex"
+model = "<codex model>"
+effort = "medium"
+```
+
+`harness` and `model` are required in each candidate; `effort` and `capability` default as for any tier. When a queued job is dispatched, a candidate is eligible if its capability has a free slot on this machine and one of its accounts is above the quota floor. Among those, the one whose weekly window resets soonest runs; list order breaks ties, and candidates with no known reset come last. When none is eligible the job waits and records why for each candidate. Nothing outside the list is ever used.
+
+`rel sessions start <harness> --tier <pool>` chooses only among that harness's candidates. A job sent to another host gets its candidate chosen, from this machine's readings, before it is sent.
+
 ### Fleet state
 
 `rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless they have an alias or a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
