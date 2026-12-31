@@ -371,6 +371,17 @@ func migrateStore(db *sql.DB) error {
 			finished_at INTEGER,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS session_hosts (
+			session_id TEXT PRIMARY KEY,
+			host TEXT NOT NULL,
+			namespace TEXT NOT NULL,
+			harness TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS catalog_sync (
+			destination TEXT PRIMARY KEY,
+			pushed_until INTEGER NOT NULL DEFAULT 0,
+			pulled_until INTEGER NOT NULL DEFAULT 0
+		)`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id TEXT PRIMARY KEY,
 			namespace TEXT NOT NULL DEFAULT 'default',
@@ -1342,17 +1353,17 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
 		_, err := s.DB.ExecContext(ctx, `
 			UPDATE jobs
-			SET status = ?, exit_code = ?, result = ?, finished_at = COALESCE(finished_at, ?), updated_at = ?
+			SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), finished_at = COALESCE(finished_at, ?), updated_at = ?
 			WHERE id = ? AND status IN (?, ?)`,
-			state.Status, exitCode, state.Result, now, now, id, JobStatusQueued, JobStatusRunning,
+			state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning,
 		)
 		return err
 	}
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE jobs
-		SET status = ?, exit_code = ?, result = ?, updated_at = ?
+		SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), updated_at = ?
 		WHERE id = ? AND status IN (?, ?)`,
-		state.Status, exitCode, state.Result, now, id, JobStatusQueued, JobStatusRunning,
+		state.Status, exitCode, state.Result, state.SessionID, now, id, JobStatusQueued, JobStatusRunning,
 	)
 	return err
 }
@@ -1855,6 +1866,18 @@ func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) (
 	return out, nil
 }
 
+type targetNotFoundError struct {
+	target string
+}
+
+func (e targetNotFoundError) Error() string {
+	return fmt.Sprintf("session or job %q not found", e.target)
+}
+
+func (e targetNotFoundError) Is(target error) bool {
+	return target == sql.ErrNoRows
+}
+
 func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Session, string, error) {
 	if target == "" {
 		return Session{}, "", errors.New("session or job id is required")
@@ -1877,7 +1900,7 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Sessio
 	job, err := s.GetJob(ctx, target)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return Session{}, "", fmt.Errorf("session or job %q not found", target)
+			return Session{}, "", targetNotFoundError{target: target}
 		}
 		return Session{}, "", err
 	}
@@ -2112,4 +2135,62 @@ func (s *Store) ListJobSessions(ctx context.Context, jobID string) ([]Session, e
 		out = append(out, sess)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) SetJobSessionID(ctx context.Context, jobID, sessionID string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE jobs SET session_id = ?, updated_at = ? WHERE id = ?`, sessionID, s.nowUnix(), jobID)
+	return err
+}
+
+func (s *Store) JobSessionID(ctx context.Context, job Job) (string, error) {
+	if job.SessionID != "" {
+		return job.SessionID, nil
+	}
+	var id string
+	err := s.DB.QueryRowContext(ctx, `SELECT id FROM sessions WHERE job_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, job.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+func (s *Store) remoteJobForSession(ctx context.Context, sessionID string) (Session, string, error) {
+	sess := Session{ID: sessionID}
+	err := s.DB.QueryRowContext(ctx, `SELECT id, host, namespace FROM jobs WHERE session_id = ? AND host != '' ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID).
+		Scan(&sess.JobID, &sess.Host, &sess.Namespace)
+	return sess, sess.JobID, err
+}
+
+func (s *Store) cachedSessionHost(ctx context.Context, sessionID string) (Session, error) {
+	sess := Session{ID: sessionID}
+	err := s.DB.QueryRowContext(ctx, `SELECT host, namespace, harness FROM session_hosts WHERE session_id = ?`, sessionID).
+		Scan(&sess.Host, &sess.Namespace, &sess.Harness)
+	return sess, err
+}
+
+func (s *Store) cacheSessionHost(ctx context.Context, sess Session) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO session_hosts (session_id, host, namespace, harness) VALUES (?, ?, ?, ?)
+		ON CONFLICT(session_id) DO UPDATE SET host = excluded.host, namespace = excluded.namespace, harness = excluded.harness`,
+		sess.ID, sess.Host, sess.Namespace, sess.Harness,
+	)
+	return err
+}
+
+func (s *Store) catalogSyncMarks(ctx context.Context, destination string) (pushedUntil, pulledUntil int64, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT pushed_until, pulled_until FROM catalog_sync WHERE destination = ?`, destination).
+		Scan(&pushedUntil, &pulledUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	return pushedUntil, pulledUntil, err
+}
+
+func (s *Store) saveCatalogSyncMarks(ctx context.Context, destination string, pushedUntil, pulledUntil int64) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO catalog_sync (destination, pushed_until, pulled_until) VALUES (?, ?, ?)
+		ON CONFLICT(destination) DO UPDATE SET pushed_until = excluded.pushed_until, pulled_until = excluded.pulled_until`,
+		destination, pushedUntil, pulledUntil,
+	)
+	return err
 }

@@ -564,7 +564,7 @@ func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Conf
 }
 
 func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMessageOptions) (PeerMessageResult, error) {
-	sess, jobID, err := store.ResolveSessionTarget(ctx, opts.Target)
+	sess, jobID, err := resolveTargetAcrossHosts(ctx, store, cfg, opts.SSHRunner, opts.Target)
 	if err != nil {
 		return PeerMessageResult{}, err
 	}

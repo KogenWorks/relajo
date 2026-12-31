@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,7 +23,10 @@ import (
 
 var version = "dev"
 
-const executorPollInterval = time.Second
+const (
+	executorPollInterval = time.Second
+	sshCloseTimeout      = 5 * time.Second
+)
 
 const rootDescription = `rel is a local-first tool for running, delegating and tracking AI agent
 sessions across harnesses (Claude Code, Codex, Antigravity) and your own
@@ -408,6 +410,13 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				}
 				if j.ParentSessionID != "" {
 					msg += " parent=" + j.ParentSessionID
+				}
+				sessionID, err := store.JobSessionID(cmd.Context(), j)
+				if err != nil {
+					return opts.fail(j.ID, err.Error())
+				}
+				if sessionID != "" {
+					msg += " session_id=" + sessionID
 				}
 				if j.Result != "" {
 					msg += fmt.Sprintf(" result=%q", j.Result)
@@ -876,10 +885,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			}
 
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
-			harnessEnv := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-				return strings.HasPrefix(entry, runner.JobEnvKey+"=")
-			})
-			execCmd.Env = append(harnessEnv, hc.Env...)
+			execCmd.Env = append(os.Environ(), hc.Env...)
 			execCmd.Dir = cwd
 			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			execCmd.Stdin = os.Stdin
@@ -1124,13 +1130,14 @@ func checkCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(sessID, err.Error())
 			}
 			defer store.Close()
-			sess, err := store.GetSession(cmd.Context(), sessID)
+			sess, err := runner.FindSession(cmd.Context(), store, cfg, nil, sessID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return opts.fail(sessID, "session not found")
 				}
 				return opts.fail(sessID, err.Error())
 			}
+			sessID = sess.ID
 			remoteArgs := []string{"check", sessID}
 			if opts.jsonl {
 				remoteArgs = append([]string{"--jsonl"}, remoteArgs...)
@@ -1212,6 +1219,11 @@ func serveCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("serve", err.Error())
 			}
 			defer func() { err = errors.Join(err, release()) }()
+			defer func() {
+				closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sshCloseTimeout)
+				defer cancel()
+				err = errors.Join(err, runner.CloseSSHConnections(closeCtx, cfg))
+			}()
 
 			srv := &runner.Server{
 				Store:         store,
@@ -1318,6 +1330,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 			}
 			envSession := os.Getenv("RELAJO_SESSION")
+			in.JobID = os.Getenv(runner.JobEnvKey)
 			detectRole := func() string {
 				headless, err := runner.HarnessProcessIsHeadless(cmd.Context(), os.Getppid())
 				if err != nil {

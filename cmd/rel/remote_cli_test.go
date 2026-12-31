@@ -31,6 +31,7 @@ func setupFakeSSH(t *testing.T, relBin, remoteDB, remoteCfg, logFile string) str
 	binDir := t.TempDir()
 	sshPath := filepath.Join(binDir, "ssh")
 	script := fmt.Sprintf(`#!/bin/sh
+while [ "$1" = "-o" ]; do shift 2; done
 dest="$1"
 shift
 echo "$dest :: $*" >> %q

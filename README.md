@@ -49,6 +49,8 @@ ssh = "you@studio.local"
 capabilities = ["ollama"]
 ```
 
+Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
+
 ## Development
 
 Go 1.27.2 and, for the race detector, a C compiler are required.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -67,7 +68,7 @@ func (m *MCPServer) tools() []mcpTool {
 			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.",
 				tiers),
 			parameters: []toolParameter{
-				{name: "session", kind: "string", description: "Receiving session UUID", required: true},
+				{name: "session", kind: "string", description: "Receiving session UUID, or the job id of a worker", required: true},
 				{name: "message", kind: "string", description: "Message text", required: true},
 			},
 			call: m.message,
@@ -252,14 +253,18 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	}
 	job, err := m.Store.GetJob(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		sess, err := m.Store.GetSession(ctx, id)
+		sess, err := FindSession(ctx, m.Store, m.Config, m.SSHRunner, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", fmt.Errorf("job or session %q not found", id)
 		}
 		if err != nil {
 			return "", err
 		}
-		text := m.describeSession(ctx, sess)
+		text, handled, err := m.describeOwningHost(ctx, sess)
+		if handled || err != nil {
+			return text, err
+		}
+		text = m.describeSession(ctx, sess)
 		if sess.JobID != "" {
 			if job, err := m.Store.GetJob(ctx, sess.JobID); err == nil {
 				text += "\n" + describeJob(job)
@@ -285,11 +290,22 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	if err != nil {
 		return "", err
 	}
+	if job.SessionID, err = m.Store.JobSessionID(ctx, job); err != nil {
+		return "", err
+	}
 	var lines []string
 	for _, sess := range sessions {
 		lines = append(lines, m.describeSession(ctx, sess))
 	}
-	if len(sessions) == 0 {
+	if len(sessions) == 0 && job.Host != "" && job.SessionID != "" {
+		text, _, err := m.describeOwningHost(ctx, Session{ID: job.SessionID, Host: job.Host})
+		if err != nil {
+			pollProblem = err.Error()
+		} else if text != "" {
+			lines = append(lines, text)
+		}
+	}
+	if len(lines) == 0 {
 		lines = append(lines, "last_action=unknown")
 	}
 	if pollProblem != "" {
@@ -323,6 +339,9 @@ func describeJob(job Job) string {
 	if job.Host != "" {
 		text += " host=" + job.Host
 	}
+	if job.SessionID != "" {
+		text += " session_id=" + job.SessionID
+	}
 	if job.ExitCode.Valid {
 		text += fmt.Sprintf(" exit_code=%d", job.ExitCode.Int64)
 	}
@@ -343,6 +362,26 @@ func (m *MCPServer) describeSession(ctx context.Context, sess Session) string {
 		text += " time=" + time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
 	}
 	return text
+}
+
+func (m *MCPServer) describeOwningHost(ctx context.Context, sess Session) (string, bool, error) {
+	out, remote, err := InspectOnOwningHost(ctx, m.SSHRunner, m.Config, sess, []string{"sessions", "show", sess.ID})
+	if err != nil || !remote {
+		return "", false, err
+	}
+	var shown struct {
+		CatalogRow
+		LastAction string `json:"last_action"`
+	}
+	if err := json.Unmarshal(out, &shown); err != nil {
+		return "", false, fmt.Errorf("parse session %q from host %q: %w", sess.ID, sess.Host, err)
+	}
+	text := fmt.Sprintf("session=%s harness=%s session_state=%s host=%s cwd=%s last_action=%s",
+		sess.ID, shown.Harness, cmp.Or(shown.State, "unknown"), sess.Host, shown.Cwd, cmp.Or(shown.LastAction, "unknown"))
+	if shown.Summary != "" {
+		text += "\nsummary:\n" + shown.Summary
+	}
+	return text, true, nil
 }
 
 func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, error) {

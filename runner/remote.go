@@ -24,7 +24,11 @@ type ExecSSHRunner struct{}
 
 func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []string, stdin io.Reader) ([]byte, error) {
 	remoteCmd := FormatRemoteCommand(args)
-	cmd := exec.CommandContext(ctx, "ssh", destination, remoteCmd)
+	options, err := sshMultiplexArgs()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "ssh", append(options, destination, remoteCmd)...)
 	cmd.Stdin = stdin
 	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
@@ -237,11 +241,12 @@ func StopRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, jo
 }
 
 type RemoteJobState struct {
-	ID       string
-	Status   string
-	HasExit  bool
-	ExitCode int
-	Result   string
+	ID        string
+	Status    string
+	HasExit   bool
+	ExitCode  int
+	Result    string
+	SessionID string
 }
 
 func PollRemoteHostJobs(ctx context.Context, sshRunner SSHRunner, host HostConfig) (map[string]RemoteJobState, error) {
@@ -272,22 +277,17 @@ func ParseRemoteJobListJSONL(data []byte) map[string]RemoteJobState {
 		if f.Path == "" || f.Level != LevelNote {
 			continue
 		}
-		status, hasExit, exitCode, result := ParseJobListMessage(f.Message)
-		if status == "" {
+		state := ParseJobListMessage(f.Message)
+		if state.Status == "" {
 			continue
 		}
-		states[f.Path] = RemoteJobState{
-			ID:       f.Path,
-			Status:   status,
-			HasExit:  hasExit,
-			ExitCode: exitCode,
-			Result:   result,
-		}
+		state.ID = f.Path
+		states[f.Path] = state
 	}
 	return states
 }
 
-func ParseJobListMessage(msg string) (status string, hasExit bool, exitCode int, result string) {
+func ParseJobListMessage(msg string) (state RemoteJobState) {
 	i := 0
 	n := len(msg)
 	for i < n {
@@ -344,15 +344,17 @@ func ParseJobListMessage(msg string) (status string, hasExit bool, exitCode int,
 		}
 		switch key {
 		case "status":
-			status = val
+			state.Status = val
 		case "exit_code":
 			if code, err := strconv.Atoi(val); err == nil {
-				hasExit = true
-				exitCode = code
+				state.HasExit = true
+				state.ExitCode = code
 			}
 		case "result":
-			result = val
+			state.Result = val
+		case "session_id":
+			state.SessionID = val
 		}
 	}
-	return status, hasExit, exitCode, result
+	return state
 }

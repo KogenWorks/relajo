@@ -5,11 +5,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -908,12 +912,47 @@ func (s *Store) ImportCatalogRows(ctx context.Context, rows []CatalogRow) (int, 
 			ExitedAt:        exited,
 			IsBase:          r.IsBase,
 		}
-		if err := s.UpsertSession(ctx, sess); err != nil {
+		if err := s.importSession(ctx, sess); err != nil {
 			return count, err
 		}
 		count++
 	}
 	return count, nil
+}
+
+func (s *Store) importSession(ctx context.Context, incoming Session) error {
+	before, beforeErr := s.GetSession(ctx, incoming.ID)
+	if beforeErr != nil && !errors.Is(beforeErr, sql.ErrNoRows) {
+		return beforeErr
+	}
+	if err := s.UpsertSession(ctx, incoming); err != nil {
+		return err
+	}
+	if beforeErr != nil {
+		return nil
+	}
+	after, err := s.GetSession(ctx, incoming.ID)
+	if err != nil {
+		return err
+	}
+	unchanged := SessionToCatalogRow(after)
+	unchanged.UpdatedAt = before.UpdatedAt
+	if !reflect.DeepEqual(SessionToCatalogRow(before), unchanged) {
+		return nil
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE sessions SET updated_at = ? WHERE id = ?`, before.UpdatedAt, incoming.ID)
+	return err
+}
+
+func CatalogRowsSince(rows []CatalogRow, since int64) []CatalogRow {
+	return slices.DeleteFunc(rows, func(row CatalogRow) bool { return row.UpdatedAt < since })
+}
+
+func newestUpdate(rows []CatalogRow, floor int64) int64 {
+	for _, row := range rows {
+		floor = max(floor, row.UpdatedAt)
+	}
+	return floor
 }
 
 func SyncCatalogWithHost(ctx context.Context, store *Store, sshRunner SSHRunner, host HostConfig, push, pull bool) (int, int, error) {
@@ -925,22 +964,37 @@ func SyncCatalogWithHost(ctx context.Context, store *Store, sshRunner SSHRunner,
 	}
 	pushed := 0
 	pulled := 0
+	pushedUntil, pulledUntil, err := store.catalogSyncMarks(ctx, host.SSH)
+	if err != nil {
+		return 0, 0, err
+	}
 	if push {
 		rows, err := store.ExportCatalogRows(ctx, "")
 		if err != nil {
 			return 0, 0, err
 		}
-		payload, err := json.Marshal(rows)
-		if err != nil {
-			return 0, 0, err
+		rows = CatalogRowsSince(rows, pushedUntil)
+		if len(rows) > 0 {
+			payload, err := json.Marshal(rows)
+			if err != nil {
+				return 0, 0, err
+			}
+			if _, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "sessions", "import"}, bytes.NewReader(payload)); err != nil {
+				return 0, 0, err
+			}
+			pushed = len(rows)
+			pushedUntil = newestUpdate(rows, pushedUntil)
+			if err := store.saveCatalogSyncMarks(ctx, host.SSH, pushedUntil, pulledUntil); err != nil {
+				return pushed, 0, err
+			}
 		}
-		if _, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "sessions", "import"}, bytes.NewReader(payload)); err != nil {
-			return 0, 0, err
-		}
-		pushed = len(rows)
 	}
 	if pull {
-		data, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "sessions", "export"}, nil)
+		export := []string{"rel", "sessions", "export"}
+		if pulledUntil > 0 {
+			export = append(export, "--since", strconv.FormatInt(pulledUntil, 10))
+		}
+		data, err := sshRunner.RunSSH(ctx, host.SSH, export, nil)
 		if err != nil {
 			return pushed, 0, err
 		}
@@ -953,6 +1007,9 @@ func SyncCatalogWithHost(ctx context.Context, store *Store, sshRunner SSHRunner,
 			return pushed, 0, err
 		}
 		pulled = n
+		if err := store.saveCatalogSyncMarks(ctx, host.SSH, pushedUntil, newestUpdate(rows, pulledUntil)); err != nil {
+			return pushed, pulled, err
+		}
 	}
 	return pushed, pulled, nil
 }

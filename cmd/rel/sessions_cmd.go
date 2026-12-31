@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,14 +177,14 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(id, err.Error())
 			}
 			defer store.Close()
-			s, err := store.GetSession(cmd.Context(), id)
+			s, err := runner.FindSession(cmd.Context(), store, cfg, nil, id)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return opts.fail(id, "session not found")
 				}
 				return opts.fail(id, err.Error())
 			}
-			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, s, []string{"sessions", "show", id}); handled {
+			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, s, []string{"sessions", "show", s.ID}); handled {
 				return err
 			}
 			now := time.Now()
@@ -311,6 +312,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	retryCmd.Flags().StringVar(&retryEffort, "effort", "", "reasoning effort (low, medium, high)")
 	retryCmd.Flags().BoolVar(&retryPrint, "print", false, "print retry decision and command without running")
 
+	var exportSince, exportID string
 	exportCmd := &cobra.Command{
 		Use:   "export",
 		Short: "Export redacted compact session catalog rows as JSON",
@@ -329,6 +331,18 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
+			if exportSince != "" {
+				since, err := parseSince(exportSince)
+				if err != nil {
+					return opts.fail("sessions", err.Error())
+				}
+				rows = runner.CatalogRowsSince(rows, since)
+			}
+			if exportID != "" {
+				if rows, err = ownedRows(rows, exportID); err != nil {
+					return opts.fail(exportID, err.Error())
+				}
+			}
 			encoded, err := json.Marshal(rows)
 			if err != nil {
 				return opts.fail("sessions", err.Error())
@@ -337,6 +351,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			return err
 		},
 	}
+
+	exportCmd.Flags().StringVar(&exportSince, "since", "", "only rows updated at or after this time (RFC 3339 or Unix seconds)")
+	exportCmd.Flags().StringVar(&exportID, "id", "", "only this session, if this machine owns it")
 
 	importCmd := &cobra.Command{
 		Use:   "import",
@@ -401,4 +418,33 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
 	sc.AddCommand(sessionLifecycleCmds(opts)...)
 	return sc
+}
+
+func parseSince(value string) (int64, error) {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return seconds, nil
+	}
+	stamp, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid --since: got %q, want RFC 3339 or Unix seconds", value)
+	}
+	seconds := stamp.Unix()
+	if stamp.Nanosecond() > 0 {
+		seconds++
+	}
+	return seconds, nil
+}
+
+func ownedRows(rows []runner.CatalogRow, id string) ([]runner.CatalogRow, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
+	owned := []runner.CatalogRow{}
+	for _, row := range rows {
+		if row.ID == id && (row.Host == "" || row.Host == host) {
+			owned = append(owned, row)
+		}
+	}
+	return owned, nil
 }

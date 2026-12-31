@@ -514,7 +514,7 @@ func (s *Server) PollRemoteHosts(ctx context.Context) error {
 			if !ok {
 				continue
 			}
-			if st.Status != j.Status || st.Result != j.Result || st.HasExit != j.ExitCode.Valid || (st.HasExit && int64(st.ExitCode) != j.ExitCode.Int64) {
+			if st.Status != j.Status || (st.SessionID != "" && st.SessionID != j.SessionID) || st.Result != j.Result || st.HasExit != j.ExitCode.Valid || (st.HasExit && int64(st.ExitCode) != j.ExitCode.Int64) {
 				_ = s.Store.UpdateRemoteJob(ctx, j.ID, st)
 			}
 		}

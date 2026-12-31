@@ -134,7 +134,8 @@ func TestParseJobListMessageAndJSONL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, hasExit, exitCode, result := runner.ParseJobListMessage(tc.msg)
+			state := runner.ParseJobListMessage(tc.msg)
+			status, hasExit, exitCode, result := state.Status, state.HasExit, state.ExitCode, state.Result
 			if status != tc.status || hasExit != tc.hasExit || exitCode != tc.exitCode || result != tc.result {
 				t.Fatalf("got (%q, %v, %d, %q), want (%q, %v, %d, %q)",
 					status, hasExit, exitCode, result,

@@ -54,6 +54,7 @@ type HookInput struct {
 	Usage            *TokenUsage    `json:"usage,omitempty"`
 	CamelCase        bool           `json:"-"`
 	AgentID          string         `json:"agent_id,omitempty"`
+	JobID            string         `json:"-"`
 }
 
 func (in HookInput) ReportedUsage() TokenUsage {
@@ -585,6 +586,7 @@ func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session
 	}
 	return Session{
 		ID:            in.EffectiveSessionID(envSession),
+		JobID:         in.JobID,
 		Harness:       harness,
 		Transcript:    in.TranscriptPath,
 		Cwd:           in.Cwd,
