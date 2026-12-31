@@ -723,6 +723,9 @@ type CatalogRow struct {
 	Cwd             string   `json:"cwd,omitempty"`
 	ParentSessionID string   `json:"parent_session_id,omitempty"`
 	ForkedFrom      string   `json:"forked_from,omitempty"`
+	SupersededBy    string   `json:"superseded_by,omitempty"`
+	PermissionMode  string   `json:"permission_mode,omitempty"`
+	PeerSocket      string   `json:"peer_socket,omitempty"`
 	Family          string   `json:"family,omitempty"`
 	Model           string   `json:"model,omitempty"`
 	Provider        string   `json:"provider,omitempty"`
@@ -784,6 +787,9 @@ func SessionToCatalogRow(sess Session) CatalogRow {
 		Cwd:             sess.Cwd,
 		ParentSessionID: sess.ParentSessionID,
 		ForkedFrom:      sess.ForkedFrom,
+		SupersededBy:    sess.SupersededBy,
+		PermissionMode:  sess.PermissionMode,
+		PeerSocket:      sess.PeerSocket,
 		Family:          sess.Family,
 		Model:           sess.Model,
 		Provider:        sess.Provider,
@@ -844,6 +850,9 @@ func (s *Store) ImportCatalogRows(ctx context.Context, rows []CatalogRow) (int, 
 			Cwd:             r.Cwd,
 			ParentSessionID: r.ParentSessionID,
 			ForkedFrom:      r.ForkedFrom,
+			SupersededBy:    r.SupersededBy,
+			PermissionMode:  r.PermissionMode,
+			PeerSocket:      r.PeerSocket,
 			Family:          r.Family,
 			Model:           r.Model,
 			Provider:        r.Provider,

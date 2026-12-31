@@ -84,6 +84,8 @@ func command(opts *appOpts) *cobra.Command {
 	root.AddCommand(sessionCmd(opts))
 	root.AddCommand(sessionsCmd(opts))
 	root.AddCommand(messageCmd(opts))
+	root.AddCommand(handoffCmd(opts))
+	root.AddCommand(inboxCmd(opts))
 	root.AddCommand(meterCmd(opts))
 	root.AddCommand(hookCmd(opts))
 	root.AddCommand(promiseCmd(opts))
@@ -468,7 +470,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 		Short: "Manage agent sessions",
 	}
 
-	var harness, id, jobID, family string
+	var harness, id, jobID, family, supersededBy, permissionMode, peerSocket, kind string
 	addCmd := &cobra.Command{
 		Use:   "add <transcript>",
 		Short: "Register or update a session transcript",
@@ -489,13 +491,17 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 
 			host, _ := os.Hostname()
 			sess := runner.Session{
-				ID:         id,
-				Namespace:  opts.namespace,
-				Harness:    harness,
-				Transcript: transcriptPath,
-				JobID:      jobID,
-				Family:     family,
-				Host:       host,
+				ID:             id,
+				Namespace:      opts.namespace,
+				Harness:        harness,
+				Transcript:     transcriptPath,
+				JobID:          jobID,
+				Family:         family,
+				SupersededBy:   supersededBy,
+				PermissionMode: permissionMode,
+				PeerSocket:     peerSocket,
+				Kind:           kind,
+				Host:           host,
 			}
 			if _, statErr := os.Stat(transcriptPath); statErr == nil {
 				sum, parseErr := runner.ParseTranscript(harness, transcriptPath, time.Now(), 0, false)
@@ -524,6 +530,10 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringVar(&id, "id", "", "conversation id")
 	addCmd.Flags().StringVar(&jobID, "job", "", "associated job id")
 	addCmd.Flags().StringVar(&family, "family", "", "session family")
+	addCmd.Flags().StringVar(&supersededBy, "superseded-by", "", "active continuation session uuid")
+	addCmd.Flags().StringVar(&permissionMode, "permission-mode", "", "permission mode (standard, auto, bypassPermissions)")
+	addCmd.Flags().StringVar(&peerSocket, "peer-socket", "", "live peer socket path")
+	addCmd.Flags().StringVar(&kind, "kind", "", "session kind (worker, interactive, loop, review, base)")
 	_ = addCmd.MarkFlagRequired("harness")
 	_ = addCmd.MarkFlagRequired("id")
 
@@ -1420,7 +1430,9 @@ func messageCmd(opts *appOpts) *cobra.Command {
 		Short: "Send and list messages between sessions",
 	}
 
-	var wake bool
+	var wake, attachTar, needsOwner bool
+	var attachments []string
+	var thenNotify, fromSession, messageID string
 	sendCmd := &cobra.Command{
 		Use:   "send <session or job id> <text>",
 		Short: "Send a message to a session or a job's session",
@@ -1428,36 +1440,56 @@ func messageCmd(opts *appOpts) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
 			text := strings.Join(args[1:], " ")
-			cfg, _, store, err := opts.openEnv()
+			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("message", err.Error())
 			}
 			defer store.Close()
-			sess, jobID, err := store.ResolveSessionTarget(cmd.Context(), target)
+			sender := fromSession
+			if sender == "" {
+				sender = os.Getenv("RELAJO_SESSION")
+			}
+			var tarReader io.Reader
+			if attachTar {
+				tarReader = os.Stdin
+			}
+			res, err := runner.SendPeerMessage(cmd.Context(), store, cfg, runner.PeerMessageOptions{
+				DBPath:     dbPath,
+				Sender:     sender,
+				Target:     target,
+				Body:       text,
+				MessageID:  messageID,
+				Attach:     attachments,
+				AttachTar:  tarReader,
+				Wake:       wake,
+				ThenNotify: thenNotify,
+				NeedsOwner: needsOwner,
+				WakeRunner: runner.ExecResumeRunner{},
+				Now:        time.Now(),
+			})
 			if err != nil {
 				return opts.fail(target, err.Error())
 			}
-			sender := os.Getenv("RELAJO_SESSION")
-			msg, err := store.SendMessage(cmd.Context(), sess.Namespace, sender, sess.ID, jobID, "message", text)
-			if err != nil {
-				return opts.fail(target, err.Error())
-			}
-			if _, err := fmt.Fprintln(opts.out, msg.ID); err != nil {
+			if _, err := fmt.Fprintln(opts.out, res.Message.ID); err != nil {
 				return err
 			}
-			if sess.Harness == runner.HarnessCodex {
+			if res.Handoff != nil {
+				fmt.Fprintf(opts.errOut, "handoff=%s\n", res.Handoff.ID)
+			}
+			if res.TargetSession.Harness == runner.HarnessCodex && !res.Remote {
 				fmt.Fprintln(opts.errOut, "codex has no message delivery yet")
 				return nil
-			}
-			if wake {
-				if err := runner.WakeSessionForMessage(cmd.Context(), store, cfg, runner.ExecResumeRunner{}, sess, msg, time.Now()); err != nil {
-					return opts.fail(sess.ID, err.Error())
-				}
 			}
 			return nil
 		},
 	}
-	sendCmd.Flags().BoolVar(&wake, "wake", false, "resume an idle session with the message, or start a fresh session if its cache expired")
+	sendCmd.Flags().BoolVar(&wake, "wake", false, "wake an idle or interactive session safely using its harness transport")
+	sendCmd.Flags().StringArrayVar(&attachments, "attach", nil, "file to attach with the message (repeatable)")
+	sendCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
+	sendCmd.Flags().StringVar(&thenNotify, "then-notify", "", "session UUID to notify automatically when this handoff is marked done")
+	sendCmd.Flags().BoolVar(&needsOwner, "needs-owner", false, "mark message as requiring owner approval in rel inbox --owner")
+	sendCmd.Flags().StringVar(&fromSession, "from", "", "sender session UUID override")
+	sendCmd.Flags().StringVar(&messageID, "message-id", "", "explicit message identifier")
 
 	var sessionFilter string
 	listCmd := &cobra.Command{

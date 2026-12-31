@@ -703,51 +703,8 @@ func (s *Server) CheckRunningWorkers(ctx context.Context) error {
 }
 
 func WakeSessionForMessage(ctx context.Context, store *Store, cfg Config, wr ResumeRunner, sess Session, msg Message, now time.Time) error {
-	if sess.Harness == HarnessCodex {
-		return nil
-	}
-	if wr == nil {
-		wr = ExecResumeRunner{}
-	}
-	if gone, _ := SessionCacheGone(sess, now); gone {
-		firstPrompt := sess.FirstPrompt
-		if firstPrompt == "" && sess.Transcript != "" {
-			if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, 0, false); err == nil {
-				firstPrompt = sum.FirstPrompt
-			}
-		}
-		prompt := fmt.Sprintf(
-			"Previous session %s cache expired. Continuing in a fresh session.\nFirst prompt: %s\nDirectory: %s\nOld transcript: %s\nMessage: %s",
-			sess.ID, firstPrompt, sess.Cwd, sess.Transcript, msg.Body,
-		)
-		hc, err := BuildStartCommand(sess.Harness, sess.Model, "", prompt, "", cfg)
-		if err != nil {
-			return err
-		}
-		hc.Dir = sess.Cwd
-		if err := wr.RunResume(ctx, hc); err != nil {
-			return err
-		}
-		return store.MarkMessageDelivered(ctx, msg.ID)
-	}
-	state := sess.State
-	if sess.Transcript != "" {
-		if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
-			state = sum.State
-		}
-	}
-	if state == StateWorking {
-		return nil
-	}
-	hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg.Body)
-	if err != nil {
-		return err
-	}
-	if err := wr.RunResume(ctx, hc); err != nil {
-		return err
-	}
-	_ = store.IncrementSessionWakeup(ctx, sess.ID)
-	return store.MarkMessageDelivered(ctx, msg.ID)
+	_, err := WakeSessionWithAdapter(ctx, store, cfg, wr, nil, sess, msg, now)
+	return err
 }
 
 type cappedBuffer struct {

@@ -44,6 +44,8 @@ type Message struct {
 	JobID           string
 	Kind            string
 	Body            string
+	AttachmentsDir  string
+	NeedsOwner      bool
 	CreatedAt       int64
 	DeliveredAt     sql.NullInt64
 }
@@ -138,6 +140,9 @@ type Session struct {
 	LastCompactedAt             int64
 	IsBase                      bool
 	ForkedFrom                  string
+	SupersededBy                string
+	PermissionMode              string
+	PeerSocket                  string
 	Kind                        string
 	RuntimeState                string
 	WakeupCount                 int
@@ -288,6 +293,9 @@ func migrateStore(db *sql.DB) error {
 			last_compacted_at INTEGER NOT NULL DEFAULT 0,
 			is_base INTEGER NOT NULL DEFAULT 0,
 			forked_from TEXT NOT NULL DEFAULT '',
+			superseded_by TEXT NOT NULL DEFAULT '',
+			permission_mode TEXT NOT NULL DEFAULT '',
+			peer_socket TEXT NOT NULL DEFAULT '',
 			kind TEXT NOT NULL DEFAULT '',
 			runtime_state TEXT NOT NULL DEFAULT '',
 			wakeup_count INTEGER NOT NULL DEFAULT 0,
@@ -371,8 +379,24 @@ func migrateStore(db *sql.DB) error {
 			job_id TEXT NOT NULL DEFAULT '',
 			kind TEXT NOT NULL,
 			body TEXT NOT NULL,
+			attachments_dir TEXT NOT NULL DEFAULT '',
+			needs_owner INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			delivered_at INTEGER
+		)`,
+		`CREATE TABLE IF NOT EXISTS handoffs (
+			id TEXT PRIMARY KEY,
+			namespace TEXT NOT NULL DEFAULT 'default',
+			message_id TEXT NOT NULL DEFAULT '',
+			from_session_id TEXT NOT NULL DEFAULT '',
+			to_session_id TEXT NOT NULL,
+			then_notify_session_id TEXT NOT NULL,
+			status TEXT NOT NULL DEFAULT 'open',
+			proof TEXT NOT NULL DEFAULT '',
+			pointers_json TEXT NOT NULL DEFAULT '[]',
+			result_message_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			completed_at INTEGER
 		)`,
 		`CREATE TABLE IF NOT EXISTS promises (
 			id TEXT PRIMARY KEY,
@@ -537,6 +561,9 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"last_compacted_at", `ALTER TABLE sessions ADD COLUMN last_compacted_at INTEGER NOT NULL DEFAULT 0`},
 		{"is_base", `ALTER TABLE sessions ADD COLUMN is_base INTEGER NOT NULL DEFAULT 0`},
 		{"forked_from", `ALTER TABLE sessions ADD COLUMN forked_from TEXT NOT NULL DEFAULT ''`},
+		{"superseded_by", `ALTER TABLE sessions ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''`},
+		{"permission_mode", `ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT ''`},
+		{"peer_socket", `ALTER TABLE sessions ADD COLUMN peer_socket TEXT NOT NULL DEFAULT ''`},
 		{"stuck_notified_at", `ALTER TABLE sessions ADD COLUMN stuck_notified_at INTEGER NOT NULL DEFAULT 0`},
 		{"kind", `ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT ''`},
 		{"runtime_state", `ALTER TABLE sessions ADD COLUMN runtime_state TEXT NOT NULL DEFAULT ''`},
@@ -610,6 +637,8 @@ func ensureMessageColumns(db *sql.DB) error {
 		ddl  string
 	}{
 		{"sender_session_id", `ALTER TABLE messages ADD COLUMN sender_session_id TEXT NOT NULL DEFAULT ''`},
+		{"attachments_dir", `ALTER TABLE messages ADD COLUMN attachments_dir TEXT NOT NULL DEFAULT ''`},
+		{"needs_owner", `ALTER TABLE messages ADD COLUMN needs_owner INTEGER NOT NULL DEFAULT 0`},
 		{"delivered_at", `ALTER TABLE messages ADD COLUMN delivered_at INTEGER`},
 	}
 	for _, add := range additions {
@@ -1378,7 +1407,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at, stuck_notified_at,
 			last_ping_at, last_ping_entry_count, last_ping_entry_at,
 			started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
-			last_compacted_at, is_base, forked_from,
+			last_compacted_at, is_base, forked_from, superseded_by, permission_mode, peer_socket,
 			kind, runtime_state, wakeup_count, compaction_count, user_turn_count,
 			input_tokens, output_tokens, context_tokens, provider, cache_mode,
 			model_switched_at, planner_executor_switched_at,
@@ -1386,7 +1415,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
 			commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -1412,6 +1441,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			last_compacted_at = CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END,
 			is_base = CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END,
 			forked_from = CASE WHEN excluded.forked_from != '' THEN excluded.forked_from ELSE sessions.forked_from END,
+			superseded_by = CASE WHEN excluded.superseded_by != '' THEN excluded.superseded_by ELSE sessions.superseded_by END,
+			permission_mode = CASE WHEN excluded.permission_mode != '' THEN excluded.permission_mode ELSE sessions.permission_mode END,
+			peer_socket = CASE WHEN excluded.peer_socket != '' THEN excluded.peer_socket ELSE sessions.peer_socket END,
 			kind = CASE WHEN excluded.kind != '' THEN excluded.kind ELSE sessions.kind END,
 			runtime_state = CASE WHEN excluded.runtime_state != '' THEN excluded.runtime_state ELSE sessions.runtime_state END,
 			wakeup_count = CASE WHEN excluded.wakeup_count > sessions.wakeup_count THEN excluded.wakeup_count ELSE sessions.wakeup_count END,
@@ -1445,7 +1477,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.StuckClearedAt, sess.StuckClearedCount, sess.StuckClearedTime, sess.StuckNotifiedAt,
 		sess.LastPingAt, sess.LastPingEntryCount, sess.LastPingEntryAt,
 		startedByRel, sess.PID, sess.PGID, sess.ProcStartTime, sess.Cwd, sess.FirstPrompt, sess.ExitedAt,
-		sess.LastCompactedAt, isBase, sess.ForkedFrom,
+		sess.LastCompactedAt, isBase, sess.ForkedFrom, sess.SupersededBy, sess.PermissionMode, sess.PeerSocket,
 		sess.Kind, sess.RuntimeState, sess.WakeupCount, sess.CompactionCount, sess.UserTurnCount,
 		sess.InputTokens, sess.OutputTokens, sess.ContextTokens, sess.Provider, sess.CacheMode,
 		sess.ModelSwitchedAt, sess.PlannerExecutorSwitchedAt,
@@ -1466,7 +1498,7 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	stuck_cleared_at, stuck_cleared_count, stuck_cleared_entry_at, stuck_notified_at,
 	last_ping_at, last_ping_entry_count, last_ping_entry_at,
 	started_by_rel, pid, pgid, proc_start_time, cwd, first_prompt, exited_at,
-	last_compacted_at, is_base, forked_from,
+	last_compacted_at, is_base, forked_from, superseded_by, permission_mode, peer_socket,
 	kind, runtime_state, wakeup_count, compaction_count, user_turn_count,
 	input_tokens, output_tokens, context_tokens, provider, cache_mode,
 	model_switched_at, planner_executor_switched_at,
@@ -1486,7 +1518,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.StuckClearedAt, &sess.StuckClearedCount, &sess.StuckClearedTime, &sess.StuckNotifiedAt,
 		&sess.LastPingAt, &sess.LastPingEntryCount, &sess.LastPingEntryAt,
 		&startedByRel, &sess.PID, &sess.PGID, &sess.ProcStartTime, &sess.Cwd, &sess.FirstPrompt, &sess.ExitedAt,
-		&sess.LastCompactedAt, &isBase, &sess.ForkedFrom,
+		&sess.LastCompactedAt, &isBase, &sess.ForkedFrom, &sess.SupersededBy, &sess.PermissionMode, &sess.PeerSocket,
 		&sess.Kind, &sess.RuntimeState, &sess.WakeupCount, &sess.CompactionCount, &sess.UserTurnCount,
 		&sess.InputTokens, &sess.OutputTokens, &sess.ContextTokens, &sess.Provider, &sess.CacheMode,
 		&sess.ModelSwitchedAt, &sess.PlannerExecutorSwitchedAt,
@@ -1675,41 +1707,65 @@ func (s *Store) RecordMessage(ctx context.Context, namespace, sessionID, jobID, 
 }
 
 func (s *Store) SendMessage(ctx context.Context, namespace, senderSessionID, sessionID, jobID, kind, body string) (Message, error) {
-	if sessionID == "" {
-		return Message{}, errors.New("receiver session id is required")
-	}
-	if body == "" {
-		return Message{}, errors.New("message text is required")
-	}
-	id, err := NewID("msg")
-	if err != nil {
-		return Message{}, err
-	}
-	if namespace == "" {
-		namespace = DefaultNamespace
-	}
-	if kind == "" {
-		kind = "message"
-	}
-	now := s.nowUnix()
-	_, err = s.DB.ExecContext(ctx, `
-		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-		id, namespace, senderSessionID, sessionID, jobID, kind, body, now,
-	)
-	if err != nil {
-		return Message{}, err
-	}
-	return Message{
-		ID:              id,
+	return s.InsertMessage(ctx, Message{
 		Namespace:       namespace,
 		SenderSessionID: senderSessionID,
 		SessionID:       sessionID,
 		JobID:           jobID,
 		Kind:            kind,
 		Body:            body,
-		CreatedAt:       now,
-	}, nil
+	})
+}
+
+const messageColumns = `id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, created_at, delivered_at`
+
+func scanMessage(row interface{ Scan(dest ...any) error }) (Message, error) {
+	var m Message
+	var needsOwner int
+	err := row.Scan(
+		&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID,
+		&m.Kind, &m.Body, &m.AttachmentsDir, &needsOwner, &m.CreatedAt, &m.DeliveredAt,
+	)
+	m.NeedsOwner = needsOwner != 0
+	return m, err
+}
+
+func (s *Store) InsertMessage(ctx context.Context, m Message) (Message, error) {
+	if m.SessionID == "" {
+		return Message{}, errors.New("receiver session id is required")
+	}
+	if m.Body == "" {
+		return Message{}, errors.New("message text is required")
+	}
+	if m.ID == "" {
+		id, err := NewID("msg")
+		if err != nil {
+			return Message{}, err
+		}
+		m.ID = id
+	}
+	if m.Namespace == "" {
+		m.Namespace = DefaultNamespace
+	}
+	if m.Kind == "" {
+		m.Kind = "message"
+	}
+	if m.CreatedAt == 0 {
+		m.CreatedAt = s.nowUnix()
+	}
+	needsOwner := 0
+	if m.NeedsOwner {
+		needsOwner = 1
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, created_at, delivered_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Namespace, m.SenderSessionID, m.SessionID, m.JobID, m.Kind, m.Body, m.AttachmentsDir, needsOwner, m.CreatedAt, m.DeliveredAt,
+	)
+	if err != nil {
+		return Message{}, err
+	}
+	return m, nil
 }
 
 func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
@@ -1717,11 +1773,11 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 	var err error
 	if sessionID != "" {
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+			SELECT `+messageColumns+`
 			FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC`, sessionID)
 	} else {
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+			SELECT `+messageColumns+`
 			FROM messages ORDER BY created_at ASC, rowid ASC`)
 	}
 	if err != nil {
@@ -1730,8 +1786,8 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 	defer rows.Close()
 	var out []Message
 	for rows.Next() {
-		var m Message
-		if err := rows.Scan(&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID, &m.Kind, &m.Body, &m.CreatedAt, &m.DeliveredAt); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -1760,17 +1816,17 @@ func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) (
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, namespace, sender_session_id, session_id, job_id, kind, body, created_at, delivered_at
+		SELECT `+messageColumns+`
 		FROM messages
-		WHERE session_id = ? AND delivered_at IS NULL
+		WHERE session_id = ? AND delivered_at IS NULL AND needs_owner = 0
 		ORDER BY created_at ASC, rowid ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	var out []Message
 	for rows.Next() {
-		var m Message
-		if err := rows.Scan(&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID, &m.Kind, &m.Body, &m.CreatedAt, &m.DeliveredAt); err != nil {
+		m, err := scanMessage(rows)
+		if err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -1805,7 +1861,15 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Sessio
 	}
 	sess, err := s.GetSession(ctx, target)
 	if err == nil {
-		return sess, sess.JobID, nil
+		active, rErr := s.ResolveContinuation(ctx, sess.ID)
+		if rErr != nil {
+			return Session{}, "", rErr
+		}
+		jobID := active.JobID
+		if jobID == "" {
+			jobID = sess.JobID
+		}
+		return active, jobID, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Session{}, "", err
@@ -1825,7 +1889,11 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Sessio
 			}
 			return Session{}, "", err
 		}
-		return sess, job.ID, nil
+		active, rErr := s.ResolveContinuation(ctx, sess.ID)
+		if rErr != nil {
+			return Session{}, "", rErr
+		}
+		return active, job.ID, nil
 	}
 	row := s.DB.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE job_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, job.ID)
 	sess, err = scanSession(row)
@@ -1835,7 +1903,11 @@ func (s *Store) ResolveSessionTarget(ctx context.Context, target string) (Sessio
 		}
 		return Session{}, "", err
 	}
-	return sess, job.ID, nil
+	active, rErr := s.ResolveContinuation(ctx, sess.ID)
+	if rErr != nil {
+		return Session{}, "", rErr
+	}
+	return active, job.ID, nil
 }
 
 func (s *Store) RecordJobChecks(ctx context.Context, jobID, status string, results []CheckResult) error {
