@@ -166,7 +166,7 @@ func TestWakeSessionForMessageWarmAndExpired(t *testing.T) {
 			t.Fatalf("got %d resume calls, want 1", len(calls))
 		}
 		got := calls[0].Format()
-		if !strings.Contains(got, "claude --resume warm-1") || !strings.Contains(got, "check tests") {
+		if !strings.Contains(got, "claude --print --resume warm-1") || !strings.Contains(got, "check tests") {
 			t.Fatalf("unexpected resume cmd: %q", got)
 		}
 		msgs, err := store.ListMessages(ctx, sess.ID)

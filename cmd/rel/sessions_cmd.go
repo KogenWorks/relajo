@@ -226,7 +226,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	summarizeCmd.Flags().BoolVar(&bgSummarize, "background", false, "spawn detached background summarization and exit immediately")
 	summarizeCmd.Flags().StringVar(&summarizeTrigger, "trigger", "manual", "summarization trigger (manual, stop, compaction, exit, idle)")
 
-	var retryMsg string
+	var retryMsg, retryModel, retryEffort string
 	var retryPrint bool
 	retryCmd := &cobra.Command{
 		Use:   "retry <session>",
@@ -246,7 +246,10 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				return opts.fail(id, err.Error())
 			}
-			dec, err := runner.DecideRetry(sess, cfg, retryMsg, time.Now())
+			if retryModel != "" {
+				sess.Model = retryModel
+			}
+			dec, err := runner.DecideRetry(sess, cfg, retryMsg, retryEffort, time.Now())
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
@@ -267,6 +270,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 	retryCmd.Flags().StringVar(&retryMsg, "message", "", "follow-up prompt")
+	retryCmd.Flags().StringVar(&retryModel, "model", "", "model name (default: the session model, else the harness default)")
+	retryCmd.Flags().StringVar(&retryEffort, "effort", "", "reasoning effort (low, medium, high)")
 	retryCmd.Flags().BoolVar(&retryPrint, "print", false, "print retry decision and command without running")
 
 	exportCmd := &cobra.Command{

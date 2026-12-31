@@ -36,7 +36,24 @@ func SessionFamily(sess Session) string {
 	if f := strings.TrimSpace(strings.ToLower(sess.Family)); f != "" {
 		return f
 	}
-	return HarnessFamily(sess.Harness)
+	return modelFamily(sess.Harness, sess.Model)
+}
+
+func modelFamily(harness, model string) string {
+	name := strings.ToLower(strings.TrimSpace(model))
+	for _, known := range []struct{ prefix, family string }{
+		{"claude", FamilyAnthropic},
+		{"sonnet", FamilyAnthropic},
+		{"opus", FamilyAnthropic},
+		{"haiku", FamilyAnthropic},
+		{"gpt", FamilyOpenAI},
+		{"gemini", FamilyGoogle},
+	} {
+		if strings.HasPrefix(name, known.prefix) {
+			return known.family
+		}
+	}
+	return HarnessFamily(harness)
 }
 
 func JobArtifactsDir(dbPath, jobID string) string {
@@ -137,8 +154,8 @@ func BuildReviewPrompt(promises []Promise, artifacts []string) string {
 	return b.String()
 }
 
-func CheckReviewFamily(harness string, sessions []Session) error {
-	reviewerFamily := HarnessFamily(harness)
+func CheckReviewFamily(harness, model string, sessions []Session) error {
+	reviewerFamily := modelFamily(harness, model)
 	var conflicts []string
 	for _, sess := range sessions {
 		workerFamily := SessionFamily(sess)
@@ -152,8 +169,8 @@ func CheckReviewFamily(harness string, sessions []Session) error {
 	return nil
 }
 
-func BuildReviewCommand(harness, prompt string, cfg Config) (HarnessCommand, error) {
-	hc, err := BuildStartCommand(harness, "", "", prompt, "", cfg)
+func BuildReviewCommand(harness, model, effort, prompt string, cfg Config) (HarnessCommand, error) {
+	hc, err := BuildStartCommand(harness, model, effort, prompt, "", cfg)
 	if err != nil {
 		return HarnessCommand{}, err
 	}

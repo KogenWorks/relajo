@@ -479,7 +479,7 @@ func TestChildSummaryDigestAndParentDelivery(t *testing.T) {
 	if len(wr.cmds) != 1 || !strings.Contains(wr.cmds[0].Format(), "parent-idle") {
 		t.Fatalf("unexpected wake commands: %+v", wr.cmds)
 	}
-	if strings.Contains(wr.cmds[0].Format(), "claude --resume child-1") {
+	if strings.Contains(wr.cmds[0].Format(), "--resume child-1") {
 		t.Fatalf("must never auto-continue child worker")
 	}
 	if msg.ID == "" {
@@ -532,7 +532,7 @@ func TestDecideRetrySmartRetry(t *testing.T) {
 		Summary:        "Did initial setup.",
 		Pointers:       []string{"commit:deadbee1"},
 	}
-	decWarm, err := runner.DecideRetry(warmSess, cfg, "continue", now)
+	decWarm, err := runner.DecideRetry(warmSess, cfg, "continue", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestDecideRetrySmartRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := warmSess
 			tc.mod(&s)
-			dec, err := runner.DecideRetry(s, cfg, "fix tests", now)
+			dec, err := runner.DecideRetry(s, cfg, "fix tests", "", now)
 			if err != nil {
 				t.Fatal(err)
 			}

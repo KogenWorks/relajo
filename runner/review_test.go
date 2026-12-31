@@ -121,7 +121,7 @@ func TestCheckReviewFamily(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckReviewFamily(tc.harness, tc.sessions)
+			err := CheckReviewFamily(tc.harness, "", tc.sessions)
 			if tc.wantErr && err == nil {
 				t.Fatalf("CheckReviewFamily got nil error, want error")
 			}

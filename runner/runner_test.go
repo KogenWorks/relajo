@@ -481,7 +481,7 @@ func TestResumeAndStartCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotASafe := aSafe.Format()
-	for _, part := range []string{"agy --print --output-format stream-json", "--mode auto", "--effort low"} {
+	for _, part := range []string{"agy --print hi --output-format stream-json", "--mode auto", "--effort low"} {
 		if !strings.Contains(gotASafe, part) {
 			t.Fatalf("agy safe command %q missing %q", gotASafe, part)
 		}

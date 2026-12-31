@@ -59,6 +59,7 @@ const (
 const (
 	RetryModeResume           = "resume"
 	RetryModeFreshWithSummary = "fresh-with-summary"
+	DefaultRetryMessage       = "Retry the previous task."
 )
 
 const maxChildDigestLines = 10
@@ -553,7 +554,15 @@ type RetryDecision struct {
 	Command    HarnessCommand
 }
 
-func DecideRetry(sess Session, cfg Config, message string, now time.Time) (RetryDecision, error) {
+func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time) (RetryDecision, error) {
+	sessionID, err := harnessSessionID(sess.Harness, sess.ID)
+	if err != nil {
+		return RetryDecision{}, err
+	}
+	model, level, err := SelectModel(sess.Harness, sess.Model, effort)
+	if err != nil {
+		return RetryDecision{}, err
+	}
 	cacheState := DeriveCacheState(sess, cfg, now)
 	runtimeState := EffectiveRuntimeState(sess)
 	dec := RetryDecision{
@@ -574,7 +583,10 @@ func DecideRetry(sess Session, cfg Config, message string, now time.Time) (Retry
 		dec.Reason = "session cache is warm and within token bounds"
 	}
 	if dec.Mode == RetryModeResume {
-		hc, err := BuildResumeCommand(sess.Harness, sess.ID, message)
+		if message == "" {
+			message = DefaultRetryMessage
+		}
+		hc, err := buildHeadlessResumeCommand(sess.Harness, sessionID, message, modelSelectionArgs(sess.Harness, model, level))
 		if err != nil {
 			return RetryDecision{}, err
 		}
@@ -582,7 +594,7 @@ func DecideRetry(sess Session, cfg Config, message string, now time.Time) (Retry
 		return dec, nil
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Continuing in a fresh session from %s (%s).\n", sess.ID, dec.Reason)
+	fmt.Fprintf(&b, "Continuing in a fresh session from %s (%s).\n", sessionID, dec.Reason)
 	if sess.Outcome != "" {
 		fmt.Fprintf(&b, "Previous outcome: %s\n", sess.Outcome)
 	}
@@ -596,7 +608,7 @@ func DecideRetry(sess Session, cfg Config, message string, now time.Time) (Retry
 		fmt.Fprintf(&b, "\nFollow-up:\n%s", message)
 	}
 	dec.SeedPrompt = b.String()
-	hc, err := BuildStartCommand(sess.Harness, sess.Model, "", dec.SeedPrompt, "", cfg)
+	hc, err := BuildStartCommand(sess.Harness, model, level, dec.SeedPrompt, "", cfg)
 	if err != nil {
 		return RetryDecision{}, err
 	}

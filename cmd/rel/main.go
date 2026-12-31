@@ -1644,7 +1644,7 @@ func promiseCmd(opts *appOpts) *cobra.Command {
 }
 
 func reviewCmd(opts *appOpts) *cobra.Command {
-	var jobID, harness string
+	var jobID, harness, model, effort string
 	var printOnly bool
 	cmd := &cobra.Command{
 		Use:   "review --job <id> --harness <claude|codex|agy>",
@@ -1656,6 +1656,10 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 			}
 			if !runner.ValidHarness(harness) {
 				return opts.fail(jobID, fmt.Sprintf("unsupported harness %q", harness))
+			}
+			reviewModel, reviewEffort, err := runner.SelectModel(harness, model, effort)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
 			}
 			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
@@ -1697,7 +1701,7 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 			if len(missing) > 0 {
 				return opts.fail(jobID, "review refused: missing "+strings.Join(missing, ", "))
 			}
-			if err := runner.CheckReviewFamily(harness, sessions); err != nil {
+			if err := runner.CheckReviewFamily(harness, reviewModel, sessions); err != nil {
 				return opts.fail(jobID, err.Error())
 			}
 			prompt := runner.BuildReviewPrompt(promises, artifacts)
@@ -1705,7 +1709,7 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 				_, err := io.WriteString(opts.out, prompt)
 				return err
 			}
-			hc, err := runner.BuildReviewCommand(harness, prompt, cfg)
+			hc, err := runner.BuildReviewCommand(harness, reviewModel, reviewEffort, prompt, cfg)
 			if err != nil {
 				return opts.fail(jobID, err.Error())
 			}
@@ -1729,6 +1733,8 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&jobID, "job", "", "job id to review")
 	cmd.Flags().StringVar(&harness, "harness", "", "reviewer harness (claude, codex, agy)")
+	cmd.Flags().StringVar(&model, "model", "", "reviewer model (default: the harness default)")
+	cmd.Flags().StringVar(&effort, "effort", "", "reasoning effort (low, medium, high)")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print review prompt without starting reviewer")
 	_ = cmd.MarkFlagRequired("job")
 	_ = cmd.MarkFlagRequired("harness")

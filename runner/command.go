@@ -71,9 +71,59 @@ func IsBypassArg(arg string) bool {
 	return false
 }
 
+const (
+	rolloutPrefix    = "rollout-"
+	uuidStringLength = 36
+)
+
+func harnessSessionID(harness, sessionID string) (string, error) {
+	if harness != HarnessCodex || !strings.HasPrefix(sessionID, rolloutPrefix) {
+		return sessionID, nil
+	}
+	name := strings.TrimSuffix(sessionID, ".jsonl")
+	if len(name) >= uuidStringLength {
+		id := name[len(name)-uuidStringLength:]
+		if _, err := uuid.Parse(id); err == nil {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("rollout filename %q holds no session id", sessionID)
+}
+
+func defaultModel(harness, effort string) string {
+	switch harness {
+	case HarnessClaude:
+		return "sonnet"
+	case HarnessCodex:
+		return "gpt-6.3-astra"
+	case HarnessAgy:
+		return "gemini-4-neon-" + effort
+	default:
+		return ""
+	}
+}
+
+func SelectModel(harness, model, effort string) (string, string, error) {
+	level, err := ValidateEffort(effort)
+	if err != nil {
+		return "", "", err
+	}
+	if model == "" {
+		model = defaultModel(harness, level)
+	}
+	return model, level, nil
+}
+
 func BuildResumeCommand(harness, sessionID, message string) (HarnessCommand, error) {
+	if message != "" {
+		return buildHeadlessResumeCommand(harness, sessionID, message, nil)
+	}
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	sessionID, err := harnessSessionID(harness, sessionID)
+	if err != nil {
+		return HarnessCommand{}, err
 	}
 	var args []string
 	switch harness {
@@ -84,15 +134,45 @@ func BuildResumeCommand(harness, sessionID, message string) (HarnessCommand, err
 	case HarnessAgy:
 		args = []string{"agy", "--conversation", sessionID}
 	}
-	if message != "" {
-		args = append(args, message)
+	return HarnessCommand{Args: args}, nil
+}
+
+func buildHeadlessResumeCommand(harness, sessionID, message string, selection []string) (HarnessCommand, error) {
+	if !ValidHarness(harness) {
+		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	sessionID, err := harnessSessionID(harness, sessionID)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	var args []string
+	switch harness {
+	case HarnessClaude:
+		args = append([]string{"claude", "--print"}, selection...)
+		args = append(args, "--resume", sessionID, message)
+	case HarnessCodex:
+		args = append([]string{"codex", "exec", "resume", "--skip-git-repo-check"}, selection...)
+		args = append(args, sessionID, message)
+	case HarnessAgy:
+		args = append([]string{"agy", "--print", message, "--conversation", sessionID}, selection...)
 	}
 	return HarnessCommand{Args: args}, nil
+}
+
+func modelSelectionArgs(harness, model, effort string) []string {
+	if harness == HarnessCodex {
+		return []string{"--model", model, "-c", "model_reasoning_effort=" + effort}
+	}
+	return []string{"--model", model, "--effort", effort}
 }
 
 func BuildForkCommand(harness, sessionID, newSessionID string) (HarnessCommand, error) {
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	}
+	sessionID, err := harnessSessionID(harness, sessionID)
+	if err != nil {
+		return HarnessCommand{}, err
 	}
 	switch harness {
 	case HarnessClaude:
@@ -161,6 +241,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"codex",
 			"exec",
 			"--json",
+			"--skip-git-repo-check",
 			"-c", "features.multi_agent=false",
 			"-c", "model_reasoning_effort=" + level,
 		}
@@ -174,7 +255,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		}
 		hc.Args = append(hc.Args, prompt)
 	case HarnessAgy:
-		hc.Args = []string{"agy", "--print", "--output-format", "stream-json"}
+		hc.Args = []string{"agy", "--print", prompt, "--output-format", "stream-json"}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-skip-permissions")
 		} else {
@@ -184,7 +265,6 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
-		hc.Args = append(hc.Args, prompt)
 		hc.Warnings = append(hc.Warnings, "agy has no switch to disable subagents")
 	}
 	return hc, nil
