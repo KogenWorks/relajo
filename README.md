@@ -57,7 +57,7 @@ Do not poll workers on a timer. `rel job wait <job id>...` blocks until all list
 
 ### Fleet state
 
-`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs with status, wait reason and age. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
+`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
 
 ### More machines (optional)
 

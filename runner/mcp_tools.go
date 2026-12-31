@@ -98,7 +98,7 @@ func (m *MCPServer) tools() []mcpTool {
 		},
 		{
 			name:        toolFleet,
-			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.",
+			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.",
 			call:        m.fleet,
 		},
 	}

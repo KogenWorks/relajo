@@ -143,9 +143,7 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		}
 	}
 
-	all := slices.SortedFunc(maps.Values(jobNodes), func(a, b FleetNode) int {
-		return cmp.Or(cmp.Compare(b.AgeSeconds, a.AgeSeconds), cmp.Compare(a.ID, b.ID))
-	})
+	all := slices.SortedFunc(maps.Values(jobNodes), newestFirst)
 	selected := activeAndRecentNodes(all)
 	sessions, err := q.sessionNodes(ctx, localName, selected, remoteSessions, now)
 	if err != nil {
@@ -326,10 +324,33 @@ func ageSeconds(since int64, now time.Time) int64 {
 	return max(0, now.Unix()-since)
 }
 
+func newestFirst(a, b FleetNode) int {
+	return cmp.Or(cmp.Compare(a.AgeSeconds, b.AgeSeconds), cmp.Compare(a.ID, b.ID))
+}
+
+func nodeEnded(node FleetNode) bool {
+	return node.Status == JobStatusFinished || node.Status == JobStatusFailed
+}
+
+func sessionActivity(sess Session) int64 {
+	return cmp.Or(max(sess.LastActivityAt, sess.LastEntryAt, sess.LastTurnStopAt, sess.LastToolAt, sess.StartedAt), sess.CreatedAt)
+}
+
+func recentlyActive(sess Session, now time.Time) bool {
+	return now.Sub(time.Unix(sessionActivity(sess), 0)) < fleetActiveSessionWindow
+}
+
+func storedStatus(sess Session) string {
+	if sess.State == StateWorking {
+		return StateIdle
+	}
+	return cmp.Or(sess.State, fleetUnknown)
+}
+
 func activeAndRecentNodes(jobs []FleetNode) []FleetNode {
 	var active, ended []FleetNode
 	for _, job := range jobs {
-		if job.Status == JobStatusFinished || job.Status == JobStatusFailed {
+		if nodeEnded(job) {
 			ended = append(ended, job)
 		} else {
 			active = append(active, job)
@@ -347,7 +368,7 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 	if q.LocalOnly {
 		stored = slices.DeleteFunc(stored, func(s Session) bool { return s.Host != "" && s.Host != localName })
 	}
-	slices.SortStableFunc(stored, func(a, b Session) int { return cmp.Compare(lastSeen(b), lastSeen(a)) })
+	slices.SortStableFunc(stored, func(a, b Session) int { return cmp.Compare(sessionActivity(b), sessionActivity(a)) })
 	byID := map[string]Session{}
 	for _, sess := range stored {
 		byID[sess.ID] = sess
@@ -364,13 +385,14 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 	}
 	recent := 0
 	for _, sess := range stored {
-		active := !sess.ExitedAt.Valid && sess.State != StateEnded && sess.State != StateGaveUp &&
-			now.Sub(time.Unix(lastSeen(sess), 0)) < fleetActiveSessionWindow
+		fresh := recentlyActive(sess, now)
+		running := fresh && !sess.ExitedAt.Valid && sess.State != StateEnded && sess.State != StateGaveUp
 		_, linked := jobByID[sess.JobID]
-		if !active && recent < recentSessionsLimit {
-			recent++
+		switch {
+		case running || linked:
 			wanted = append(wanted, sess.ID)
-		} else if active || linked {
+		case fresh && recent < recentSessionsLimit:
+			recent++
 			wanted = append(wanted, sess.ID)
 		}
 	}
@@ -398,8 +420,12 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 			Host:       cmp.Or(sess.Host, localName),
 			Harness:    sess.Harness,
 			Model:      sess.Model,
-			Status:     cmp.Or(ViewSession(ctx, q.Store, sess, now).State, fleetUnknown),
-			AgeSeconds: ageSeconds(cmp.Or(sess.StartedAt, sess.CreatedAt), now),
+			AgeSeconds: ageSeconds(cmp.Or(sess.StartedAt, min(sess.CreatedAt, sessionActivity(sess))), now),
+		}
+		if recentlyActive(sess, now) || linked && !nodeEnded(job) {
+			node.Status = cmp.Or(ViewSession(ctx, q.Store, sess, now).State, fleetUnknown)
+		} else {
+			node.Status = storedStatus(sess)
 		}
 		if sess.Kind == KindWorker || sess.JobID != "" {
 			node.Role = RoleWorker
@@ -414,13 +440,12 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 		nodes[id] = node
 		wanted = append(wanted, sess.ParentSessionID)
 	}
-	return slices.SortedFunc(maps.Values(nodes), func(a, b FleetNode) int {
-		return cmp.Or(cmp.Compare(b.AgeSeconds, a.AgeSeconds), cmp.Compare(a.ID, b.ID))
-	}), nil
+	return slices.Collect(maps.Values(nodes)), nil
 }
 
 func linkFleetNodes(jobs, sessions []FleetNode) []FleetNode {
 	nodes := slices.Concat(sessions, jobs)
+	slices.SortFunc(nodes, newestFirst)
 	jobBySession := map[string]string{}
 	for _, job := range jobs {
 		if job.SessionID != "" {
