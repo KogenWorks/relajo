@@ -547,7 +547,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 		if j.Result != "" {
 			msg += ": " + j.Result
 		}
-		hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg)
+		hc, err := BuildResumeCommand(sess, msg, "")
 		if err != nil {
 			continue
 		}
@@ -618,7 +618,7 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 			continue
 		}
 		msg := "Ping: waiting on an unfinished job. Please give a short reply."
-		hc, err := BuildResumeCommand(sess.Harness, sess.ID, msg)
+		hc, err := BuildResumeCommand(sess, msg, "")
 		if err != nil {
 			continue
 		}

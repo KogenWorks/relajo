@@ -388,6 +388,32 @@ func TestParseTranscriptHarnessesAndStuckPatterns(t *testing.T) {
 	}
 }
 
+func TestResumeCommandModelSelection(t *testing.T) {
+	cases := []struct {
+		name    string
+		sess    runner.Session
+		message string
+		effort  string
+		want    string
+	}{
+		{"claude stored", runner.Session{ID: "s1", Harness: runner.HarnessClaude, Model: "m1"}, "", "", "claude --model m1 --resume s1"},
+		{"codex effort", runner.Session{ID: "s1", Harness: runner.HarnessCodex, Model: "m1"}, "", "high", "codex resume --model m1 -c model_reasoning_effort=high s1"},
+		{"agy headless stored", runner.Session{ID: "s1", Harness: runner.HarnessAgy, Model: "m1"}, "go", "", "agy --print go --conversation s1 --model m1 --effort low"},
+		{"claude headless default", runner.Session{ID: "s1", Harness: runner.HarnessClaude}, "go", "", "claude --print --resume s1 go --model sonnet --effort low"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hc, err := runner.BuildResumeCommand(tc.sess, tc.message, tc.effort)
+			if err != nil {
+				t.Fatalf("BuildResumeCommand error = %v", err)
+			}
+			if got := hc.Format(); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResumeAndStartCommands(t *testing.T) {
 	resumeCases := []struct {
 		harness string
@@ -399,7 +425,7 @@ func TestResumeAndStartCommands(t *testing.T) {
 	}
 	for _, tc := range resumeCases {
 		t.Run("resume/"+tc.harness, func(t *testing.T) {
-			hc, err := runner.BuildResumeCommand(tc.harness, "s1", "")
+			hc, err := runner.BuildResumeCommand(runner.Session{ID: "s1", Harness: tc.harness}, "", "")
 			if err != nil {
 				t.Fatalf("BuildResumeCommand error = %v", err)
 			}

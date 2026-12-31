@@ -114,25 +114,37 @@ func SelectModel(harness, model, effort string) (string, string, error) {
 	return model, level, nil
 }
 
-func BuildResumeCommand(harness, sessionID, message string) (HarnessCommand, error) {
+func BuildResumeCommand(sess Session, message, effort string) (HarnessCommand, error) {
 	if message != "" {
-		return buildHeadlessResumeCommand(harness, sessionID, message, nil)
+		model, level, err := SelectModel(sess.Harness, sess.Model, effort)
+		if err != nil {
+			return HarnessCommand{}, err
+		}
+		return buildHeadlessResumeCommand(sess.Harness, sess.ID, message, modelSelectionArgs(sess.Harness, model, level))
 	}
-	if !ValidHarness(harness) {
-		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
+	if !ValidHarness(sess.Harness) {
+		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", sess.Harness)
 	}
-	sessionID, err := harnessSessionID(harness, sessionID)
+	if effort != "" {
+		if _, err := ValidateEffort(effort); err != nil {
+			return HarnessCommand{}, err
+		}
+	}
+	sessionID, err := harnessSessionID(sess.Harness, sess.ID)
 	if err != nil {
 		return HarnessCommand{}, err
 	}
+	selection := modelSelectionArgs(sess.Harness, sess.Model, effort)
 	var args []string
-	switch harness {
+	switch sess.Harness {
 	case HarnessClaude:
-		args = []string{"claude", "--resume", sessionID}
+		args = append([]string{"claude"}, selection...)
+		args = append(args, "--resume", sessionID)
 	case HarnessCodex:
-		args = []string{"codex", "resume", sessionID}
+		args = append([]string{"codex", "resume"}, selection...)
+		args = append(args, sessionID)
 	case HarnessAgy:
-		args = []string{"agy", "--conversation", sessionID}
+		args = append([]string{"agy", "--conversation", sessionID}, selection...)
 	}
 	return HarnessCommand{Args: args}, nil
 }
@@ -148,8 +160,7 @@ func buildHeadlessResumeCommand(harness, sessionID, message string, selection []
 	var args []string
 	switch harness {
 	case HarnessClaude:
-		args = append([]string{"claude", "--print"}, selection...)
-		args = append(args, "--resume", sessionID, message)
+		args = append([]string{"claude", "--print", "--resume", sessionID, message}, selection...)
 	case HarnessCodex:
 		args = append([]string{"codex", "exec", "resume", "--skip-git-repo-check"}, selection...)
 		args = append(args, sessionID, message)
@@ -160,10 +171,18 @@ func buildHeadlessResumeCommand(harness, sessionID, message string, selection []
 }
 
 func modelSelectionArgs(harness, model, effort string) []string {
-	if harness == HarnessCodex {
-		return []string{"--model", model, "-c", "model_reasoning_effort=" + effort}
+	var args []string
+	if model != "" {
+		args = append(args, "--model", model)
 	}
-	return []string{"--model", model, "--effort", effort}
+	switch {
+	case effort == "":
+	case harness == HarnessCodex:
+		args = append(args, "-c", "model_reasoning_effort="+effort)
+	default:
+		args = append(args, "--effort", effort)
+	}
+	return args
 }
 
 func BuildForkCommand(harness, sessionID, newSessionID string) (HarnessCommand, error) {

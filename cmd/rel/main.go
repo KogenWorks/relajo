@@ -685,7 +685,7 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	var message string
+	var message, resumeModel, resumeEffort string
 	var printOnly bool
 	resumeCmd := &cobra.Command{
 		Use:   "resume <session>",
@@ -708,7 +708,10 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone {
 				return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago)", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes))
 			}
-			hc, err := runner.BuildResumeCommand(sess.Harness, sess.ID, message)
+			if resumeModel != "" {
+				sess.Model = resumeModel
+			}
+			hc, err := runner.BuildResumeCommand(sess, message, resumeEffort)
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
@@ -734,6 +737,8 @@ func sessionCmd(opts *appOpts) *cobra.Command {
 	}
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
+	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the harness default)")
+	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
 	var startModel, startEffort, startPermMode string
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
