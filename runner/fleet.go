@@ -56,12 +56,14 @@ type FleetMeter struct {
 }
 
 type FleetTier struct {
-	Name       string       `json:"name"`
-	Harness    string       `json:"harness"`
-	Model      string       `json:"model"`
-	Effort     string       `json:"effort"`
-	Capability string       `json:"capability"`
-	Meters     []FleetMeter `json:"meters"`
+	Name            string       `json:"name"`
+	Harness         string       `json:"harness"`
+	Model           string       `json:"model"`
+	Effort          string       `json:"effort"`
+	Capability      string       `json:"capability"`
+	Meters          []FleetMeter `json:"meters"`
+	SelectedAccount string       `json:"selected_account,omitempty"`
+	SelectionReason string       `json:"selection_reason,omitempty"`
 }
 
 type FleetNode struct {
@@ -504,6 +506,9 @@ func (q FleetQuery) tiers(ctx context.Context, now time.Time) ([]FleetTier, erro
 				entry.Meters = append(entry.Meters, FleetMeter{Account: account.Name})
 			}
 		}
+		if decision := SelectAccount(q.Config, tier.Harness, tier.Model, readings, now); decision.Reason != "" {
+			entry.SelectedAccount, entry.SelectionReason = decision.Account.Name, decision.Reason
+		}
 		tiers = append(tiers, entry)
 	}
 	return tiers, nil
@@ -578,6 +583,9 @@ func (s FleetSnapshot) Text() string {
 				line += " reset=" + meter.ResetAt
 			}
 			lines = append(lines, line)
+		}
+		if tier.SelectedAccount != "" {
+			lines = append(lines, fmt.Sprintf("    selected account=%s reason=%q", tier.SelectedAccount, tier.SelectionReason))
 		}
 	}
 	lines = append(lines, "tree:")

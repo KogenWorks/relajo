@@ -273,7 +273,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				}
 			}
 			harness, model := JobHarnessAndModel(candidate, s.Config)
-			account := ""
+			account, selectionReason := "", ""
 			if harness != "" {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
@@ -291,7 +291,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 					}
 					continue
 				}
-				account = dec.Account.Name
+				account, selectionReason = dec.Account.Name, dec.Reason
 			}
 			job, err := s.Store.ClaimJobForHost(ctx, candidate.ID, hostName, s.leaseDuration(), account)
 			if err != nil {
@@ -308,7 +308,11 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				continue
 			}
 			delete(s.waitCauses, job.ID)
-			s.logf("job %s dispatched capability=%s tier=%s", job.ID, job.Capability, job.Tier)
+			selection := ""
+			if selectionReason != "" {
+				selection = fmt.Sprintf(" account=%s reason=%q", job.Account, selectionReason)
+			}
+			s.logf("job %s dispatched capability=%s tier=%s%s", job.ID, job.Capability, job.Tier, selection)
 			if wg != nil {
 				wg.Add(1)
 				go func(j Job) {

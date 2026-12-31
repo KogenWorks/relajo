@@ -1722,6 +1722,11 @@ func meterCmd(opts *appOpts) *cobra.Command {
 					r.Note(acct.Name, fmt.Sprintf("harness=%s %s remaining=%.2f reset=%s age=%s", acct.Harness, windowLabel, rem, resetStr, age.String()))
 				}
 			}
+			for _, harness := range []string{runner.HarnessClaude, runner.HarnessCodex} {
+				if decision := runner.SelectAccount(cfg, harness, "", readings, now); decision.Reason != "" {
+					r.Note(decision.Account.Name, fmt.Sprintf("harness=%s selected reason=%q", harness, decision.Reason))
+				}
+			}
 			return r.Flush()
 		},
 	}

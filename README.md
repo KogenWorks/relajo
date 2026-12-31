@@ -55,6 +55,10 @@ Do not poll workers on a timer. `rel job wait <job id>...` blocks until all list
 
 `--capability` and `--host` send the work to a configured remote host. A capability that neither this machine nor a configured host offers is refused with the registered names. A queued job records why it is waiting, and `rel serve` logs startup, dispatch, waits and job ends to stderr.
 
+### Several accounts
+
+With more than one `[accounts.<name>]` for a harness, dispatch and launches take the eligible account whose weekly (or longest) window resets soonest; `prefer` breaks ties and orders accounts with no known reset. Every window must have at least `min_remaining` left (default 0.2), except that a longest window resetting within 24 hours may be spent down to 0.02. `rel meter list`, `rel fleet` and the `rel serve` log show the selected account and why.
+
 ### Fleet state
 
 `rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.

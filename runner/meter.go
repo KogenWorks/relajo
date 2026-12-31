@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,20 @@ const (
 	DefaultUsagePollInterval = 5 * time.Minute
 	AgyGroupGemini           = "Gemini Models"
 	AgyGroupClaudeGPT        = "Claude and GPT models"
+)
+
+const (
+	ExpiringMinRemaining = 0.02
+	expiringWithin       = 24 * time.Hour
+	shortWindow          = 5 * time.Hour
+	weeklyWindow         = 7 * 24 * time.Hour
+	fractionTolerance    = 1e-9
+)
+
+const (
+	ReasonEarliestReset = "earliest weekly reset"
+	ReasonTieBreak      = "tie-break by preference order"
+	ReasonMissingReset  = "fallback on missing reset timestamp"
 )
 
 type UsageReading struct {
@@ -34,6 +49,7 @@ type UsageReading struct {
 type AccountDecision struct {
 	Account       AccountConfig
 	Selected      bool
+	Reason        string
 	WaitReason    string
 	EarliestReset int64
 }
@@ -350,6 +366,30 @@ func EffectiveRemaining(r UsageReading, now time.Time) float64 {
 	return r.RemainingFraction
 }
 
+func windowDuration(windowName string) time.Duration {
+	name := windowName[strings.LastIndex(windowName, ":")+1:]
+	switch {
+	case name == "weekly" || strings.HasPrefix(name, "seven_day"):
+		return weeklyWindow
+	case name == "5h" || name == "five_hour":
+		return shortWindow
+	}
+	if minutes, ok := strings.CutSuffix(name, "m"); ok {
+		if n, err := strconv.Atoi(minutes); err == nil {
+			return time.Duration(n) * time.Minute
+		}
+	}
+	return 0
+}
+
+func longestWindow(readings []UsageReading) time.Duration {
+	longest := shortWindow
+	for _, r := range readings {
+		longest = max(longest, windowDuration(r.WindowName))
+	}
+	return longest
+}
+
 func SelectAccount(cfg Config, harness, model string, readings []UsageReading, now time.Time) AccountDecision {
 	accounts := OrderedAccounts(cfg, harness)
 	if len(accounts) == 0 {
@@ -373,15 +413,32 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 	nowUnix := now.Unix()
 	var earliestFuture int64
 	var earliestAny int64
+	var best AccountDecision
+	var bestReset int64
+	tied := false
 	for _, acct := range accounts {
-		acctReadings := byAccount[acct.Name]
+		var acctReadings []UsageReading
+		for _, r := range byAccount[acct.Name] {
+			if agyGroup == "" || strings.HasPrefix(r.WindowName, agyGroup+":") {
+				acctReadings = append(acctReadings, r)
+			}
+		}
+		longest := longestWindow(acctReadings)
+		var reset int64
 		blocked := false
 		for _, r := range acctReadings {
-			if agyGroup != "" && !strings.HasPrefix(r.WindowName, agyGroup+":") {
-				continue
+			floor := minRem
+			under := EffectiveRemaining(r, now) < floor
+			if len(accounts) > 1 && longest > shortWindow && windowDuration(r.WindowName) == longest && r.ResetAt > nowUnix {
+				if reset == 0 || r.ResetAt < reset {
+					reset = r.ResetAt
+				}
+				if time.Duration(r.ResetAt-nowUnix)*time.Second <= expiringWithin {
+					floor = min(ExpiringMinRemaining, minRem)
+					under = r.RemainingFraction <= floor+fractionTolerance
+				}
 			}
-			rem := EffectiveRemaining(r, now)
-			if rem < minRem {
+			if under {
 				blocked = true
 				if r.ResetAt > nowUnix {
 					if earliestFuture == 0 || r.ResetAt < earliestFuture {
@@ -394,12 +451,28 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 				}
 			}
 		}
-		if !blocked {
-			return AccountDecision{
-				Account:  acct,
-				Selected: true,
-			}
+		switch {
+		case blocked:
+		case len(accounts) == 1:
+			return AccountDecision{Account: acct, Selected: true}
+		case !best.Selected || reset > 0 && (bestReset == 0 || reset < bestReset):
+			best = AccountDecision{Account: acct, Selected: true}
+			bestReset = reset
+			tied = false
+		case reset == bestReset:
+			tied = true
 		}
+	}
+	if best.Selected {
+		switch {
+		case bestReset == 0:
+			best.Reason = ReasonMissingReset + "; preference order"
+		case tied:
+			best.Reason = ReasonTieBreak + "; weekly reset " + time.Unix(bestReset, 0).UTC().Format(time.RFC3339)
+		default:
+			best.Reason = ReasonEarliestReset + " " + time.Unix(bestReset, 0).UTC().Format(time.RFC3339)
+		}
+		return best
 	}
 	earliest := earliestFuture
 	if earliest == 0 {
