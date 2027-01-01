@@ -61,6 +61,9 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 					return opts.fail(launch.Harness, err.Error())
 				}
 			}
+			if err := writeTerminalTitle(opts.out, alias, hc.Session, launch.Harness); err != nil {
+				return opts.fail(launch.Harness, err.Error())
+			}
 			if err := replaceProcess(hc, cwd); err != nil {
 				return opts.fail(launch.Harness, err.Error())
 			}

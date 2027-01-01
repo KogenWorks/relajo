@@ -139,7 +139,7 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 	case HarnessAgy:
 		args = append([]string{"agy", "--conversation", sessionID}, selection...)
 	}
-	return HarnessCommand{Args: args}, nil
+	return HarnessCommand{Args: args, Session: sessionID}, nil
 }
 
 func buildHeadlessResumeCommand(harness, sessionID, message string, selection []string) (HarnessCommand, error) {

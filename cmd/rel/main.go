@@ -856,6 +856,10 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return opts.fail(args[0], err.Error())
 			}
 			sess, err := store.GetSession(cmd.Context(), sessID)
+			var aliases []string
+			if err == nil {
+				aliases, err = store.SessionAliasNames(cmd.Context(), sessID)
+			}
 			_ = store.Close()
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
@@ -887,6 +891,17 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if _, _, store, openErr := opts.openEnv(); openErr == nil {
 				_ = store.IncrementSessionWakeup(cmd.Context(), sessID)
 				_ = store.Close()
+			}
+			if message == "" {
+				var alias string
+				if slices.Contains(aliases, args[0]) {
+					alias = args[0]
+				} else if len(aliases) > 0 {
+					alias = aliases[0]
+				}
+				if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness); err != nil {
+					return opts.fail(sessID, err.Error())
+				}
 			}
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
 			execCmd.Stdin = os.Stdin

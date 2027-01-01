@@ -43,6 +43,8 @@ rel sessions open codex --mode direct --print
 
 For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. Running `claude`, `codex` or `agy` yourself works as before.
 
+When `rel sessions open` or `rel sessions resume` starts an interactive session on a terminal, it first sets the tab title to `<alias-or-short-id> · <harness> (<host>)`. A new `codex` or `agy` session has no id yet, so its label is `new`. `--print`, `--message` and output that is not a terminal get no title.
+
 ### Session aliases
 
 Give a long-lived session a short name and use it instead of its UUID:
