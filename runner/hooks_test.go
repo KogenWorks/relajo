@@ -482,3 +482,96 @@ func TestHandlePreCompactAndStop(t *testing.T) {
 		t.Fatalf("stuck session state after passing check = %q, want %q", gotSess.State, runner.StateIdle)
 	}
 }
+
+func TestFormatMessagesReplyHint(t *testing.T) {
+	peer := runner.Message{ID: "m1", SenderSessionID: "sess-peer", Kind: "message", Body: "please rebase"}
+	senderless := runner.Message{ID: "m2", Kind: "message", Body: "build is green"}
+	notification := runner.Message{ID: "m3", SenderSessionID: "sess-child", Kind: "child_summary", Body: "child done"}
+	cases := []struct {
+		name      string
+		messages  []runner.Message
+		wantHints int
+	}{
+		{"peer message", []runner.Message{peer}, 1},
+		{"two peer messages", []runner.Message{peer, peer}, 1},
+		{"mixed block", []runner.Message{senderless, peer}, 1},
+		{"senderless and notification", []runner.Message{senderless, notification}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runner.FormatMessages(tc.messages)
+			if hints := strings.Count(got, "relajo_message"); hints != tc.wantHints {
+				t.Errorf("got %d hints in %q, want %d", hints, got, tc.wantHints)
+			}
+		})
+	}
+}
+
+func TestHandlePreToolUseNativePeerSend(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	for _, id := range []string{"caller", "peer", "namesake", "agy-child"} {
+		if err := store.UpsertSession(ctx, runner.Session{ID: id, Harness: runner.HarnessClaude}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, id := range map[string]string{"reviewer": "peer", "helper": "namesake"} {
+		if err := store.SetAlias(ctx, name, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.AddCapability(ctx, "dev", 1); err != nil {
+		t.Fatal(err)
+	}
+	job, err := store.AddJob(ctx, runner.AddJobParams{Capability: "dev", Command: []string{"true"}, Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := runner.HookInput{SessionID: "agy-child", RootConversationID: "caller", Harness: runner.HarnessAgy, CamelCase: true}
+	if err := runner.RecordHookSessionActivity(ctx, store, child, "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(t.TempDir(), "caller.jsonl")
+	spawn := `{"type":"user","message":{"content":"go"}}` + "\n" +
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"name":"helper"}}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(spawn), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	claude := func(to string) runner.HookInput {
+		return runner.HookInput{SessionID: "caller", TranscriptPath: transcript, ToolName: "SendMessage", ToolInput: map[string]any{"to": to}}
+	}
+	agy := func(recipient string) runner.HookInput {
+		return runner.HookInput{SessionID: "caller", RootConversationID: "caller", Harness: runner.HarnessAgy, CamelCase: true, ToolName: "send_message", ToolInput: map[string]any{"Recipient": recipient}}
+	}
+	const claudeDeny, agyDeny, agyAllow = `"permissionDecision":"deny"`, `"decision":"deny"`, `{"decision":"allow"}`
+	cases := []struct {
+		name string
+		role string
+		in   runner.HookInput
+		want string
+	}{
+		{"claude alias", runner.RoleOrchestrator, claude("reviewer"), claudeDeny},
+		{"claude session id", runner.RoleDirect, claude("peer"), claudeDeny},
+		{"claude job id", runner.RoleWorker, claude(job.ID), claudeDeny},
+		{"claude unknown", runner.RoleOrchestrator, claude("researcher"), ""},
+		{"claude child sharing an alias", runner.RoleOrchestrator, claude("helper"), ""},
+		{"claude own session", runner.RoleOrchestrator, claude("caller"), ""},
+		{"agy alias", runner.RoleDirect, agy("reviewer"), agyDeny},
+		{"agy subagent", runner.RoleOrchestrator, agy("agy-child"), agyAllow},
+		{"agy unknown", runner.RoleOrchestrator, agy("nobody"), agyAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runner.HandlePreToolUseWithStore(ctx, store, tc.in, tc.role, runner.DefaultNamespace)
+			if err != nil {
+				t.Fatalf("got error %v, want nil", err)
+			}
+			if tc.want == "" && len(out) != 0 || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("got %s, want %q", out, tc.want)
+			}
+			if strings.Contains(tc.want, "deny") && !strings.Contains(string(out), "relajo_message") {
+				t.Errorf("got %s, want a pointer to relajo_message", out)
+			}
+		})
+	}
+}

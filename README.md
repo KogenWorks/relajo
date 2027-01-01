@@ -39,7 +39,7 @@ rel sessions open codex --mode direct --print
 ```
 
 - `orchestrator`: the session delegates through `relajo_spawn`. Native subagents are disabled for Claude Code and Codex (`agy` has no such switch, so `rel` warns), the pre-tool hook denies native subagent tool calls, and the coordinator shell rules apply.
-- `direct`: edits, shell commands and native tools are not blocked.
+- `direct`: edits, shell commands and native tools are not blocked, except a native send to a Relajo peer (see below).
 
 For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. Running `claude`, `codex` or `agy` yourself works as before.
 
@@ -90,6 +90,8 @@ unknown: whether the fix is needed on other branches
 ```
 
 Bulky output goes in a file that `artifact:` points to. A message body over 1500 bytes is also kept out of the receiver's context: when a hook or a wake injects it, the receiving machine writes the whole body to `spilled-messages/<message id>.txt` next to its database and injects a short preview with that path. The stored message stays whole, so `rel message list` and `rel message inbox` show all of it. If the file cannot be written, the delivery fails with the error and the message stays undelivered.
+
+Reply to peers with `relajo_message`. A hook that injects a message with a sender adds a one-line hint saying so. In Claude Code and Antigravity sessions with `rel` hooks, the pre-tool hook also refuses a native `SendMessage` or `send_message` call whose recipient is a Relajo peer that this machine's database knows: an alias, a session id or a job id. This applies in every session role. Child subagents, the caller's own conversation tree and unknown recipients are not refused. Codex has no `rel` hooks, so nothing changes there.
 
 `rel mcp` works out which conversation makes each call and uses it as the sender of `relajo_message`, as the session that `notify-me` notifies, and as the parent session of `relajo_spawn`, where job notifications go. It reads the thread id Codex sends, the conversation id Antigravity sends, or, under Claude Code, the current session of the parent process (which follows `/clear`). A subagent with its own conversation id is the sender under that id; Claude Code subagents are identified as their session. A `RELAJO_SESSION` you set yourself wins over detection. One that only repeats the Claude Code session at server start, or the parent session of the worker's own job, is used only when nothing is detected. A client that gives none of these signals sends as `RELAJO_SESSION`, or with no sender.
 

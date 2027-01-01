@@ -21,6 +21,7 @@ const (
 	HandoffStatusDone = "done"
 
 	messageKindHandoffDone = "handoff_done"
+	messageKindPeer        = "message"
 
 	WakeTransportNativeLive = "native_live"
 	WakeTransportPeerSocket = "peer_socket"
@@ -598,7 +599,7 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 	}
 	kind := opts.Kind
 	if kind == "" {
-		kind = "message"
+		kind = messageKindPeer
 	}
 	var answered []Handoff
 	if kind != messageKindHandoffDone && !opts.NeedsOwner && opts.Sender != "" {

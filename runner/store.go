@@ -498,6 +498,10 @@ func applySchema(db *sql.DB) error {
 			namespace TEXT NOT NULL,
 			harness TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS conversation_roots (
+			conversation_id TEXT PRIMARY KEY,
+			root_id TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS catalog_sync (
 			destination TEXT PRIMARY KEY,
 			pushed_until INTEGER NOT NULL DEFAULT 0,
@@ -2129,7 +2133,7 @@ func (s *Store) InsertMessage(ctx context.Context, m Message) (Message, error) {
 		m.Namespace = DefaultNamespace
 	}
 	if m.Kind == "" {
-		m.Kind = "message"
+		m.Kind = messageKindPeer
 	}
 	if m.CreatedAt == 0 {
 		m.CreatedAt = s.nowUnix()

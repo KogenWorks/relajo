@@ -68,6 +68,9 @@ func TestCLIGlobalAgyInstallWritesNamedFlatHooks(t *testing.T) {
 	if len(config) != 2 || len(config["mine"]["Stop"]) != 1 {
 		t.Fatalf("got config %s, want only the mine and relajo hooks", data)
 	}
+	if groups := config["relajo"]["PreToolUse"]; len(groups) != 1 || groups[0]["matcher"] != "send_message" {
+		t.Errorf("got PreToolUse groups %v, want one send_message matcher group", groups)
+	}
 	for _, event := range []string{"PreInvocation", "Stop"} {
 		handlers := config["relajo"][event]
 		if len(handlers) != 1 || handlers[0]["type"] != "command" || handlers[0]["command"] == nil {

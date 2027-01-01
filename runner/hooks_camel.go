@@ -11,6 +11,7 @@ import (
 
 const (
 	camelDecisionAllow    = "allow"
+	camelDecisionDeny     = "deny"
 	camelDecisionContinue = "continue"
 )
 
@@ -42,6 +43,7 @@ func (in *HookInput) UnmarshalJSON(data []byte) error {
 	var payload struct {
 		snakeCaseInput
 		ConversationID string         `json:"conversationId"`
+		RootID         string         `json:"rootConversationId"`
 		HookEventName  string         `json:"hookEventName"`
 		ToolCall       *camelToolCall `json:"toolCall"`
 		TranscriptPath string         `json:"transcriptPath"`
@@ -57,6 +59,7 @@ func (in *HookInput) UnmarshalJSON(data []byte) error {
 	in.CamelCase = true
 	in.SessionID = payload.ConversationID
 	in.ConversationID = payload.ConversationID
+	in.RootConversationID = payload.RootID
 	in.HookEventName = payload.HookEventName
 	in.TranscriptPath = payload.TranscriptPath
 	in.Model = payload.ModelName

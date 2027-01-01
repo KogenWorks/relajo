@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,35 +27,37 @@ const (
 	HookSessionStart     = "session-start"
 	HookSessionEnd       = "session-end"
 	relNamedHook         = "relajo"
+	peerReplyHint        = "Reply to a peer with relajo_message, not a native send tool."
 )
 
 type HookInput struct {
-	SessionID        string         `json:"session_id"`
-	ConversationID   string         `json:"conversation_id"`
-	Cwd              string         `json:"cwd"`
-	HookEventName    string         `json:"hook_event_name"`
-	ToolName         string         `json:"tool_name"`
-	ToolInput        map[string]any `json:"tool_input"`
-	ToolResponse     any            `json:"tool_response"`
-	TranscriptPath   string         `json:"transcript_path,omitempty"`
-	Harness          string         `json:"harness,omitempty"`
-	Model            string         `json:"model,omitempty"`
-	Kind             string         `json:"kind,omitempty"`
-	Provider         string         `json:"provider,omitempty"`
-	CacheMode        string         `json:"cache_mode,omitempty"`
-	Prompt           string         `json:"prompt,omitempty"`
-	Source           string         `json:"source,omitempty"`
-	InputTokens      int64          `json:"input_tokens,omitempty"`
-	OutputTokens     int64          `json:"output_tokens,omitempty"`
-	ContextTokens    int64          `json:"context_tokens,omitempty"`
-	CacheReadTokens  *int64         `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens *int64         `json:"cache_write_tokens,omitempty"`
-	ReasoningTokens  *int64         `json:"reasoning_tokens,omitempty"`
-	CostUSD          *float64       `json:"cost_usd,omitempty"`
-	Usage            *TokenUsage    `json:"usage,omitempty"`
-	CamelCase        bool           `json:"-"`
-	AgentID          string         `json:"agent_id,omitempty"`
-	JobID            string         `json:"-"`
+	SessionID          string         `json:"session_id"`
+	ConversationID     string         `json:"conversation_id"`
+	Cwd                string         `json:"cwd"`
+	HookEventName      string         `json:"hook_event_name"`
+	ToolName           string         `json:"tool_name"`
+	ToolInput          map[string]any `json:"tool_input"`
+	ToolResponse       any            `json:"tool_response"`
+	TranscriptPath     string         `json:"transcript_path,omitempty"`
+	Harness            string         `json:"harness,omitempty"`
+	Model              string         `json:"model,omitempty"`
+	Kind               string         `json:"kind,omitempty"`
+	Provider           string         `json:"provider,omitempty"`
+	CacheMode          string         `json:"cache_mode,omitempty"`
+	Prompt             string         `json:"prompt,omitempty"`
+	Source             string         `json:"source,omitempty"`
+	InputTokens        int64          `json:"input_tokens,omitempty"`
+	OutputTokens       int64          `json:"output_tokens,omitempty"`
+	ContextTokens      int64          `json:"context_tokens,omitempty"`
+	CacheReadTokens    *int64         `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens   *int64         `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens    *int64         `json:"reasoning_tokens,omitempty"`
+	CostUSD            *float64       `json:"cost_usd,omitempty"`
+	Usage              *TokenUsage    `json:"usage,omitempty"`
+	CamelCase          bool           `json:"-"`
+	RootConversationID string         `json:"-"`
+	AgentID            string         `json:"agent_id,omitempty"`
+	JobID              string         `json:"-"`
 }
 
 func (in HookInput) ReportedUsage() TokenUsage {
@@ -142,7 +145,7 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 
 func claudeHookSpecs() []hookSpec {
 	return []hookSpec{
-		{"PreToolUse", "Bash", HookPreToolUse},
+		{"PreToolUse", "Bash|" + claudeSendTool, HookPreToolUse},
 		{"PostToolUse", "*", HookPostToolUse},
 		{"PreCompact", "", HookPreCompact},
 		{"SessionStart", "compact", HookPostCompact},
@@ -153,6 +156,7 @@ func claudeHookSpecs() []hookSpec {
 
 func agyHookSpecs() []hookSpec {
 	return []hookSpec{
+		{"PreToolUse", agySendTool, HookPreToolUse},
 		{"PreInvocation", "", HookPreInvocation},
 		{"Stop", "", HookStop},
 	}
@@ -196,7 +200,12 @@ func installNamedHook(settingsPath, relBin, dbPath string, desired []hookSpec) e
 func mergeNamedHook(root map[string]any, relBin, dbPath string, desired []hookSpec) error {
 	events := map[string]any{}
 	for _, d := range desired {
-		events[d.eventName] = []claudeHookDef{{Type: "command", Command: hookCommand(relBin, dbPath, d.subcmd)}}
+		handlers := []claudeHookDef{{Type: "command", Command: hookCommand(relBin, dbPath, d.subcmd)}}
+		if d.matcher == "" {
+			events[d.eventName] = handlers
+		} else {
+			events[d.eventName] = []claudeHookEntry{{Matcher: d.matcher, Hooks: handlers}}
+		}
 	}
 	root[relNamedHook] = events
 	return removeMatcherStyleRelHooks(root, relBin, desired)
@@ -408,7 +417,8 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 	deniedSubagent := role == RoleOrchestrator && isNativeSubagentTool(in.ToolName)
 	shellCall := in.ToolName == "" || in.ToolName == "Bash"
 	cmd, _ := in.ToolInput["command"].(string)
-	if role == RoleDirect || (!deniedSubagent && (!shellCall || cmd == "")) {
+	recipient, nativeSend := nativeSendRecipient(in)
+	if !nativeSend && (role == RoleDirect || (!deniedSubagent && (!shellCall || cmd == ""))) {
 		return nil, nil
 	}
 	if namespace == "" {
@@ -439,6 +449,16 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 			Reason:    reason,
 			Detail:    detail,
 		})
+	}
+	if nativeSend {
+		refusal, err := nativeSendRefusal(ctx, store, in, recipient)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != "" {
+			logGuardEvent(EventGuardDenial, GuardRuleNativePeerSend, refusal, map[string]any{"tool_name": in.ToolName, "recipient": recipient})
+		}
+		return answerNativeSend(in, refusal)
 	}
 	if deniedSubagent {
 		reason := fmt.Sprintf("refused: native subagent tool %s is not allowed in orchestrator mode; use relajo_spawn instead", in.ToolName)
@@ -643,6 +663,9 @@ func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, 
 	if err := store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false); err != nil {
 		return err
 	}
+	if err := store.recordConversationRoot(ctx, sess.ID, in.RootConversationID); err != nil {
+		return err
+	}
 	return store.RecordSessionUsage(ctx, sess.ID, in.ReportedUsage())
 }
 
@@ -720,6 +743,10 @@ func HandlePreCompact(ctx context.Context, store *Store, cfg Config, in HookInpu
 	return b.String(), nil
 }
 
+func isPeerMessage(m Message) bool {
+	return m.Kind == messageKindPeer && m.SenderSessionID != ""
+}
+
 func FormatMessages(msgs []Message) string {
 	if len(msgs) == 0 {
 		return ""
@@ -732,6 +759,9 @@ func FormatMessages(msgs []Message) string {
 			sender = "unknown"
 		}
 		fmt.Fprintf(&b, "- [%s] from %s: %s\n", m.ID, sender, m.Body)
+	}
+	if slices.ContainsFunc(msgs, isPeerMessage) {
+		b.WriteString(peerReplyHint + "\n")
 	}
 	return b.String()
 }

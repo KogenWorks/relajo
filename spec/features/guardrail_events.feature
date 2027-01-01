@@ -58,7 +58,18 @@ Feature: Guardrail events
 
   Scenario: A direct session is not blocked
     Given a session opened in direct mode
-    When it runs a shell command or calls a native tool
+    When it runs a shell command or calls a native tool that sends nothing to a Relajo peer
+    Then the call is allowed
+
+  Scenario: A native send to a Relajo peer is refused
+    Given a session in any role and a peer that this machine's database knows
+    When it sends to that peer with "SendMessage" or "send_message"
+    Then the call is denied with a pointer to "relajo_message"
+    And a "guard_denial" event is recorded
+
+  Scenario: A child subagent stays reachable with a native send
+    Given a session that has a child subagent
+    When it sends to the child subagent with "SendMessage" or "send_message"
     Then the call is allowed
 
   Scenario: Large tool output is spooled
