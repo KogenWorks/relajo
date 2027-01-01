@@ -703,6 +703,19 @@ func (s *Store) claimRoutedJob(ctx context.Context, routed Job, host string, lea
 }
 
 func (s *Store) claim(ctx context.Context, id, host string, leaseDuration time.Duration, account string, routed *Job) (*Job, error) {
+	var claimed *Job
+	err := s.withSQLiteRetry(ctx, func() error {
+		job, err := s.claimOnce(ctx, id, host, leaseDuration, account, routed)
+		if err != nil {
+			return err
+		}
+		claimed = job
+		return nil
+	})
+	return claimed, err
+}
+
+func (s *Store) claimOnce(ctx context.Context, id, host string, leaseDuration time.Duration, account string, routed *Job) (*Job, error) {
 	now := s.nowUnix()
 	leaseExpires := s.nowTime().Add(leaseDuration).Unix()
 	tx, err := s.DB.BeginTx(ctx, nil)

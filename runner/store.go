@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
 
 const (
@@ -31,7 +31,12 @@ const (
 
 	DefaultNamespace = "default"
 
-	maxStoreConnections = 4
+	maxStoreConnections    = 1
+	sqliteBusyCode         = 5
+	sqliteLockedCode       = 6
+	sqliteBusyInitialDelay = 10 * time.Millisecond
+	sqliteBusyMaxDelay     = 200 * time.Millisecond
+	sqliteBusyMaxAttempts  = 10
 )
 
 type CheckResult struct {
@@ -249,6 +254,33 @@ func OpenStore(path string) (*Store, error) {
 		Now:  time.Now,
 		Path: path,
 	}, nil
+}
+
+func IsSQLiteBusyError(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	code := sqliteErr.Code() & 0xff
+	return code == sqliteBusyCode || code == sqliteLockedCode
+}
+
+func (s *Store) withSQLiteRetry(ctx context.Context, fn func() error) error {
+	delay := sqliteBusyInitialDelay
+	for attempt := 0; ; attempt++ {
+		err := fn()
+		if err == nil || !IsSQLiteBusyError(err) || attempt >= sqliteBusyMaxAttempts {
+			return err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(delay*2, sqliteBusyMaxDelay)
+	}
 }
 
 func (s *Store) Close() error {
@@ -1362,25 +1394,31 @@ func (s *Store) runningLocalJobs(ctx context.Context, condition string, args ...
 
 func (s *Store) releaseLostJob(ctx context.Context, j Job, reason string, now int64) error {
 	if j.Idempotent {
-		_, err := s.DB.ExecContext(ctx, `
-			UPDATE jobs
-			SET status = ?, pid = NULL, pgid = NULL, proc_start_time = '',
-			    lease_expires_at = NULL, started_at = NULL, updated_at = ?
-			WHERE id = ? AND status = ?`,
-			JobStatusQueued, now, j.ID, JobStatusRunning,
-		)
+		err := s.withSQLiteRetry(ctx, func() error {
+			_, execErr := s.DB.ExecContext(ctx, `
+				UPDATE jobs
+				SET status = ?, pid = NULL, pgid = NULL, proc_start_time = '',
+				    lease_expires_at = NULL, started_at = NULL, updated_at = ?
+				WHERE id = ? AND status = ?`,
+				JobStatusQueued, now, j.ID, JobStatusRunning,
+			)
+			return execErr
+		})
 		if err == nil {
 			s.notifyJobChanged()
 		}
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs
-		SET status = ?, result = ?,
-		    lease_expires_at = NULL, finished_at = ?, updated_at = ?
-		WHERE id = ? AND status = ?`,
-		JobStatusFailed, reason, now, now, j.ID, JobStatusRunning,
-	)
+	err := s.withSQLiteRetry(ctx, func() error {
+		_, execErr := s.DB.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = ?, result = ?,
+			    lease_expires_at = NULL, finished_at = ?, updated_at = ?
+			WHERE id = ? AND status = ?`,
+			JobStatusFailed, reason, now, now, j.ID, JobStatusRunning,
+		)
+		return execErr
+	})
 	if err == nil {
 		s.notifyJobChanged()
 	}
@@ -1492,23 +1530,27 @@ func (s *Store) nowTime() time.Time {
 
 func (s *Store) RecordJobProcess(ctx context.Context, id string, pid, pgid int, startTime string) error {
 	now := s.nowUnix()
-	_, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs SET pid = ?, pgid = ?, proc_start_time = ?, updated_at = ?
-		WHERE id = ?`,
-		pid, pgid, startTime, now, id,
-	)
-	return err
+	return s.withSQLiteRetry(ctx, func() error {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE jobs SET pid = ?, pgid = ?, proc_start_time = ?, updated_at = ?
+			WHERE id = ?`,
+			pid, pgid, startTime, now, id,
+		)
+		return err
+	})
 }
 
 func (s *Store) RenewJobLease(ctx context.Context, id string, leaseDuration time.Duration) error {
 	now := s.nowTime()
 	leaseExpires := now.Add(leaseDuration).Unix()
-	_, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs SET lease_expires_at = ?, updated_at = ?
-		WHERE id = ? AND status = ?`,
-		leaseExpires, now.Unix(), id, JobStatusRunning,
-	)
-	return err
+	return s.withSQLiteRetry(ctx, func() error {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE jobs SET lease_expires_at = ?, updated_at = ?
+			WHERE id = ? AND status = ?`,
+			leaseExpires, now.Unix(), id, JobStatusRunning,
+		)
+		return err
+	})
 }
 
 func (s *Store) FinishJob(ctx context.Context, id string, exitCode int, result string) error {
@@ -1517,16 +1559,24 @@ func (s *Store) FinishJob(ctx context.Context, id string, exitCode int, result s
 	if exitCode == 0 {
 		status = JobStatusFinished
 	}
-	res, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs
-		SET status = ?, exit_code = ?, result = ?, lease_expires_at = NULL, finished_at = ?, updated_at = ?
-		WHERE id = ? AND status = ?`,
-		status, exitCode, result, now, now, id, JobStatusRunning,
-	)
-	if err == nil {
-		if rows, _ := res.RowsAffected(); rows > 0 {
-			s.notifyJobChanged()
+	var updated bool
+	err := s.withSQLiteRetry(ctx, func() error {
+		res, execErr := s.DB.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = ?, exit_code = ?, result = ?, lease_expires_at = NULL, finished_at = ?, updated_at = ?
+			WHERE id = ? AND status = ?`,
+			status, exitCode, result, now, now, id, JobStatusRunning,
+		)
+		if execErr != nil {
+			return execErr
 		}
+		if rows, _ := res.RowsAffected(); rows > 0 {
+			updated = true
+		}
+		return nil
+	})
+	if err == nil && updated {
+		s.notifyJobChanged()
 	}
 	return err
 }
@@ -1560,26 +1610,36 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 		exitCode = sql.NullInt64{Int64: int64(state.ExitCode), Valid: true}
 	}
 	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
-		res, err := s.DB.ExecContext(ctx, `
-			UPDATE jobs
-			SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), finished_at = COALESCE(finished_at, ?), updated_at = ?
-			WHERE id = ? AND status IN (?, ?)`,
-			state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning,
-		)
-		if err == nil {
-			if rows, _ := res.RowsAffected(); rows > 0 {
-				s.notifyJobChanged()
+		var updated bool
+		err := s.withSQLiteRetry(ctx, func() error {
+			res, execErr := s.DB.ExecContext(ctx, `
+				UPDATE jobs
+				SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), finished_at = COALESCE(finished_at, ?), updated_at = ?
+				WHERE id = ? AND status IN (?, ?)`,
+				state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning,
+			)
+			if execErr != nil {
+				return execErr
 			}
+			if rows, _ := res.RowsAffected(); rows > 0 {
+				updated = true
+			}
+			return nil
+		})
+		if err == nil && updated {
+			s.notifyJobChanged()
 		}
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs
-		SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), wait_reason = ?, updated_at = ?
-		WHERE id = ? AND status IN (?, ?)`,
-		state.Status, exitCode, state.Result, state.SessionID, state.WaitReason, now, id, JobStatusQueued, JobStatusRunning,
-	)
-	return err
+	return s.withSQLiteRetry(ctx, func() error {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), wait_reason = ?, updated_at = ?
+			WHERE id = ? AND status IN (?, ?)`,
+			state.Status, exitCode, state.Result, state.SessionID, state.WaitReason, now, id, JobStatusQueued, JobStatusRunning,
+		)
+		return err
+	})
 }
 
 func (s *Store) UpsertHost(ctx context.Context, name string) error {
@@ -1872,16 +1932,24 @@ func (s *Store) JobsNeedingWake(ctx context.Context) ([]Job, error) {
 
 func (s *Store) MarkJobWakeSent(ctx context.Context, id string) (bool, error) {
 	now := s.nowUnix()
-	res, err := s.DB.ExecContext(ctx, `
-		UPDATE jobs SET wake_sent = 1, updated_at = ?
-		WHERE id = ? AND wake_sent = 0`,
-		now, id,
-	)
-	if err != nil {
-		return false, err
-	}
-	aff, err := res.RowsAffected()
-	return aff > 0, err
+	var marked bool
+	err := s.withSQLiteRetry(ctx, func() error {
+		res, execErr := s.DB.ExecContext(ctx, `
+			UPDATE jobs SET wake_sent = 1, updated_at = ?
+			WHERE id = ? AND wake_sent = 0`,
+			now, id,
+		)
+		if execErr != nil {
+			return execErr
+		}
+		aff, affErr := res.RowsAffected()
+		if affErr != nil {
+			return affErr
+		}
+		marked = aff > 0
+		return nil
+	})
+	return marked, err
 }
 
 func (s *Store) RecordSessionProcess(ctx context.Context, id string, pid, pgid int, startTime string) error {

@@ -294,6 +294,10 @@ func (s *Server) Run(ctx context.Context) error {
 
 	scheduleUntilStopped := func() error {
 		if err := s.schedule(ctx, &wg); err != nil && ctx.Err() == nil {
+			if IsSQLiteBusyError(err) {
+				s.logf("scheduler hit transient sqlite lock: %v", err)
+				return nil
+			}
 			return err
 		}
 		return nil
@@ -320,10 +324,15 @@ func (s *Server) pollInBackground(ctx context.Context, failed chan<- error, poll
 	defer ticker.Stop()
 	for {
 		if err := poll(ctx); err != nil {
-			if ctx.Err() == nil {
-				failed <- err
+			if ctx.Err() != nil {
+				return
 			}
-			return
+			if IsSQLiteBusyError(err) {
+				s.logf("background poll hit transient sqlite lock: %v", err)
+			} else {
+				failed <- err
+				return
+			}
 		}
 		select {
 		case <-ctx.Done():
