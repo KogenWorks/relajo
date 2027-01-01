@@ -25,7 +25,11 @@ type HostSnapshot struct {
 	Arch             string   `json:"arch"`
 	CPUCores         int      `json:"cpu_cores"`
 	TotalMemoryBytes int64    `json:"total_memory_bytes"`
+	FreeMemoryBytes  int64    `json:"free_memory_bytes"`
 	FreeDiskBytes    int64    `json:"free_disk_bytes"`
+	LoadAverage      float64  `json:"load_average"`
+	ActiveWorkers    int      `json:"active_workers"`
+	RTTMillis        int64    `json:"rtt_millis"`
 	AgentCLIs        []string `json:"agent_clis"`
 	Runtimes         []string `json:"runtimes"`
 	ProbedAt         int64    `json:"probed_at"`
@@ -36,6 +40,7 @@ type HostResources struct {
 	FreeMemoryBytes       int64
 	FreeDiskBytes         int64
 	LocalModelMemoryBytes int64
+	LoadAverage           float64
 }
 
 type DispatchRefusal struct {
@@ -233,7 +238,9 @@ func (p HostProber) Probe(ctx context.Context) (HostSnapshot, error) {
 		Arch:             runtime.GOARCH,
 		CPUCores:         runtime.NumCPU(),
 		TotalMemoryBytes: res.TotalMemoryBytes,
+		FreeMemoryBytes:  res.FreeMemoryBytes,
 		FreeDiskBytes:    res.FreeDiskBytes,
+		LoadAverage:      res.LoadAverage,
 		AgentCLIs:        clis,
 		Runtimes:         runtimes,
 		ProbedAt:         p.now().Unix(),

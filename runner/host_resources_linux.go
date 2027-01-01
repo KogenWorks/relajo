@@ -19,7 +19,22 @@ func readHostResources(_ context.Context, workDir string) (HostResources, error)
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
 		res.TotalMemoryBytes, res.FreeMemoryBytes = parseLinuxMeminfo(string(data))
 	}
+	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
+		res.LoadAverage = parseLinuxLoadavg(string(data))
+	}
 	return res, nil
+}
+
+func parseLinuxLoadavg(content string) float64 {
+	fields := strings.Fields(content)
+	if len(fields) == 0 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }
 
 func parseLinuxMeminfo(content string) (totalBytes, freeBytes int64) {

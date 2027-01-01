@@ -133,7 +133,11 @@ func (s Spawner) Route(ctx context.Context, capability, host string) (Route, err
 		return route, s.Store.EnsureCapability(ctx, route.Capability)
 	}
 	if host == "" {
-		if found, ok := FindHostForCapability(s.Config, route.Capability); ok {
+		found, ok, err := s.selectRemoteHost(ctx, route.Capability)
+		if err != nil {
+			return Route{}, err
+		}
+		if ok {
 			route.Remote, route.Host = true, found
 			return route, nil
 		}

@@ -284,7 +284,11 @@ func migrateStore(db *sql.DB) error {
 			arch TEXT NOT NULL,
 			cpu_cores INTEGER NOT NULL,
 			total_memory_bytes INTEGER NOT NULL,
+			free_memory_bytes INTEGER NOT NULL DEFAULT 0,
 			free_disk_bytes INTEGER NOT NULL,
+			load_average REAL NOT NULL DEFAULT 0,
+			active_workers INTEGER NOT NULL DEFAULT 0,
+			rtt_millis INTEGER NOT NULL DEFAULT 0,
 			agent_clis_json TEXT NOT NULL DEFAULT '[]',
 			runtimes_json TEXT NOT NULL DEFAULT '[]',
 			probed_at INTEGER NOT NULL
@@ -546,6 +550,9 @@ func migrateStore(db *sql.DB) error {
 	if err := ensureMessageColumns(db); err != nil {
 		return err
 	}
+	if err := ensureHostSnapshotColumns(db); err != nil {
+		return err
+	}
 	return ensureQueryIndexes(db)
 }
 
@@ -746,6 +753,46 @@ func ensureMessageColumns(db *sql.DB) error {
 	return nil
 }
 
+func ensureHostSnapshotColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(host_snapshots)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	additions := []struct {
+		name string
+		ddl  string
+	}{
+		{"free_memory_bytes", `ALTER TABLE host_snapshots ADD COLUMN free_memory_bytes INTEGER NOT NULL DEFAULT 0`},
+		{"load_average", `ALTER TABLE host_snapshots ADD COLUMN load_average REAL NOT NULL DEFAULT 0`},
+		{"active_workers", `ALTER TABLE host_snapshots ADD COLUMN active_workers INTEGER NOT NULL DEFAULT 0`},
+		{"rtt_millis", `ALTER TABLE host_snapshots ADD COLUMN rtt_millis INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, add := range additions {
+		if !existing[add.name] {
+			if _, err := db.Exec(add.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func NewID(prefix string) (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -905,19 +952,25 @@ func (s *Store) SaveHostSnapshot(ctx context.Context, snap HostSnapshot) error {
 	}
 	_, err = s.DB.ExecContext(ctx, `
 		INSERT INTO host_snapshots (
-			host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+			host, os, arch, cpu_cores, total_memory_bytes, free_memory_bytes,
+			free_disk_bytes, load_average, active_workers, rtt_millis,
 			agent_clis_json, runtimes_json, probed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(host) DO UPDATE SET
 			os = excluded.os,
 			arch = excluded.arch,
 			cpu_cores = excluded.cpu_cores,
 			total_memory_bytes = excluded.total_memory_bytes,
+			free_memory_bytes = excluded.free_memory_bytes,
 			free_disk_bytes = excluded.free_disk_bytes,
+			load_average = excluded.load_average,
+			active_workers = excluded.active_workers,
+			rtt_millis = excluded.rtt_millis,
 			agent_clis_json = excluded.agent_clis_json,
 			runtimes_json = excluded.runtimes_json,
 			probed_at = excluded.probed_at`,
-		snap.Host, snap.OS, snap.Arch, snap.CPUCores, snap.TotalMemoryBytes, snap.FreeDiskBytes,
+		snap.Host, snap.OS, snap.Arch, snap.CPUCores, snap.TotalMemoryBytes, snap.FreeMemoryBytes,
+		snap.FreeDiskBytes, snap.LoadAverage, snap.ActiveWorkers, snap.RTTMillis,
 		string(clisJSON), string(runtimesJSON), probedAt,
 	)
 	return err
@@ -928,7 +981,8 @@ func scanHostSnapshot(row interface{ Scan(dest ...any) error }) (HostSnapshot, e
 	var clisJSON, runtimesJSON string
 	err := row.Scan(
 		&snap.Host, &snap.OS, &snap.Arch, &snap.CPUCores,
-		&snap.TotalMemoryBytes, &snap.FreeDiskBytes,
+		&snap.TotalMemoryBytes, &snap.FreeMemoryBytes, &snap.FreeDiskBytes,
+		&snap.LoadAverage, &snap.ActiveWorkers, &snap.RTTMillis,
 		&clisJSON, &runtimesJSON, &snap.ProbedAt,
 	)
 	if err != nil {
@@ -949,7 +1003,8 @@ func scanHostSnapshot(row interface{ Scan(dest ...any) error }) (HostSnapshot, e
 
 func (s *Store) GetHostSnapshot(ctx context.Context, host string) (HostSnapshot, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_memory_bytes,
+		       free_disk_bytes, load_average, active_workers, rtt_millis,
 		       agent_clis_json, runtimes_json, probed_at
 		FROM host_snapshots WHERE host = ?`, host)
 	return scanHostSnapshot(row)
@@ -957,7 +1012,8 @@ func (s *Store) GetHostSnapshot(ctx context.Context, host string) (HostSnapshot,
 
 func (s *Store) ListHostSnapshots(ctx context.Context) ([]HostSnapshot, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_disk_bytes,
+		SELECT host, os, arch, cpu_cores, total_memory_bytes, free_memory_bytes,
+		       free_disk_bytes, load_average, active_workers, rtt_millis,
 		       agent_clis_json, runtimes_json, probed_at
 		FROM host_snapshots ORDER BY host ASC`)
 	if err != nil {

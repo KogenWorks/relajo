@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -40,12 +41,22 @@ type FleetCapability struct {
 }
 
 type FleetHost struct {
-	Name         string            `json:"name"`
-	Location     string            `json:"location"`
-	SSH          string            `json:"ssh,omitempty"`
-	Reachable    bool              `json:"reachable"`
-	Error        string            `json:"error,omitempty"`
-	Capabilities []FleetCapability `json:"capabilities"`
+	Name             string            `json:"name"`
+	Location         string            `json:"location"`
+	SSH              string            `json:"ssh,omitempty"`
+	Reachable        bool              `json:"reachable"`
+	Error            string            `json:"error,omitempty"`
+	Capabilities     []FleetCapability `json:"capabilities"`
+	OS               string            `json:"os,omitempty"`
+	Arch             string            `json:"arch,omitempty"`
+	CPUCores         int               `json:"cpu_cores,omitempty"`
+	TotalMemoryBytes int64             `json:"total_memory_bytes,omitempty"`
+	FreeMemoryBytes  int64             `json:"free_memory_bytes,omitempty"`
+	FreeDiskBytes    int64             `json:"free_disk_bytes,omitempty"`
+	LoadAverage      float64           `json:"load_average,omitempty"`
+	ActiveWorkers    int               `json:"active_workers,omitempty"`
+	RTTMillis        int64             `json:"rtt_millis,omitempty"`
+	ProbedAt         int64             `json:"probed_at,omitempty"`
 }
 
 type FleetMeter struct {
@@ -198,12 +209,29 @@ func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job)
 		}
 	}
 	running := map[string]int{}
+	activeWorkers := 0
 	for _, job := range jobs {
 		if job.Host == "" && job.Status == JobStatusRunning {
 			running[job.Capability]++
+			activeWorkers++
 		}
 	}
-	host := FleetHost{Name: localName, Location: FleetLocationLocal, Reachable: true, Capabilities: []FleetCapability{}}
+	res, _ := DefaultResourceReader{}.ReadResources(ctx, ".")
+	host := FleetHost{
+		Name:             localName,
+		Location:         FleetLocationLocal,
+		Reachable:        true,
+		Capabilities:     []FleetCapability{},
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		CPUCores:         runtime.NumCPU(),
+		TotalMemoryBytes: res.TotalMemoryBytes,
+		FreeMemoryBytes:  res.FreeMemoryBytes,
+		FreeDiskBytes:    res.FreeDiskBytes,
+		LoadAverage:      res.LoadAverage,
+		ActiveWorkers:    activeWorkers,
+		ProbedAt:         q.Store.nowUnix(),
+	}
 	for _, name := range slices.Sorted(maps.Keys(limits)) {
 		used, limit := running[name], limits[name]
 		host.Capabilities = append(host.Capabilities, FleetCapability{Name: name, Used: &used, Max: &limit})
@@ -224,13 +252,24 @@ func (q FleetQuery) remoteHosts(ctx context.Context, localName string) []remoteF
 		wg.Go(func() {
 			config := q.Config.Hosts[name]
 			host := FleetHost{Name: name, Location: FleetLocationRemote, SSH: config.SSH}
-			capabilities, nodes, err := q.inspectRemote(ctx, config)
+			probed, capabilities, nodes, err := q.inspectRemote(ctx, config)
 			if err != nil {
 				host.Error = singleLinePreview(err.Error(), fleetMaxRecordBytes)
 				host.Capabilities = configuredCapabilities(config)
 			} else {
 				host.Reachable = true
 				host.Capabilities = capabilities
+				host.OS = probed.OS
+				host.Arch = probed.Arch
+				host.CPUCores = probed.CPUCores
+				host.TotalMemoryBytes = probed.TotalMemoryBytes
+				host.FreeMemoryBytes = probed.FreeMemoryBytes
+				host.FreeDiskBytes = probed.FreeDiskBytes
+				host.LoadAverage = probed.LoadAverage
+				host.ActiveWorkers = probed.ActiveWorkers
+				host.RTTMillis = probed.RTTMillis
+				host.ProbedAt = q.Store.nowUnix()
+				_ = q.Store.SaveHostSnapshot(ctx, fleetHostSnapshot(name, host))
 			}
 			out[i] = remoteFleet{host: host, nodes: nodes}
 		})
@@ -253,9 +292,9 @@ func configuredCapabilities(config HostConfig) []FleetCapability {
 	return out
 }
 
-func (q FleetQuery) inspectRemote(ctx context.Context, host HostConfig) ([]FleetCapability, []FleetNode, error) {
+func (q FleetQuery) inspectRemote(ctx context.Context, host HostConfig) (FleetHost, []FleetCapability, []FleetNode, error) {
 	if host.SSH == "" {
-		return nil, nil, errors.New("no ssh destination configured")
+		return FleetHost{}, nil, nil, errors.New("no ssh destination configured")
 	}
 	runner := q.SSHRunner
 	if runner == nil {
@@ -267,17 +306,25 @@ func (q FleetQuery) inspectRemote(ctx context.Context, host HostConfig) ([]Fleet
 	}
 	ctx, cancel := context.WithTimeout(ctx, fleetHostTimeout)
 	defer cancel()
+	start := time.Now()
 	out, err := runner.RunSSH(ctx, host.SSH, append(args, "fleet", "--local"), nil)
+	rttMillis := time.Since(start).Milliseconds()
 	if ctx.Err() != nil {
-		return nil, nil, fmt.Errorf("no answer within %s: %w", fleetHostTimeout, ctx.Err())
+		return FleetHost{}, nil, nil, fmt.Errorf("no answer within %s: %w", fleetHostTimeout, ctx.Err())
 	}
 	if err != nil {
-		return nil, nil, err
+		return FleetHost{}, nil, nil, err
 	}
-	return parseFleetJSONL(out)
+	probed, capabilities, nodes, err := parseFleetJSONL(out)
+	if err != nil {
+		return FleetHost{}, nil, nil, err
+	}
+	probed.RTTMillis = rttMillis
+	return probed, capabilities, nodes, nil
 }
 
-func parseFleetJSONL(data []byte) ([]FleetCapability, []FleetNode, error) {
+func parseFleetJSONL(data []byte) (FleetHost, []FleetCapability, []FleetNode, error) {
+	var probed FleetHost
 	var capabilities []FleetCapability
 	var nodes []FleetNode
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -287,30 +334,31 @@ func parseFleetJSONL(data []byte) ([]FleetCapability, []FleetNode, error) {
 			Kind string `json:"type"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			return nil, nil, fmt.Errorf("parse remote fleet record: %w", err)
+			return FleetHost{}, nil, nil, fmt.Errorf("parse remote fleet record: %w", err)
 		}
 		switch record.Kind {
 		case fleetKindHost:
 			var host FleetHost
 			if err := json.Unmarshal(scanner.Bytes(), &host); err != nil {
-				return nil, nil, fmt.Errorf("parse remote fleet host: %w", err)
+				return FleetHost{}, nil, nil, fmt.Errorf("parse remote fleet host: %w", err)
 			}
+			probed = host
 			capabilities = host.Capabilities
 		case fleetKindJob, fleetKindSession:
 			var node FleetNode
 			if err := json.Unmarshal(scanner.Bytes(), &node); err != nil {
-				return nil, nil, fmt.Errorf("parse remote fleet %s: %w", record.Kind, err)
+				return FleetHost{}, nil, nil, fmt.Errorf("parse remote fleet %s: %w", record.Kind, err)
 			}
 			nodes = append(nodes, node)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, err
+		return FleetHost{}, nil, nil, err
 	}
 	if capabilities == nil {
-		return nil, nil, errors.New("remote fleet output has no host record")
+		return FleetHost{}, nil, nil, errors.New("remote fleet output has no host record")
 	}
-	return capabilities, nodes, nil
+	return probed, capabilities, nodes, nil
 }
 
 func mergeRemoteJob(recorded, remote FleetNode) FleetNode {

@@ -24,7 +24,23 @@ func readHostResources(ctx context.Context, workDir string) (HostResources, erro
 	if out, err := exec.CommandContext(ctx, "vm_stat").Output(); err == nil {
 		res.FreeMemoryBytes = parseDarwinVMStatFreeBytes(string(out))
 	}
+	if out, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
+		res.LoadAverage = parseDarwinLoadavg(string(out))
+	}
 	return res, nil
+}
+
+func parseDarwinLoadavg(output string) float64 {
+	trimmed := strings.Trim(strings.TrimSpace(output), "{}")
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
 }
 
 func parseDarwinVMStatFreeBytes(output string) int64 {
