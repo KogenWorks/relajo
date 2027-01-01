@@ -25,12 +25,13 @@ var (
 )
 
 type JobWait struct {
-	Store   *Store
-	Config  Config
-	IDs     []string
-	Any     bool
-	Timeout time.Duration
-	Full    bool
+	Store     *Store
+	Config    Config
+	SSHRunner SSHRunner
+	IDs       []string
+	Any       bool
+	Timeout   time.Duration
+	Full      bool
 }
 
 func DefaultWaitTimeout(ctx context.Context, store *Store, cfg Config, lookupEnv func(string) (string, bool)) (time.Duration, error) {
@@ -63,12 +64,19 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 	defer signalTicker.Stop()
 	hasWakeFile := w.Store.wakePath() != ""
 	timedOut := false
+	pollRemoteDue := true
 	for {
 		changed := w.Store.JobChanged()
 		wakeToken := w.Store.readWakeToken()
 		jobs, err := w.Store.getJobs(ctx, w.IDs)
 		if err != nil {
 			return "", err
+		}
+		if pollRemoteDue {
+			if _, err := SyncRemoteJobs(ctx, w.Store, w.Config, w.SSHRunner, jobs); err != nil {
+				return "", err
+			}
+			pollRemoteDue = false
 		}
 		var lines, pending []string
 		for _, job := range jobs {
@@ -120,6 +128,7 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 				break waitLoop
 			case <-backoffTimer.C:
 				backoff = min(backoff*2, waitMaxBackoff)
+				pollRemoteDue = true
 				break waitLoop
 			case <-signalCh:
 				if w.Store.readWakeToken() != wakeToken {

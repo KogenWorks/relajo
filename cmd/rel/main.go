@@ -393,7 +393,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		Short: "List jobs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, _, store, err := opts.openEnv()
+			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
@@ -408,6 +408,10 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("job", err.Error())
 			}
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
+			if err != nil {
+				return opts.fail("job", err.Error())
+			}
+			pollProblems, err := runner.SyncRemoteJobs(cmd.Context(), store, cfg, nil, jobs)
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
@@ -533,6 +537,9 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				if j.WarnDepthExceeded {
 					r.Warning(j.ID, fmt.Sprintf("spawn depth %d exceeded warn_depth", j.Depth))
 				}
+			}
+			for _, problem := range pollProblems {
+				r.Warning("remote_poll", problem)
 			}
 			if truncatedMsg != "" {
 				r.Warning("truncated", truncatedMsg)

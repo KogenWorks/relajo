@@ -288,6 +288,51 @@ func PollRemoteHostJobs(ctx context.Context, sshRunner SSHRunner, host HostConfi
 	return ParseRemoteJobListJSONL(out), nil
 }
 
+func remoteJobStateChanged(job Job, state RemoteJobState) bool {
+	return state.Status != job.Status ||
+		(state.SessionID != "" && state.SessionID != job.SessionID) ||
+		state.Result != job.Result ||
+		state.WaitReason != job.WaitReason ||
+		state.HasExit != job.ExitCode.Valid ||
+		(state.HasExit && int64(state.ExitCode) != job.ExitCode.Int64)
+}
+
+func SyncRemoteJobs(ctx context.Context, store *Store, cfg Config, sshRunner SSHRunner, jobs []Job) ([]string, error) {
+	states := map[string]map[string]RemoteJobState{}
+	var problems []string
+	for i, job := range jobs {
+		if job.Host == "" || jobEnded(job) {
+			continue
+		}
+		if _, polled := states[job.Host]; !polled {
+			states[job.Host] = nil
+			host, ok := cfg.Hosts[job.Host]
+			if !ok || host.SSH == "" {
+				continue
+			}
+			found, err := PollRemoteHostJobs(ctx, sshRunner, host)
+			if err != nil {
+				problems = append(problems, "remote_poll_error="+err.Error())
+				continue
+			}
+			states[job.Host] = found
+		}
+		state, ok := states[job.Host][job.ID]
+		if !ok || !remoteJobStateChanged(job, state) {
+			continue
+		}
+		if err := store.UpdateRemoteJob(ctx, job.ID, state); err != nil {
+			return problems, err
+		}
+		updated, err := store.GetJob(ctx, job.ID)
+		if err != nil {
+			return problems, err
+		}
+		jobs[i] = updated
+	}
+	return problems, nil
+}
+
 func ParseRemoteJobListJSONL(data []byte) map[string]RemoteJobState {
 	states := map[string]RemoteJobState{}
 	for _, line := range strings.Split(string(data), "\n") {
