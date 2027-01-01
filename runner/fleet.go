@@ -367,13 +367,6 @@ func recentlyActive(sess Session, now time.Time) bool {
 	return now.Sub(time.Unix(sessionActivity(sess), 0)) < fleetActiveSessionWindow
 }
 
-func storedStatus(sess Session) string {
-	if sess.State == StateWorking {
-		return StateIdle
-	}
-	return cmp.Or(sess.State, fleetUnknown)
-}
-
 func activeAndRecentNodes(jobs []FleetNode) []FleetNode {
 	var active, ended []FleetNode
 	for _, job := range jobs {
@@ -456,7 +449,7 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 		if recentlyActive(sess, now) || linked && !nodeEnded(job) {
 			node.Status = cmp.Or(ViewSession(ctx, q.Store, sess, now).State, fleetUnknown)
 		} else {
-			node.Status = storedStatus(sess)
+			node.Status = cmp.Or(inactiveState(sess), fleetUnknown)
 		}
 		if sess.Kind == KindWorker || sess.JobID != "" {
 			node.Role = RoleWorker

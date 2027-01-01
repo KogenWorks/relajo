@@ -29,6 +29,8 @@ const (
 	PromiseStatusDone = "done"
 
 	DefaultNamespace = "default"
+
+	maxStoreConnections = 4
 )
 
 type CheckResult struct {
@@ -180,12 +182,12 @@ func OpenStore(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(maxStoreConnections)
 	if err := migrateStore(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -490,7 +492,27 @@ func migrateStore(db *sql.DB) error {
 	if err := ensureJobColumns(db); err != nil {
 		return err
 	}
-	return ensureMessageColumns(db)
+	if err := ensureMessageColumns(db); err != nil {
+		return err
+	}
+	return ensureQueryIndexes(db)
+}
+
+func ensureQueryIndexes(db *sql.DB) error {
+	stmts := []string{
+		`CREATE INDEX IF NOT EXISTS idx_sessions_state_host ON sessions(state, host)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_host ON sessions(host)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_job_id ON sessions(job_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_messages_session_delivered ON messages(session_id, delivered_at)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureJobColumns(db *sql.DB) error {

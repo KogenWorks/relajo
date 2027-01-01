@@ -120,7 +120,7 @@ effort = "medium"
 
 ### Fleet state
 
-`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless they have an alias or a listed job or session needs them. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
+`rel fleet` prints, in one read-only call, this machine and the configured hosts with their reachability and used/max slots per capability, the worker tiers with their remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Sessions with no activity for 24 hours are left out unless they have an alias or a listed job or session needs them. `rel fleet` and `rel sessions list` answer inactive sessions from the indexed store alone and never search the harness transcript directories for them. Only a session that is still active or whose exit is not yet judged is read, and it is searched for a transcript only while none is recorded. `rel sessions scan`, `rel sessions show` and `rel check` find transcripts. `--jsonl` prints one JSON object per host, tier, job and session, each with a `type` field. Agents get the same text from `relajo_fleet`. `rel host list` and `rel capability list` print only the hosts or the slots.
 
 ### More machines (optional)
 

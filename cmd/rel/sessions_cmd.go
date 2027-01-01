@@ -54,9 +54,13 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
+			aliases, err := store.AliasNames(cmd.Context())
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			r := opts.report(opts.out)
 			for _, s := range sessions {
-				view := runner.ViewSession(cmd.Context(), store, s, now)
+				view := runner.ViewListedSession(cmd.Context(), store, s, now)
 				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d runtime_state=%s cache_state=%s",
 					s.Harness, s.Namespace, s.Host, view.State, s.StartedAt, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
 				if view.LastAction != "" {
@@ -68,11 +72,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				if s.JobID != "" {
 					msg += " job=" + s.JobID
 				}
-				alias, err := store.AliasField(cmd.Context(), "alias", s.ID)
-				if err != nil {
-					return opts.fail(s.ID, err.Error())
+				if names := aliases[s.ID]; len(names) > 0 {
+					msg += " alias=" + strings.Join(names, ",")
 				}
-				msg += alias
 				if s.Family != "" {
 					msg += " family=" + s.Family
 				}

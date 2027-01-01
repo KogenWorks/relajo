@@ -21,6 +21,28 @@ func ViewSession(ctx context.Context, store *Store, sess Session, now time.Time)
 			_ = store.UpdateSessionTranscript(ctx, sess.ID, found)
 		}
 	}
+	return viewTranscript(sess, transcript, now)
+}
+
+func ViewListedSession(ctx context.Context, store *Store, sess Session, now time.Time) SessionView {
+	if recentlyActive(sess, now) || exitAwaitsVerdict(sess) {
+		return ViewSession(ctx, store, sess, now)
+	}
+	return SessionView{State: inactiveState(sess), LastAction: sess.LastAction, LastEntryAt: sess.LastEntryAt, Transcript: sess.Transcript}
+}
+
+func exitAwaitsVerdict(sess Session) bool {
+	return sess.StartedByRel && sess.State != StateEnded && sess.State != StateGaveUp && SessionProcessExited(sess)
+}
+
+func inactiveState(sess Session) string {
+	if sess.State == StateWorking {
+		return StateIdle
+	}
+	return sess.State
+}
+
+func viewTranscript(sess Session, transcript string, now time.Time) SessionView {
 	view := SessionView{State: sess.State, LastAction: sess.LastAction, LastEntryAt: sess.LastEntryAt, Transcript: transcript}
 	hasSuccess := false
 	if transcript != "" {
