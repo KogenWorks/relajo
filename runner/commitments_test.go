@@ -350,7 +350,7 @@ func TestPostCompactionAndPreTurnInjectionBoundedAndFramed(t *testing.T) {
 	}
 
 	now := time.Now().Add(time.Minute)
-	if err := store.IncrementSessionCompaction(ctx, "sess-inject", now.Unix()); err != nil {
+	if _, err := store.IncrementSessionCompaction(ctx, "sess-inject", now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	preTurnOut, err := runner.HandlePreTurnWithCommitments(ctx, store, cfg, nil, "PreInvocation", runner.HookInput{

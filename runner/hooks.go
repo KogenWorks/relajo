@@ -2,7 +2,9 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -704,6 +706,9 @@ func HandlePostCompact(ctx context.Context, store *Store, cfg Config, extractor 
 	if store == nil || sessID == "" {
 		return nil, nil
 	}
+	if err := store.EndSessionCompaction(ctx, sessID); err != nil {
+		return nil, err
+	}
 	reminder, err := BuildPostCompactionReminder(ctx, store, cfg, extractor, sessID, in.TranscriptPath)
 	if err != nil || reminder == "" {
 		return nil, err
@@ -720,29 +725,42 @@ func HandlePostCompact(ctx context.Context, store *Store, cfg Config, extractor 
 	})
 }
 
+func countCompactionOnce(ctx context.Context, store *Store, in HookInput, now time.Time) error {
+	_, err := store.GetSession(ctx, in.SessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = store.RecordSessionHookEvent(ctx, sessionFromHookInput(in, "", ""), false, false, false, false)
+	}
+	if err != nil {
+		return err
+	}
+	counted, err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix())
+	if err != nil || !counted {
+		return err
+	}
+	sess, err := store.GetSession(ctx, in.SessionID)
+	if err != nil {
+		return err
+	}
+	harness := in.Harness
+	if harness == "" {
+		harness = sess.Harness
+	}
+	_, _ = store.RecordEvent(ctx, Event{
+		Namespace: cmp.Or(sess.Namespace, DefaultNamespace),
+		SessionID: in.SessionID,
+		Harness:   harness,
+		Kind:      EventCompaction,
+		Reason:    "pre-compact",
+		CreatedAt: now.Unix(),
+	})
+	return nil
+}
+
 func HandlePreCompact(ctx context.Context, store *Store, cfg Config, in HookInput, now time.Time) (string, error) {
 	if in.SessionID != "" {
-		if err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
+		if err := countCompactionOnce(ctx, store, in, now); err != nil {
 			return "", err
 		}
-		ns := DefaultNamespace
-		harness := in.Harness
-		if sess, sErr := store.GetSession(ctx, in.SessionID); sErr == nil {
-			if sess.Namespace != "" {
-				ns = sess.Namespace
-			}
-			if harness == "" {
-				harness = sess.Harness
-			}
-		}
-		_, _ = store.RecordEvent(ctx, Event{
-			Namespace: ns,
-			SessionID: in.SessionID,
-			Harness:   harness,
-			Kind:      EventCompaction,
-			Reason:    "pre-compact",
-			CreatedAt: now.Unix(),
-		})
 		_, _ = ExtractSessionCommitments(ctx, store, cfg, nil, in.SessionID, ExtractCommitmentsOptions{
 			TranscriptPath: in.TranscriptPath,
 			Trigger:        "pre-compact",

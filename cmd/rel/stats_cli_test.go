@@ -60,7 +60,7 @@ func TestStatsCLIHumanAndJSONLAndPrune(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.IncrementSessionCompaction(ctx, "sess-1", now.Unix()); err != nil {
+	if _, err := store.IncrementSessionCompaction(ctx, "sess-1", now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.RecordEvent(ctx, runner.Event{

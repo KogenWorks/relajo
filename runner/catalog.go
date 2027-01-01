@@ -477,19 +477,30 @@ func (s *Store) IncrementSessionWakeup(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *Store) IncrementSessionCompaction(ctx context.Context, id string, at int64) error {
+func (s *Store) IncrementSessionCompaction(ctx context.Context, id string, at int64) (bool, error) {
 	if id == "" {
-		return nil
+		return false, nil
 	}
 	now := s.nowUnix()
-	_, err := s.DB.ExecContext(ctx, `
+	res, err := s.DB.ExecContext(ctx, `
 		UPDATE sessions
 		SET compaction_count = compaction_count + 1,
 		    last_compacted_at = ?,
 		    runtime_state = ?,
 		    last_activity_at = ?,
 		    updated_at = ?
-		WHERE id = ?`, at, RuntimeCompacting, at, now, id)
+		WHERE id = ? AND runtime_state != ?`, at, RuntimeCompacting, at, now, id, RuntimeCompacting)
+	if err != nil {
+		return false, err
+	}
+	counted, err := res.RowsAffected()
+	return counted > 0, err
+}
+
+func (s *Store) EndSessionCompaction(ctx context.Context, id string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE sessions SET runtime_state = '', updated_at = ?
+		WHERE id = ? AND runtime_state = ?`, s.nowUnix(), id, RuntimeCompacting)
 	return err
 }
 

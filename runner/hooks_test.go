@@ -575,3 +575,49 @@ func TestHandlePreToolUseNativePeerSend(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatedPreCompactCountsOneCompaction(t *testing.T) {
+	cases := []struct {
+		name        string
+		compactions int
+		seen        bool
+		want        int
+	}{
+		{name: "one compaction", compactions: 1, seen: true, want: 1},
+		{name: "two compactions", compactions: 2, seen: true, want: 2},
+		{name: "session first seen at compaction", compactions: 1, want: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			in := runner.HookInput{SessionID: "sess-repeat", Harness: runner.HarnessClaude}
+			if tc.seen {
+				if err := runner.HandleSessionStart(ctx, store, in, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range tc.compactions {
+				for range 2 {
+					if _, err := runner.HandlePreCompact(ctx, store, runner.Config{}, in, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := runner.HandlePostCompact(ctx, store, runner.Config{}, nil, in, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sess, err := store.GetSession(ctx, in.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, err := store.ListEvents(ctx, runner.EventFilter{Kind: runner.EventCompaction})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sess.CompactionCount != tc.want || len(events) != tc.want {
+				t.Fatalf("got count %d and %d events, want %d", sess.CompactionCount, len(events), tc.want)
+			}
+		})
+	}
+}
