@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -243,24 +244,61 @@ func EvaluateOutcome(proposed string, userTurnCount int, kind string, running, c
 	}
 }
 
-func (s *Store) syncSessionFTS(ctx context.Context, id string) error {
+func (s *Store) syncSessionFTS(ctx context.Context, id string) (err error) {
 	if id == "" {
 		return nil
 	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions_fts WHERE id = ?`, id); err != nil {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, insertSessionsFTS+` WHERE id = ?`, id)
-	return err
+	defer func() {
+		if rollbackErr := tx.Rollback(); !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
+	ownRows, ownRowsArgs := sessionFTSRowsFilter(id)
+	var rows, currentRows int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*), COUNT(*) FILTER (WHERE (`+sessionsFTSColumns+`) IS (`+selectSessionsFTSValues+` WHERE id = ?))
+		FROM sessions_fts WHERE `+ownRows, append([]any{id}, ownRowsArgs...)...).Scan(&rows, &currentRows); err != nil {
+		return err
+	}
+	if rows == 1 && currentRows == 1 {
+		return tx.Commit()
+	}
+	if rows > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions_fts WHERE `+ownRows, ownRowsArgs...); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, insertSessionsFTS+` WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-const insertSessionsFTS = `
-	INSERT INTO sessions_fts (id, harness, host, cwd, kind, outcome, first_prompt, summary, pointers, family, model)
+func sessionIDIsSearchable(id string) bool {
+	return strings.ContainsFunc(id, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+}
+
+func sessionFTSRowsFilter(id string) (string, []any) {
+	if !sessionIDIsSearchable(id) {
+		return `id = ?`, []any{id}
+	}
+	return `sessions_fts MATCH ? AND id = ?`, []any{`id : "` + strings.ReplaceAll(id, `"`, `""`) + `"`, id}
+}
+
+const sessionsFTSColumns = `id, harness, host, cwd, kind, outcome, first_prompt, summary, pointers, family, model`
+
+const selectSessionsFTSValues = `
 	SELECT id, harness, host, cwd, kind, outcome, first_prompt, summary,
 		(SELECT COALESCE(group_concat(value || ' ' || substr(value, instr(value, ':') + 1), ' '), '')
 			FROM json_each(sessions.pointers_json)),
 		family, model
 	FROM sessions`
+
+const insertSessionsFTS = `INSERT INTO sessions_fts (` + sessionsFTSColumns + `)` + selectSessionsFTSValues
 
 func SanitizeFTSQuery(raw string) string {
 	fields := strings.Fields(raw)

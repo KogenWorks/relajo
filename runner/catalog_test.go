@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -424,6 +427,121 @@ func TestSearchSessionsFTSPunctuationIdentifiers(t *testing.T) {
 				t.Fatalf("SearchSessionsFTS(%q) = %+v, want [fts-auth]", query, matches)
 			}
 		}
+	}
+}
+
+func sessionSearchRows(t *testing.T, store *runner.Store, id string) (rowids []int64, cwds []string) {
+	t.Helper()
+	rows, err := store.DB.Query(`SELECT rowid, cwd FROM sessions_fts WHERE id = ? ORDER BY rowid`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rowid int64
+		var cwd string
+		if err := rows.Scan(&rowid, &cwd); err != nil {
+			t.Fatal(err)
+		}
+		rowids = append(rowids, rowid)
+		cwds = append(cwds, cwd)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return rowids, cwds
+}
+
+func upsertSessionInDir(t *testing.T, store *runner.Store, id, cwd string) {
+	t.Helper()
+	if err := store.UpsertSession(context.Background(), runner.Session{ID: id, Harness: runner.HarnessClaude, Cwd: cwd}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var searchRowSessionIDs = []struct{ name, id string }{
+	{"searchable", "hook-session"},
+	{"quoted", `say "hi"`},
+	{"no letters or digits", "!!"},
+}
+
+func TestSessionKeepsOneSearchRowWithLatestValues(t *testing.T) {
+	for _, tc := range searchRowSessionIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestStore(t)
+			for _, cwd := range []string{"/work/first", "/work/first", "/work/second"} {
+				upsertSessionInDir(t, store, tc.id, cwd)
+			}
+			if _, cwds := sessionSearchRows(t, store, tc.id); !slices.Equal(cwds, []string{"/work/second"}) {
+				t.Fatalf("search row directories: got %q, want [/work/second]", cwds)
+			}
+		})
+	}
+}
+
+func TestSearchRowIsReplacedOnlyWhenItDiffers(t *testing.T) {
+	for _, tc := range searchRowSessionIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openTestStore(t)
+			upsertSessionInDir(t, store, tc.id, "/work/first")
+			upsertSessionInDir(t, store, "later-session", "/work/first")
+			before, _ := sessionSearchRows(t, store, tc.id)
+
+			upsertSessionInDir(t, store, tc.id, "/work/first")
+			if after, _ := sessionSearchRows(t, store, tc.id); !slices.Equal(after, before) {
+				t.Fatalf("unchanged write: got rowids %v, want %v", after, before)
+			}
+
+			upsertSessionInDir(t, store, tc.id, "/work/second")
+			after, cwds := sessionSearchRows(t, store, tc.id)
+			if slices.Equal(after, before) || !slices.Equal(cwds, []string{"/work/second"}) {
+				t.Fatalf("changed write: got rowids %v with %q, want a new row with /work/second", after, cwds)
+			}
+
+			if _, err := store.DB.Exec(`INSERT INTO sessions_fts SELECT * FROM sessions_fts WHERE id = ?`, tc.id); err != nil {
+				t.Fatal(err)
+			}
+			upsertSessionInDir(t, store, tc.id, "/work/second")
+			if rowids, _ := sessionSearchRows(t, store, tc.id); len(rowids) != 1 {
+				t.Fatalf("write after a duplicate row: got %d rows, want 1", len(rowids))
+			}
+		})
+	}
+}
+
+func TestOverlappingWritesKeepOneSearchRow(t *testing.T) {
+	for _, tc := range searchRowSessionIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rel.db")
+			stores := make([]*runner.Store, 4)
+			for i := range stores {
+				store, err := runner.OpenStore(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := store.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+				stores[i] = store
+			}
+			for round := range 20 {
+				var group sync.WaitGroup
+				for writer, store := range stores {
+					group.Go(func() {
+						cwd := fmt.Sprintf("/work/%d-%d", round, writer)
+						if err := store.UpsertSession(context.Background(), runner.Session{ID: tc.id, Cwd: cwd}); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				group.Wait()
+				if rowids, _ := sessionSearchRows(t, stores[0], tc.id); len(rowids) != 1 {
+					t.Fatalf("round %d: got %d search rows, want 1", round, len(rowids))
+				}
+			}
+		})
 	}
 }
 
