@@ -668,13 +668,13 @@ func (s *Store) claimBlocker(ctx context.Context, host string, job Job) (string,
 	return fmt.Sprintf("waiting for capacity: capability %q has %d of %d jobs running", job.Capability, running, limit.MaxConcurrent), nil
 }
 
+const queuedLocalJobsQuery = `
+	SELECT ` + jobColumns + ` FROM jobs
+	WHERE status = ? AND host = ''
+	ORDER BY created_at ASC, rowid ASC`
+
 func (s *Store) ListQueuedLocalJobs(ctx context.Context) ([]Job, error) {
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT `+jobColumns+` FROM jobs
-		WHERE status = ? AND host = ''
-		ORDER BY created_at ASC, rowid ASC`,
-		JobStatusQueued,
-	)
+	rows, err := s.DB.QueryContext(ctx, queuedLocalJobsQuery, JobStatusQueued)
 	if err != nil {
 		return nil, err
 	}

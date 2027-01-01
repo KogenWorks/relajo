@@ -147,7 +147,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					msg += fmt.Sprintf(" compactions=%d", s.CompactionCount)
 				}
 				if s.Summary != "" {
-					msg += fmt.Sprintf(" summary=%q", s.Summary)
+					msg += " " + formatFindSnippet("summary", s.Summary, listFull)
 				}
 				r.Note(s.ID, msg)
 			}

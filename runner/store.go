@@ -38,7 +38,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 2
+	schemaVersion = 3
 )
 
 type CheckResult struct {
@@ -653,6 +653,7 @@ func ensureQueryIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_session_id ON jobs(session_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_session_delivered ON messages(session_id, delivered_at)`,
 	}
 	for _, stmt := range stmts {
@@ -2185,6 +2186,12 @@ func (s *Store) MarkMessageDelivered(ctx context.Context, id string) error {
 	return err
 }
 
+const pendingMessagesQuery = `
+	SELECT ` + messageColumns + `
+	FROM messages
+	WHERE session_id = ? AND delivered_at IS NULL AND needs_owner = 0
+	ORDER BY created_at ASC, rowid ASC`
+
 func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) ([]Message, error) {
 	if sessionID == "" {
 		return nil, nil
@@ -2195,11 +2202,7 @@ func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) (
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `
-		SELECT `+messageColumns+`
-		FROM messages
-		WHERE session_id = ? AND delivered_at IS NULL AND needs_owner = 0
-		ORDER BY created_at ASC, rowid ASC`, sessionID)
+	rows, err := tx.QueryContext(ctx, pendingMessagesQuery, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -2352,6 +2355,8 @@ func (s *Store) MarkSessionBase(ctx context.Context, id string) error {
 	return nil
 }
 
+const jobForSessionQuery = `SELECT id FROM jobs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`
+
 func (s *Store) FindJobForSession(ctx context.Context, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", nil
@@ -2364,7 +2369,7 @@ func (s *Store) FindJobForSession(ctx context.Context, sessionID string) (string
 	if jobID != "" {
 		return jobID, nil
 	}
-	err = s.DB.QueryRowContext(ctx, `SELECT id FROM jobs WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`, sessionID).Scan(&jobID)
+	err = s.DB.QueryRowContext(ctx, jobForSessionQuery, sessionID).Scan(&jobID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
