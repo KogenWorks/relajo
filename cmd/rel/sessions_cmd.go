@@ -25,7 +25,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 
 	var fHarness, fHost, fKind, fOutcome, fRuntime, fCache, fCwd, fParent string
 	var listLimit int
-	var listFull bool
+	var listFull, listJSON bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List and filter indexed sessions",
@@ -67,6 +67,35 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			aliases, err := store.AliasNames(cmd.Context())
 			if err != nil {
 				return opts.fail("sessions", err.Error())
+			}
+			if listJSON {
+				type sessionListEntry struct {
+					runner.CatalogRow
+					Aliases           []string `json:"aliases,omitempty"`
+					LastAction        string   `json:"last_action,omitempty"`
+					LastActionAt      string   `json:"last_action_at,omitempty"`
+					DerivedCacheState string   `json:"cache_state"`
+					LiveRuntimeState  string   `json:"live_runtime_state"`
+				}
+				entries := make([]sessionListEntry, 0, len(sessions))
+				for _, s := range sessions {
+					view := runner.ViewListedSession(cmd.Context(), store, s, now)
+					row := runner.SessionToCatalogRow(s)
+					row.State = view.State
+					lastActionAt := ""
+					if view.LastEntryAt > 0 {
+						lastActionAt = time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
+					}
+					entries = append(entries, sessionListEntry{
+						CatalogRow:        row,
+						Aliases:           aliases[s.ID],
+						LastAction:        view.LastAction,
+						LastActionAt:      lastActionAt,
+						DerivedCacheState: runner.DeriveCacheState(s, cfg, now),
+						LiveRuntimeState:  runner.EffectiveRuntimeState(s),
+					})
+				}
+				return writeJSON(opts.out, entries)
 			}
 			r := opts.report(opts.out)
 			for _, s := range sessions {
@@ -133,6 +162,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().StringVar(&fParent, "parent", "", "filter by parent session id")
 	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum sessions to return (0 for unlimited)")
 	listCmd.Flags().BoolVar(&listFull, "full", false, "return all matching sessions without truncation")
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "emit sessions as a JSON array")
 
 	var scanHome string
 	scanCmd := &cobra.Command{

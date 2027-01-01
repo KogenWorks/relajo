@@ -110,7 +110,20 @@ func (o *appOpts) inspectOnOwningHost(ctx context.Context, cfg runner.Config, se
 	return true, err
 }
 
+func writeJSON(out io.Writer, value any) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(value)
+}
+
+func printVersion(opts *appOpts) error {
+	r := opts.report(opts.out)
+	r.Note("rel", "version "+version)
+	return r.Flush()
+}
+
 func command(opts *appOpts) *cobra.Command {
+	var showVersion bool
 	root := &cobra.Command{
 		Use:           "rel",
 		Short:         "Run, delegate and track AI agent sessions across harnesses and your own machines",
@@ -118,12 +131,16 @@ func command(opts *appOpts) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if showVersion {
+				return printVersion(opts)
+			}
 			return cmd.Help()
 		},
 	}
 	root.PersistentFlags().StringVar(&opts.dbPath, "db", "", "path to SQLite database")
 	root.PersistentFlags().StringVar(&opts.namespace, "namespace", runner.DefaultNamespace, "namespace for sessions and jobs")
 	root.PersistentFlags().BoolVar(&opts.jsonl, "jsonl", false, "emit findings as JSON Lines")
+	root.Flags().BoolVar(&showVersion, "version", false, "print rel version")
 
 	root.AddCommand(versionCmd(opts))
 	root.AddCommand(initCmd(opts))
@@ -151,9 +168,7 @@ func versionCmd(opts *appOpts) *cobra.Command {
 		Short: "Print rel version",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			r := opts.report(opts.out)
-			r.Note("rel", "version "+version)
-			return r.Flush()
+			return printVersion(opts)
 		},
 	}
 }
@@ -365,7 +380,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	_ = addCmd.MarkFlagRequired("capability")
 
 	var listLimit int
-	var listFull bool
+	var listFull, listJSON bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List jobs",
@@ -388,6 +403,78 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
 			if err != nil {
 				return opts.fail("job", err.Error())
+			}
+			if listJSON {
+				type jobListEntry struct {
+					ID                string `json:"id"`
+					Status            string `json:"status"`
+					Capability        string `json:"capability"`
+					Namespace         string `json:"namespace"`
+					Cwd               string `json:"cwd,omitempty"`
+					CheckStatus       string `json:"check"`
+					Host              string `json:"host,omitempty"`
+					Account           string `json:"account,omitempty"`
+					WaitReason        string `json:"reason,omitempty"`
+					ExitCode          *int64 `json:"exit_code,omitempty"`
+					Tier              string `json:"tier,omitempty"`
+					ParentSessionID   string `json:"parent,omitempty"`
+					SessionID         string `json:"session_id,omitempty"`
+					Depth             int    `json:"depth,omitempty"`
+					WarnDepthExceeded bool   `json:"warn_depth_exceeded,omitempty"`
+					Result            string `json:"result,omitempty"`
+					ResultTruncated   bool   `json:"result_truncated,omitempty"`
+					ResultBytes       int    `json:"result_bytes,omitempty"`
+					ResultPath        string `json:"result_path,omitempty"`
+				}
+				entries := make([]jobListEntry, 0, len(jobs))
+				for _, j := range jobs {
+					checkStatus := j.CheckStatus
+					if checkStatus == "" {
+						checkStatus = runner.JobCheckUnchecked
+					}
+					sessionID, err := store.JobSessionID(cmd.Context(), j)
+					if err != nil {
+						return opts.fail(j.ID, err.Error())
+					}
+					entry := jobListEntry{
+						ID:                j.ID,
+						Status:            j.Status,
+						Capability:        j.Capability,
+						Namespace:         j.Namespace,
+						Cwd:               j.Cwd,
+						CheckStatus:       checkStatus,
+						Host:              j.Host,
+						Account:           j.Account,
+						Tier:              j.Tier,
+						ParentSessionID:   j.ParentSessionID,
+						SessionID:         sessionID,
+						Depth:             j.Depth,
+						WarnDepthExceeded: j.WarnDepthExceeded,
+					}
+					if j.Status == runner.JobStatusQueued && j.WaitReason != "" {
+						entry.WaitReason = j.WaitReason
+					}
+					if j.ExitCode.Valid {
+						code := j.ExitCode.Int64
+						entry.ExitCode = &code
+					}
+					if j.Result != "" {
+						preview, truncated, resultPath, err := runner.FormatJobResult(store.Path, j.ID, j.Result, listFull)
+						if err != nil {
+							return opts.fail(j.ID, err.Error())
+						}
+						if truncated {
+							entry.Result = strings.Join(strings.Fields(preview), " ")
+							entry.ResultTruncated = true
+							entry.ResultBytes = len(j.Result)
+							entry.ResultPath = resultPath
+						} else {
+							entry.Result = j.Result
+						}
+					}
+					entries = append(entries, entry)
+				}
+				return writeJSON(opts.out, entries)
 			}
 			r := opts.report(opts.out)
 			for _, j := range jobs {
@@ -448,6 +535,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	}
 	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum jobs to return (0 for unlimited)")
 	listCmd.Flags().BoolVar(&listFull, "full", false, "return all jobs and full inline results without truncation")
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "emit jobs as a JSON array")
 
 	stopCmd := &cobra.Command{
 		Use:   "stop <id>",
@@ -520,11 +608,16 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			}
 			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout, Full: waitFull}
 			summary, err := wait.Run(cmd.Context())
-			if err != nil {
+			if err != nil && !errors.Is(err, runner.ErrJobFailed) && !errors.Is(err, runner.ErrWaitTimedOut) {
 				return opts.fail("job", err.Error())
 			}
-			_, err = fmt.Fprintln(opts.out, summary)
-			return err
+			if _, writeErr := fmt.Fprintln(opts.out, summary); writeErr != nil {
+				return writeErr
+			}
+			if err != nil {
+				return errReported
+			}
+			return nil
 		},
 	}
 	waitCmd.Flags().BoolVar(&waitAny, "any", false, "return when any listed job ends instead of all")

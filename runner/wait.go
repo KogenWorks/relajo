@@ -18,6 +18,11 @@ const (
 	claudeSessionEnvKey = "CLAUDE_CODE_SESSION_ID"
 )
 
+var (
+	ErrJobFailed    = errors.New("job failed")
+	ErrWaitTimedOut = errors.New("wait timed out")
+)
+
 type JobWait struct {
 	Store   *Store
 	Config  Config
@@ -77,12 +82,19 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 		}
 		ended := len(jobs) - len(pending)
 		if len(pending) == 0 || (w.Any && ended > 0) {
-			return strings.Join(lines, "\n"), nil
+			var runErr error
+			for _, job := range jobs {
+				if job.Status == JobStatusFailed {
+					runErr = ErrJobFailed
+					break
+				}
+			}
+			return strings.Join(lines, "\n"), runErr
 		}
 		if timedOut {
 			summary := fmt.Sprintf("timed out after %s: %d of %d jobs ended; still pending: %s",
 				w.Timeout, ended, len(jobs), strings.Join(pending, " "))
-			return strings.Join(append([]string{summary}, lines...), "\n"), nil
+			return strings.Join(append([]string{summary}, lines...), "\n"), ErrWaitTimedOut
 		}
 		if !backoffTimer.Stop() {
 			select {

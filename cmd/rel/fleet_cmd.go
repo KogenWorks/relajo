@@ -22,7 +22,7 @@ func (o *appOpts) fleetSnapshot(cmd *cobra.Command, localOnly bool) (runner.Flee
 }
 
 func fleetCmd(opts *appOpts) *cobra.Command {
-	var localOnly bool
+	var localOnly, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "fleet",
 		Short: "Show hosts, capacity, tiers, meters and the live orchestration tree",
@@ -32,6 +32,29 @@ func fleetCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("fleet", err.Error())
 			}
+			if asJSON {
+				hosts := snapshot.Hosts
+				if hosts == nil {
+					hosts = []runner.FleetHost{}
+				}
+				tiers := snapshot.Tiers
+				if tiers == nil {
+					tiers = []runner.FleetTier{}
+				}
+				nodes := snapshot.Nodes
+				if nodes == nil {
+					nodes = []runner.FleetNode{}
+				}
+				return writeJSON(opts.out, struct {
+					Hosts []runner.FleetHost `json:"hosts"`
+					Tiers []runner.FleetTier `json:"tiers"`
+					Nodes []runner.FleetNode `json:"nodes"`
+				}{
+					Hosts: hosts,
+					Tiers: tiers,
+					Nodes: nodes,
+				})
+			}
 			if opts.jsonl {
 				return snapshot.WriteJSONL(opts.out)
 			}
@@ -40,6 +63,7 @@ func fleetCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&localOnly, "local", false, "describe only this machine, without contacting other hosts")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the fleet snapshot as one JSON object")
 	return cmd
 }
 

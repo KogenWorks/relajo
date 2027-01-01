@@ -1,6 +1,7 @@
 package runner_test
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,8 +164,8 @@ func TestJobWaitDoesNotReapOrPollRemoteHosts(t *testing.T) {
 		Timeout: 350 * time.Millisecond,
 	}
 	out, err := wait.Run(ctx)
-	if err != nil {
-		t.Fatalf("JobWait.Run error = %v", err)
+	if !errors.Is(err, runner.ErrWaitTimedOut) {
+		t.Fatalf("JobWait.Run error = %v, want %v", err, runner.ErrWaitTimedOut)
 	}
 	if !strings.Contains(out, "timed out after 350ms") {
 		t.Fatalf("got output %q, want timeout summary", out)
