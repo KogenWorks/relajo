@@ -685,7 +685,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	var waitTimeout time.Duration
 	waitCmd := &cobra.Command{
 		Use:   "wait <id>...",
-		Short: "Wait for jobs to end and print their status and final answers",
+		Short: "Wait for jobs to end, printing each status and final answer as its job ends",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, _, store, err := opts.openEnv()
@@ -703,12 +703,18 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("job", fmt.Sprintf("invalid timeout %s: must not be negative", timeout))
 			}
 			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout, Full: waitFull}
+			wait.OnEnd = func(report string) error {
+				_, err := fmt.Fprintln(opts.out, report)
+				return err
+			}
 			summary, err := wait.Run(cmd.Context())
 			if err != nil && !errors.Is(err, runner.ErrJobFailed) && !errors.Is(err, runner.ErrWaitTimedOut) && !errors.Is(err, runner.ErrJobUnreachable) {
 				return opts.fail("job", err.Error())
 			}
-			if _, writeErr := fmt.Fprintln(opts.out, summary); writeErr != nil {
-				return writeErr
+			if summary != "" {
+				if _, writeErr := fmt.Fprintln(opts.out, summary); writeErr != nil {
+					return writeErr
+				}
 			}
 			if err != nil {
 				return errReported

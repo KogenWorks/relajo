@@ -34,6 +34,7 @@ type JobWait struct {
 	Any       bool
 	Timeout   time.Duration
 	Full      bool
+	OnEnd     func(report string) error
 }
 
 func DefaultWaitTimeout(ctx context.Context, store *Store, cfg Config, lookupEnv func(string) (string, bool)) (time.Duration, error) {
@@ -68,6 +69,7 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 	hasWakeFile := w.Store.wakePath() != ""
 	timedOut := false
 	pollRemoteDue := true
+	reported := map[string]bool{}
 	for {
 		changed := w.Store.JobChanged()
 		wakeToken := w.Store.readWakeToken()
@@ -83,18 +85,29 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 		}
 		var lines, pending []string
 		unreachable := 0
+		streaming := w.OnEnd != nil && !w.Any && len(jobs) > 1
 		for _, job := range jobs {
-			line, err := describeCompactJob(w.Store.Path, job, w.Full)
-			if err != nil {
-				return "", err
-			}
-			lines = append(lines, line)
 			if !jobEnded(job) {
 				pending = append(pending, job.ID)
 			}
 			if job.Status == JobStatusUnreachable {
 				unreachable++
 			}
+			if reported[job.ID] {
+				continue
+			}
+			line, err := describeCompactJob(w.Store.Path, job, w.Full)
+			if err != nil {
+				return "", err
+			}
+			if streaming && jobEnded(job) {
+				if err := w.OnEnd(line); err != nil {
+					return "", err
+				}
+				reported[job.ID] = true
+				continue
+			}
+			lines = append(lines, line)
 		}
 		ended := len(jobs) - len(pending)
 		if len(pending) == unreachable || (w.Any && ended > 0) {
