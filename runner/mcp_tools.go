@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -53,12 +55,15 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.",
 				spawnTiers, TierCheap),
 			parameters: []toolParameter{
-				{name: "task", kind: "string", description: "Prompt for the spawned worker", required: true},
+				{name: "task", kind: "string", description: "Prompt for the spawned worker"},
+				{name: "brief_file", kind: "string", description: "Path to a regular file whose contents are used as the worker prompt"},
 				{name: "tier", kind: "string", description: "Worker tier configured in " + cfg.Path},
 				{name: "cwd", kind: "string", description: "Existing directory the worker runs in (default: the tool server's directory)"},
 				{name: "capability", kind: "string", description: "Capability override; runs on the configured remote host offering it when this machine lacks it"},
 				{name: "host", kind: "string", description: "Configured [hosts.<name>] to run on"},
 				{name: "alias", kind: "string", description: "Short name given to the worker's session when it starts; a name already in use moves to it"},
+				{name: "env", kind: "object", description: "Environment variables (KEY: VALUE) passed to the spawned worker process"},
+				{name: "timeout", kind: "string", description: "Maximum worker run duration such as 60m or 2h (default: runner hang timeout)"},
 			},
 			call: m.spawn,
 		},
@@ -141,6 +146,9 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 			property := map[string]any{"type": parameter.kind, "description": parameter.description}
 			if parameter.kind == "array" {
 				property["items"] = map[string]any{"type": "string"}
+			}
+			if parameter.kind == "object" {
+				property["additionalProperties"] = map[string]any{"type": "string"}
 			}
 			if parameter.name == "tier" {
 				property["default"] = TierCheap
@@ -259,6 +267,26 @@ func (m *MCPServer) checkArguments(cfg Config, tool mcpTool, args map[string]any
 			if _, ok := value.(bool); !ok {
 				return fmt.Errorf("%s must be a boolean", parameter.name)
 			}
+		case "object":
+			entries, ok := value.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%s must be an object mapping strings to strings", parameter.name)
+			}
+			for key, raw := range entries {
+				if key == "" || strings.ContainsAny(key, "=\x00") {
+					return fmt.Errorf("%s key %q is invalid", parameter.name, key)
+				}
+				if isBypassName(key) {
+					return fmt.Errorf("bypass argument %q is refused; configure permissions with allow_bypass = true in %s", key, cfg.Path)
+				}
+				val, ok := raw.(string)
+				if !ok {
+					return fmt.Errorf("%s.%s must be a string", parameter.name, key)
+				}
+				if IsBypassArg(val) {
+					return fmt.Errorf("bypass argument %q is refused; configure permissions with allow_bypass = true in %s", key, cfg.Path)
+				}
+			}
 		}
 	}
 	return nil
@@ -277,9 +305,59 @@ func (m *MCPServer) parentSession() string {
 	return parent
 }
 
+func readBriefFile(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("brief_file %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("brief_file %q must be a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("brief_file %q: %w", path, err)
+	}
+	content := string(data)
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("brief_file %q is empty", path)
+	}
+	return content, nil
+}
+
+func envArgument(args map[string]any) map[string]string {
+	raw, ok := args["env"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	env := make(map[string]string, len(raw))
+	for key, value := range raw {
+		env[key], _ = value.(string)
+	}
+	return env
+}
+
 func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	if _, ok := m.lookupEnv("RELAJO_ALLOW_BYPASS"); ok {
 		return "", fmt.Errorf("RELAJO_ALLOW_BYPASS is refused; set allow_bypass = true in %s", cfg.Path)
+	}
+	task := stringArgument(args, "task")
+	briefFile := stringArgument(args, "brief_file")
+	if task == "" && briefFile == "" {
+		return "", errors.New("missing required argument: task or brief_file")
+	}
+	if task != "" && briefFile != "" {
+		return "", errors.New("provide either task or brief_file, not both")
+	}
+	var jobTimeout time.Duration
+	if raw := stringArgument(args, "timeout"); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return "", fmt.Errorf("invalid timeout %q: %w", raw, err)
+		}
+		if parsed <= 0 {
+			return "", fmt.Errorf("invalid timeout %s: must be positive", parsed)
+		}
+		jobTimeout = parsed
 	}
 	tierName := cmp.Or(stringArgument(args, "tier"), TierCheap)
 	tier, err := cfg.LookupTier(tierName)
@@ -300,12 +378,14 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 		SSHRunner:       m.SSHRunner,
 	}
 	request := SpawnRequest{
-		Task:    stringArgument(args, "task"),
+		Task:    task,
 		Harness: tier.Harness,
 		Model:   tier.Model,
 		Effort:  effort,
 		Tier:    tierName,
 		Alias:   stringArgument(args, "alias"),
+		Env:     envArgument(args),
+		Timeout: jobTimeout,
 	}
 	var route Route
 	if tier.IsPool() {
@@ -325,6 +405,14 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	cwd := stringArgument(args, "cwd")
 	if cwd != "" && !route.Remote {
 		if cwd, err = ResolveWorkDir(cwd); err != nil {
+			return "", err
+		}
+	}
+	if briefFile != "" {
+		if !filepath.IsAbs(briefFile) && cwd != "" && !route.Remote {
+			briefFile = filepath.Join(cwd, briefFile)
+		}
+		if request.Task, err = readBriefFile(briefFile); err != nil {
 			return "", err
 		}
 	}

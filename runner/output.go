@@ -16,6 +16,9 @@ const (
 
 	DefaultListLimit      = 20
 	JobResultPreviewRunes = 400
+	MaxJobSummaryRunes    = 2500
+	JobAnswerFileName     = "answer.txt"
+	JobErrorFileName      = "error.txt"
 )
 
 type Finding struct {
@@ -98,6 +101,50 @@ func (r *Report) Flush() error {
 
 func JobResultPath(dbPath, jobID string) string {
 	return filepath.Join(filepath.Dir(dbPath), "results", filepath.Base(jobID)+".txt")
+}
+
+func JobOutputDir(dbPath, jobID string) string {
+	return filepath.Join(filepath.Dir(dbPath), "results", filepath.Base(jobID))
+}
+
+func JobAnswerPath(dbPath, jobID string) string {
+	return filepath.Join(JobOutputDir(dbPath, jobID), JobAnswerFileName)
+}
+
+func JobErrorPath(dbPath, jobID string) string {
+	return filepath.Join(JobOutputDir(dbPath, jobID), JobErrorFileName)
+}
+
+func prepareJobOutputFiles(dbPath, jobID string) (*os.File, *os.File, error) {
+	if dbPath == "" || jobID == "" {
+		return nil, nil, nil
+	}
+	dir := JobOutputDir(dbPath, jobID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	answerFile, err := os.OpenFile(filepath.Join(dir, JobAnswerFileName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	errorFile, err := os.OpenFile(filepath.Join(dir, JobErrorFileName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = answerFile.Close()
+		return nil, nil, err
+	}
+	return answerFile, errorFile, nil
+}
+
+func writeJobFailureFiles(dbPath, jobID, message string) {
+	answerFile, errorFile, err := prepareJobOutputFiles(dbPath, jobID)
+	if err != nil || answerFile == nil || errorFile == nil {
+		return
+	}
+	if message != "" {
+		_, _ = io.WriteString(errorFile, message+"\n")
+	}
+	_ = answerFile.Close()
+	_ = errorFile.Close()
 }
 
 func WriteJobResultFile(dbPath, jobID, result string) (string, error) {

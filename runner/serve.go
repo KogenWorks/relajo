@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -548,6 +549,7 @@ func (s *Server) accountForName(name string) (AccountConfig, bool) {
 func (s *Server) runJob(ctx context.Context, j Job) {
 	recordCtx := context.WithoutCancel(ctx)
 	if len(j.Command) == 0 {
+		writeJobFailureFiles(s.Store.Path, j.ID, "empty command")
 		s.finishJob(recordCtx, j.ID, 1, "empty command")
 		return
 	}
@@ -563,6 +565,7 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	if j.Account != "" {
 		accountEnv, err := AccountEnv(ctx, s.Config, j.Account)
 		if err != nil {
+			writeJobFailureFiles(s.Store.Path, j.ID, err.Error())
 			s.finishJob(recordCtx, j.ID, 1, err.Error())
 			_ = s.ProcessWakes(ctx)
 			return
@@ -573,6 +576,16 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 			if key, home, ok := accountHomeEnv(acct); ok {
 				env = withEnvVar(env, key, home)
 			}
+		}
+	}
+	if len(j.Env) > 0 {
+		keys := make([]string, 0, len(j.Env))
+		for k := range j.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			env = withEnvVar(env, k, j.Env[k])
 		}
 	}
 	cmd.Env = env
@@ -588,11 +601,42 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		store:     s.Store,
 		inner:     &output,
 	}
+	answerFile, errorFile, filesErr := prepareJobOutputFiles(s.Store.Path, j.ID)
+	if filesErr != nil {
+		s.logf("job %s: create output files: %v", j.ID, filesErr)
+	}
+	stdoutWriter := io.Writer(rateWriter)
+	stderrWriter := io.Writer(&output)
+	if answerFile != nil {
+		stdoutWriter = io.MultiWriter(rateWriter, answerFile)
+	}
+	if errorFile != nil {
+		stderrWriter = io.MultiWriter(&output, errorFile)
+	}
+	closeOutputFiles := func() {
+		var closeErr error
+		if answerFile != nil {
+			closeErr = errors.Join(closeErr, answerFile.Close())
+			answerFile = nil
+		}
+		if errorFile != nil {
+			closeErr = errors.Join(closeErr, errorFile.Close())
+			errorFile = nil
+		}
+		if closeErr != nil {
+			s.logf("job %s: close output files: %v", j.ID, closeErr)
+		}
+	}
+	defer closeOutputFiles()
 	clock := newOutputClock()
-	cmd.Stdout = clock.watch(rateWriter)
-	cmd.Stderr = clock.watch(&output)
+	cmd.Stdout = clock.watch(stdoutWriter)
+	cmd.Stderr = clock.watch(stderrWriter)
 
 	if err := cmd.Start(); err != nil {
+		if errorFile != nil {
+			_, _ = io.WriteString(errorFile, err.Error()+"\n")
+		}
+		closeOutputFiles()
 		s.finishJob(recordCtx, j.ID, 127, err.Error())
 		return
 	}
@@ -632,9 +676,10 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
-	exit := s.superviseJob(ctx, pgid, waited, clock)
+	exit := s.superviseJob(ctx, pgid, waited, clock, j.Timeout)
 	close(hbStop)
 	<-hbDone
+	closeOutputFiles()
 
 	finalAnswer, sawEvent := "", false
 	if !exit.abandoned {
@@ -670,6 +715,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	case exit.ending == endedByHangGuard:
 		exitCode = hangGuardExitCode
 		result = strings.TrimSpace(fmt.Sprintf("terminated by the hang guard after %s without output\n%s", s.hangTimeout(), result))
+	case exit.ending == endedByTimeout:
+		exitCode = timeoutExitCode
+		result = strings.TrimSpace(fmt.Sprintf("terminated after timeout %s\n%s", j.Timeout, result))
 	case exit.ending == endedByShutdown && exitCode != 0:
 		if j.Idempotent {
 			s.logf("job %s interrupted by runner shutdown; it will be queued again", j.ID)

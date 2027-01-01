@@ -68,6 +68,13 @@ func (o *appOpts) fail(path, msg string) error {
 
 var errReported = errors.New("reported")
 
+type exitCodeError struct {
+	code int
+}
+
+func (e exitCodeError) Error() string { return errReported.Error() }
+func (e exitCodeError) Unwrap() error { return errReported }
+
 func (o *appOpts) openEnv() (runner.Config, string, *runner.Store, error) {
 	cfg, err := runner.LoadConfig("")
 	if err != nil {
@@ -1188,7 +1195,12 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				aliasErr = fmt.Errorf("alias %q not assigned: %s reported no session id", startAlias, h)
 			}
 			if err := errors.Join(runErr, aliasErr); err != nil {
-				return opts.fail(h, err.Error())
+				_ = opts.fail(h, err.Error())
+				var exitErr *exec.ExitError
+				if errors.As(runErr, &exitErr) && exitErr.ExitCode() != 0 {
+					return exitCodeError{code: exitErr.ExitCode()}
+				}
+				return errReported
 			}
 			return nil
 		},
@@ -2065,6 +2077,10 @@ func run(args []string, out, errOut io.Writer) int {
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
 	if err := cmd.Execute(); err != nil {
+		var coded exitCodeError
+		if errors.As(err, &coded) {
+			return coded.code
+		}
 		if !errors.Is(err, errReported) {
 			r := opts.report(out)
 			r.Error("rel", err.Error())

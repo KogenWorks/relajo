@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -170,8 +171,28 @@ func compactJobHeader(job Job) string {
 	return text
 }
 
+func jobOutputPathFields(dbPath string, job Job) string {
+	if dbPath == "" || !jobEnded(job) {
+		return ""
+	}
+	var fields string
+	answerPath := JobAnswerPath(dbPath, job.ID)
+	if _, err := os.Stat(answerPath); err == nil {
+		fields += " answer_path=" + answerPath
+	}
+	errorPath := JobErrorPath(dbPath, job.ID)
+	if _, err := os.Stat(errorPath); err == nil {
+		fields += " error_path=" + errorPath
+	}
+	return fields
+}
+
 func appendFormattedJobResult(text, dbPath string, job Job, full bool) (string, error) {
+	text += jobOutputPathFields(dbPath, job)
 	if job.Result == "" {
+		if !full {
+			text, _ = TruncateRunes(text, MaxJobSummaryRunes)
+		}
 		return text, nil
 	}
 	preview, truncated, path, err := FormatJobResult(dbPath, job.ID, job.Result, full)
@@ -184,6 +205,9 @@ func appendFormattedJobResult(text, dbPath string, job Job, full bool) (string, 
 		if path != "" {
 			text += " result_path=" + path
 		}
+	}
+	if !full {
+		text, _ = TruncateRunes(text, MaxJobSummaryRunes)
 	}
 	return text, nil
 }

@@ -725,6 +725,7 @@ func (s *Store) claim(ctx context.Context, id, host string, leaseDuration time.D
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,
 		       j.depth, j.warn_depth_exceeded, j.pid, j.pgid, j.proc_start_time, j.lease_expires_at,
 		       j.wake_sent, j.host, j.account, j.wait_reason, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
+		       j.env_json, j.timeout_ms,
 		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability

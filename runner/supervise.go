@@ -15,6 +15,7 @@ const (
 	forcedExitWait      = time.Second
 	maxHangCheckPeriod  = time.Second
 	hangGuardExitCode   = 124
+	timeoutExitCode     = 124
 	forcedStopExitCode  = 137
 )
 
@@ -23,6 +24,7 @@ type jobEnding int
 const (
 	endedByItself jobEnding = iota
 	endedByHangGuard
+	endedByTimeout
 	endedByShutdown
 )
 
@@ -65,8 +67,15 @@ func (w clockedWriter) Write(p []byte) (int, error) {
 	return w.inner.Write(p)
 }
 
-func (s *Server) superviseJob(ctx context.Context, pgid int, waited <-chan error, clock *outputClock) jobExit {
+func (s *Server) superviseJob(ctx context.Context, pgid int, waited <-chan error, clock *outputClock, jobTimeout time.Duration) jobExit {
 	hangTimeout := s.hangTimeout()
+	var timeoutCh <-chan time.Time
+	if jobTimeout > 0 {
+		hangTimeout = max(hangTimeout, jobTimeout)
+		timer := time.NewTimer(jobTimeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
 	check := time.NewTicker(max(min(hangTimeout/4, maxHangCheckPeriod), time.Millisecond))
 	defer check.Stop()
 	for {
@@ -75,6 +84,8 @@ func (s *Server) superviseJob(ctx context.Context, pgid int, waited <-chan error
 			return jobExit{ending: endedByItself, err: err}
 		case <-ctx.Done():
 			return stopProcessGroup(endedByShutdown, pgid, waited, s.drainTimeout())
+		case <-timeoutCh:
+			return stopProcessGroup(endedByTimeout, pgid, waited, hangStopGrace)
 		case <-check.C:
 			if clock.silence() >= hangTimeout {
 				return stopProcessGroup(endedByHangGuard, pgid, waited, hangStopGrace)

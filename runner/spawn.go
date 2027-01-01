@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -44,6 +45,8 @@ type SpawnRequest struct {
 	Cwd     string
 	Route   Route
 	Alias   string
+	Env     map[string]string
+	Timeout time.Duration
 
 	PoolHarness    string
 	PoolCapability string
@@ -272,6 +275,8 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 		Tier:              req.Tier,
 		Depth:             depth,
 		WarnDepthExceeded: result.WarnDepthExceeded,
+		Env:               req.Env,
+		Timeout:           req.Timeout,
 	}
 	if req.Route.Remote {
 		remoteID, err := DispatchRemoteJob(ctx, s.SSHRunner, req.Route.Host, RemoteJobParams{

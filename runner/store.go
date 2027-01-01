@@ -152,6 +152,8 @@ type Job struct {
 	Checks            []string
 	CheckStatus       string
 	CheckResults      []CheckResult
+	Env               map[string]string
+	Timeout           time.Duration
 	CreatedAt         int64
 	StartedAt         sql.NullInt64
 	FinishedAt        sql.NullInt64
@@ -428,6 +430,8 @@ func migrateStore(db *sql.DB) error {
 			checks_json TEXT NOT NULL DEFAULT '[]',
 			check_status TEXT NOT NULL DEFAULT 'unchecked',
 			check_results_json TEXT NOT NULL DEFAULT '[]',
+			env_json TEXT NOT NULL DEFAULT '{}',
+			timeout_ms INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			started_at INTEGER,
 			finished_at INTEGER,
@@ -614,6 +618,8 @@ func ensureJobColumns(db *sql.DB) error {
 		{"cache_write_tokens", `ALTER TABLE jobs ADD COLUMN cache_write_tokens INTEGER`},
 		{"reasoning_tokens", `ALTER TABLE jobs ADD COLUMN reasoning_tokens INTEGER`},
 		{"cost_usd", `ALTER TABLE jobs ADD COLUMN cost_usd REAL`},
+		{"env_json", `ALTER TABLE jobs ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'`},
+		{"timeout_ms", `ALTER TABLE jobs ADD COLUMN timeout_ms INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -1098,6 +1104,8 @@ type AddJobParams struct {
 	WaitReason        string
 	AttachmentsDir    string
 	Checks            []string
+	Env               map[string]string
+	Timeout           time.Duration
 	Idempotent        bool
 	ParentSessionID   string
 	SessionID         string
@@ -1153,6 +1161,15 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	envMap := p.Env
+	if envMap == nil {
+		envMap = map[string]string{}
+	}
+	envJSON, err := json.Marshal(envMap)
+	if err != nil {
+		return Job{}, err
+	}
+	timeoutMS := p.Timeout.Milliseconds()
 	now := s.nowUnix()
 	idemp := 0
 	if p.Idempotent {
@@ -1166,11 +1183,13 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		INSERT INTO jobs (
 			id, namespace, capability, command_json, cwd, status,
 			idempotent, parent_session_id, session_id, tier, depth, warn_depth_exceeded,
-			host, attachments_dir, checks_json, check_status, check_results_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			host, attachments_dir, checks_json, check_status, check_results_json,
+			env_json, timeout_ms, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, ns, p.Capability, string(cmdJSON), cwd, JobStatusQueued,
 		idemp, p.ParentSessionID, p.SessionID, p.Tier, p.Depth, warn,
-		p.Host, p.AttachmentsDir, string(checksJSON), JobCheckUnchecked, "[]", now, now,
+		p.Host, p.AttachmentsDir, string(checksJSON), JobCheckUnchecked, "[]",
+		string(envJSON), timeoutMS, now, now,
 	)
 	if err != nil {
 		return Job{}, err
@@ -1192,6 +1211,8 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 		AttachmentsDir:    p.AttachmentsDir,
 		Checks:            p.Checks,
 		CheckStatus:       JobCheckUnchecked,
+		Env:               p.Env,
+		Timeout:           p.Timeout,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}, nil
@@ -1199,13 +1220,15 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 
 func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 	var j Job
-	var cmdJSON, checksJSON, resultsJSON string
+	var cmdJSON, checksJSON, resultsJSON, envJSON string
 	var idemp, warn, wake int
+	var timeoutMS int64
 	err := row.Scan(
 		&j.ID, &j.Namespace, &j.Capability, &cmdJSON, &j.Cwd, &j.Status,
 		&j.ExitCode, &j.Result, &idemp, &j.ParentSessionID, &j.SessionID, &j.Tier,
 		&j.Depth, &warn, &j.PID, &j.PGID, &j.ProcStartTime, &j.LeaseExpiresAt,
 		&wake, &j.Host, &j.Account, &j.WaitReason, &j.AttachmentsDir, &checksJSON, &j.CheckStatus, &resultsJSON,
+		&envJSON, &timeoutMS,
 		&j.CreatedAt, &j.StartedAt, &j.FinishedAt, &j.UpdatedAt,
 	)
 	if err != nil {
@@ -1224,6 +1247,14 @@ func scanJob(row interface{ Scan(dest ...any) error }) (Job, error) {
 			return Job{}, err
 		}
 	}
+	if envJSON != "" && envJSON != "{}" {
+		if err := json.Unmarshal([]byte(envJSON), &j.Env); err != nil {
+			return Job{}, err
+		}
+	}
+	if timeoutMS > 0 {
+		j.Timeout = time.Duration(timeoutMS) * time.Millisecond
+	}
 	if j.CheckStatus == "" {
 		j.CheckStatus = JobCheckUnchecked
 	}
@@ -1237,7 +1268,7 @@ const jobColumns = `id, namespace, capability, command_json, cwd, status,
 	exit_code, result, idempotent, parent_session_id, session_id, tier,
 	depth, warn_depth_exceeded, pid, pgid, proc_start_time, lease_expires_at,
 	wake_sent, host, account, wait_reason, attachments_dir, checks_json, check_status, check_results_json,
-	created_at, started_at, finished_at, updated_at`
+	env_json, timeout_ms, created_at, started_at, finished_at, updated_at`
 
 func (s *Store) GetJob(ctx context.Context, id string) (Job, error) {
 	row := s.DB.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = ?`, id)
@@ -1411,6 +1442,7 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		       j.exit_code, j.result, j.idempotent, j.parent_session_id, j.session_id, j.tier,
 		       j.depth, j.warn_depth_exceeded, j.pid, j.pgid, j.proc_start_time, j.lease_expires_at,
 		       j.wake_sent, j.host, j.account, j.wait_reason, j.attachments_dir, j.checks_json, j.check_status, j.check_results_json,
+		       j.env_json, j.timeout_ms,
 		       j.created_at, j.started_at, j.finished_at, j.updated_at
 		FROM jobs j
 		JOIN capabilities c ON c.name = j.capability AND c.host = j.host
