@@ -12,7 +12,7 @@ const (
 	spilledMessagesDir  = "spilled-messages"
 )
 
-func injectedMessageBody(dbPath string, msg Message) (string, error) {
+func InjectedMessageBody(dbPath string, msg Message) (string, error) {
 	if len(msg.Body) <= bulkyMessageBytes {
 		return msg.Body, nil
 	}

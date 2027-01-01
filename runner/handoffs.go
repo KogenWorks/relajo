@@ -470,6 +470,10 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 		return PeerMessageResult{}, remoteErr
 	}
 
+	if _, err := InjectedMessageBody(store.Path, Message{ID: msgID, Body: opts.Body}); err != nil {
+		return PeerMessageResult{}, err
+	}
+
 	res := PeerMessageResult{
 		TargetSession: sess,
 		Remote:        isRemote,

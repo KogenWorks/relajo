@@ -136,7 +136,11 @@ func inboxCmd(opts *appOpts) *cobra.Command {
 				if err != nil {
 					return opts.fail("inbox", err.Error())
 				}
-				msg := fmt.Sprintf("sender=%s receiver=%s%s status=%s needs_owner=%t text=%q", sender, m.SessionID, alias, status, m.NeedsOwner, m.Body)
+				body, err := runner.InjectedMessageBody(store.Path, m)
+				if err != nil {
+					return opts.fail("inbox", err.Error())
+				}
+				msg := fmt.Sprintf("sender=%s receiver=%s%s status=%s needs_owner=%t text=%q", sender, m.SessionID, alias, status, m.NeedsOwner, body)
 				r.Note(m.ID, msg)
 			}
 			return r.Flush()

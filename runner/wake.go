@@ -206,7 +206,7 @@ func (w peerWaker) recordOutcome(ctx context.Context, sess Session, msg Message,
 }
 
 func wakePayload(store *Store, msg Message) (string, error) {
-	body, err := injectedMessageBody(store.Path, msg)
+	body, err := InjectedMessageBody(store.Path, msg)
 	if err != nil {
 		return "", err
 	}

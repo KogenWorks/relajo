@@ -2120,9 +2120,11 @@ func messageCmd(opts *appOpts) *cobra.Command {
 				if err != nil {
 					return opts.fail("message", err.Error())
 				}
-				body := m.Body
+				var body string
 				if previewed {
-					body, _ = runner.TruncateRunes(body, runner.ListPreviewRunes)
+					body, _ = runner.TruncateRunes(m.Body, runner.ListPreviewRunes)
+				} else if body, err = runner.InjectedMessageBody(store.Path, m); err != nil {
+					return opts.fail("message", err.Error())
 				}
 				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s%s status=%s text=%q", sender, m.SessionID, alias, status, body))
 			}
@@ -2152,8 +2154,8 @@ func messageCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 	listCmd.Flags().StringVar(&sessionFilter, "session", "", "filter messages by receiver session id")
-	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum recent messages to return with complete bodies (0 for unlimited)")
-	listCmd.Flags().BoolVar(&listFull, "full", false, "return all messages with complete bodies")
+	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum recent messages to return, bulky bodies as a preview and file path (0 for unlimited)")
+	listCmd.Flags().BoolVar(&listFull, "full", false, "return all messages, bulky bodies as a preview and file path")
 
 	mc.AddCommand(sendCmd, listCmd, inboxCmd(opts), handoffCmd(opts))
 	return mc
