@@ -104,7 +104,7 @@ Given('the worker takes two seconds', function () {
 
 function serviceFile(home) {
   return process.platform === 'darwin'
-    ? path.join(home, 'Library', 'LaunchAgents', 'com.kogenworks.relajo.plist')
+    ? path.join(home, 'Library', 'LaunchAgents', 'dev.kogen.relajo.plist')
     : path.join(home, '.config', 'systemd', 'user', 'relajo.service');
 }
 

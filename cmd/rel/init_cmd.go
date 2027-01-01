@@ -310,9 +310,20 @@ func (s *firstRunSetup) setUpService(ctx context.Context) {
 		return
 	}
 	message := fmt.Sprintf("%s: %s; %s", definition, outcome, spec.Summary())
+	oldDefinition, err := spec.OldDefinitionPath()
+	if err != nil {
+		s.fail("service", err)
+		return
+	}
 	if s.dryRun {
+		if oldDefinition != "" {
+			message += "; would remove " + oldDefinition
+		}
 		s.report.Note("service", message)
 		return
+	}
+	if oldDefinition != "" {
+		message += "; removed " + oldDefinition
 	}
 	account, err := user.Current()
 	if err != nil {
@@ -320,6 +331,10 @@ func (s *firstRunSetup) setUpService(ctx context.Context) {
 		return
 	}
 	if filepath.Clean(account.HomeDir) != filepath.Clean(s.home) {
+		if err := spec.RemoveOldDefinition(); err != nil {
+			s.fail("service", err)
+			return
+		}
 		s.pass("service", message+"; not activated because HOME is not this account's home directory")
 		return
 	}

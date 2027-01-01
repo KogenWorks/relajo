@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 const (
-	ServiceLabel    = "com.kogenworks.relajo"
+	ServiceLabel    = "dev.kogen.relajo"
+	oldServiceLabel = "com.kogenworks.relajo"
 	systemdUnitName = "relajo.service"
 	goosDarwin      = "darwin"
 	goosLinux       = "linux"
@@ -42,6 +46,29 @@ func (s ServiceSpec) DefinitionPath() (string, error) {
 	default:
 		return "", fmt.Errorf("background service is not supported on %s; use --no-service", s.GOOS)
 	}
+}
+
+func (s ServiceSpec) OldDefinitionPath() (string, error) {
+	if s.GOOS != goosDarwin {
+		return "", nil
+	}
+	path := filepath.Join(s.Home, "Library", "LaunchAgents", oldServiceLabel+".plist")
+	_, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (s ServiceSpec) RemoveOldDefinition() error {
+	path, err := s.OldDefinitionPath()
+	if err != nil || path == "" {
+		return err
+	}
+	return os.Remove(path)
 }
 
 func (s ServiceSpec) Summary() string {
@@ -127,6 +154,21 @@ func (s ServiceSpec) Activate(ctx context.Context, commands CommandRunner, chang
 	}
 	if s.GOOS == goosDarwin {
 		domain := "gui/" + strconv.Itoa(s.UID)
+		oldDefinition, err := s.OldDefinitionPath()
+		if err != nil {
+			return nil, err
+		}
+		if oldDefinition != "" {
+			oldService := domain + "/" + oldServiceLabel
+			if run("launchctl", "print", oldService) == nil {
+				if err := run("launchctl", "bootout", oldService); err != nil {
+					return nil, err
+				}
+			}
+			if err := s.RemoveOldDefinition(); err != nil {
+				return nil, err
+			}
+		}
 		service := domain + "/" + ServiceLabel
 		if run("launchctl", "print", service) == nil {
 			if !changed {
