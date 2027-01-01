@@ -606,7 +606,41 @@ func applySchema(db *sql.DB) error {
 	if err := ensureHostSnapshotColumns(db); err != nil {
 		return err
 	}
+	if err := ensureSessionsFTSPointerValues(db); err != nil {
+		return err
+	}
 	return ensureQueryIndexes(db)
+}
+
+const sessionsFTSPointerValuesVersion = 1
+
+func ensureSessionsFTSPointerValues(db *sql.DB) (err error) {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= sessionsFTSPointerValuesVersion {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rollbackErr := tx.Rollback(); !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
+	for _, stmt := range []string{
+		`DELETE FROM sessions_fts`,
+		insertSessionsFTS,
+		fmt.Sprintf(`PRAGMA user_version = %d`, sessionsFTSPointerValuesVersion),
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func ensureQueryIndexes(db *sql.DB) error {

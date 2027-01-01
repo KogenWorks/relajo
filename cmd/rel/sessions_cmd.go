@@ -67,7 +67,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			}
 			truncatedMsg := ""
 			if !listFull && listLimit > 0 && total > listLimit {
-				truncatedMsg = fmt.Sprintf("showing %d of %d sessions; pass --limit %d or --full for more", listLimit, total, total)
+				truncatedMsg = truncationMessage(listLimit, total, "sessions")
 			}
 			aliases, err := store.AliasNames(cmd.Context())
 			if err != nil {
@@ -201,16 +201,15 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			query := strings.Join(args, " ")
+			if findLimit < 0 {
+				return opts.fail("sessions", fmt.Sprintf("invalid --limit %d: must not be negative", findLimit))
+			}
 			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
 			defer store.Close()
-			sessions, err := store.SearchSessionsFTS(cmd.Context(), query)
-			if err != nil {
-				return opts.fail("sessions", err.Error())
-			}
-			sessions, truncatedMsg, err := applyListLimit(sessions, findLimit, findFull, "sessions")
+			sessions, total, err := store.SearchSessionsFTSBounded(cmd.Context(), query, findLimit, findFull)
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
@@ -229,8 +228,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				r.Note(s.ID, msg)
 			}
-			if truncatedMsg != "" {
-				r.Warning("truncated", truncatedMsg)
+			if len(sessions) < total {
+				r.Warning("truncated", truncationMessage(len(sessions), total, "sessions"))
 			}
 			return r.Flush()
 		},
@@ -552,7 +551,11 @@ func applyListLimit[T any](items []T, limit int, full bool, label string) ([]T, 
 	if full || limit == 0 || len(items) <= limit {
 		return items, "", nil
 	}
-	return items[:limit], fmt.Sprintf("showing %d of %d %s; pass --limit %d or --full for more", limit, len(items), label, len(items)), nil
+	return items[:limit], truncationMessage(limit, len(items), label), nil
+}
+
+func truncationMessage(shown, total int, label string) string {
+	return fmt.Sprintf("showing %d of %d %s; pass --limit %d or --full for more", shown, total, label, total)
 }
 
 func formatFindSnippet(field, text string, full bool) string {

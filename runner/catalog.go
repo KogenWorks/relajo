@@ -247,21 +247,20 @@ func (s *Store) syncSessionFTS(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
 	}
-	sess, err := s.GetSession(ctx, id)
-	if err != nil {
-		return err
-	}
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM sessions_fts WHERE id = ?`, id); err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `
-		INSERT INTO sessions_fts (id, harness, host, cwd, kind, outcome, first_prompt, summary, pointers, family, model)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sess.ID, sess.Harness, sess.Host, sess.Cwd, sess.Kind, sess.Outcome,
-		sess.FirstPrompt, sess.Summary, strings.Join(sess.Pointers, " "), sess.Family, sess.Model,
-	)
+	_, err := s.DB.ExecContext(ctx, insertSessionsFTS+` WHERE id = ?`, id)
 	return err
 }
+
+const insertSessionsFTS = `
+	INSERT INTO sessions_fts (id, harness, host, cwd, kind, outcome, first_prompt, summary, pointers, family, model)
+	SELECT id, harness, host, cwd, kind, outcome, first_prompt, summary,
+		(SELECT COALESCE(group_concat(value || ' ' || substr(value, instr(value, ':') + 1), ' '), '')
+			FROM json_each(sessions.pointers_json)),
+		family, model
+	FROM sessions`
 
 func SanitizeFTSQuery(raw string) string {
 	fields := strings.Fields(raw)
@@ -277,32 +276,47 @@ func SanitizeFTSQuery(raw string) string {
 }
 
 func (s *Store) SearchSessionsFTS(ctx context.Context, query string) ([]Session, error) {
+	sessions, _, err := s.SearchSessionsFTSBounded(ctx, query, 0, true)
+	return sessions, err
+}
+
+func (s *Store) SearchSessionsFTSBounded(ctx context.Context, query string, limit int, full bool) ([]Session, int, error) {
 	q := SanitizeFTSQuery(query)
 	if q == "" {
-		return nil, nil
+		return nil, 0, nil
 	}
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT `+sessionColumns+`
-		FROM sessions
-		WHERE id IN (SELECT id FROM sessions_fts WHERE sessions_fts MATCH ?)
-			OR EXISTS (
-				SELECT 1 FROM json_each(sessions.pointers_json)
-				WHERE substr(value, instr(value, ':') + 1) = ? COLLATE NOCASE
-			)
-		ORDER BY updated_at DESC, rowid DESC`, q, strings.TrimSpace(query))
+	const where = ` FROM sessions WHERE id IN (SELECT id FROM sessions_fts WHERE sessions_fts MATCH ?)`
+	bounded := !full && limit > 0
+	statement := `SELECT ` + sessionColumns + where + ` ORDER BY updated_at DESC, rowid DESC`
+	args := []any{q}
+	if bounded {
+		statement += ` LIMIT ?`
+		args = append(args, limit+1)
+	}
+	rows, err := s.DB.QueryContext(ctx, statement, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []Session
 	for rows.Next() {
 		sess, err := scanSession(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, sess)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	total := len(out)
+	if bounded && total > limit {
+		out = out[:limit]
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*)`+where, q).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
 }
 
 type SessionFilter struct {
