@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -170,9 +171,98 @@ func TruncateRunes(text string, limit int) (string, bool) {
 	return string(runes[:limit]) + "...", true
 }
 
+func extractTextFromAny(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case []any:
+		var parts []string
+		for _, item := range val {
+			if m, ok := item.(map[string]any); ok {
+				if t, ok := m["text"].(string); ok && t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "")
+	case map[string]any:
+		if t, ok := val["text"].(string); ok && t != "" {
+			return t
+		}
+		if c, ok := val["content"]; ok {
+			if s := extractTextFromAny(c); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func ExtractStreamJSONAnswer(raw string) (string, bool) {
+	sawEvent := false
+	lastResult := ""
+	lastMessage := ""
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			continue
+		}
+		kind, _ := obj["event"].(string)
+		if kind == "" {
+			kind, _ = obj["type"].(string)
+		}
+		if kind == "" {
+			continue
+		}
+		sawEvent = true
+		switch kind {
+		case "result", "final", "done":
+			for _, key := range []string{"result", "response", "text", "output", "answer", "content"} {
+				if v, ok := obj[key]; ok {
+					if s := strings.TrimSpace(extractTextFromAny(v)); s != "" {
+						lastResult = s
+						break
+					}
+				}
+			}
+		case "assistant", "message", "text":
+			for _, key := range []string{"text", "content", "message", "delta"} {
+				if v, ok := obj[key]; ok {
+					if s := strings.TrimSpace(extractTextFromAny(v)); s != "" {
+						lastMessage = s
+						break
+					}
+				}
+			}
+		}
+	}
+	if !sawEvent {
+		return raw, false
+	}
+	if lastResult != "" {
+		return lastResult, true
+	}
+	if lastMessage != "" {
+		return lastMessage, true
+	}
+	return raw, false
+}
+
 func FormatJobResult(dbPath, jobID, result string, full bool) (string, bool, string, error) {
 	if full {
 		return result, false, "", nil
+	}
+	if extracted, ok := ExtractStreamJSONAnswer(result); ok {
+		path, err := WriteJobResultFile(dbPath, jobID, result)
+		if err != nil {
+			return "", false, "", err
+		}
+		preview, truncated := TruncateRunes(extracted, JobResultPreviewRunes)
+		return preview, truncated, path, nil
 	}
 	preview, truncated := TruncateRunes(result, JobResultPreviewRunes)
 	if !truncated {

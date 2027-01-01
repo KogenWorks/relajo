@@ -480,7 +480,8 @@ func jobCmd(opts *appOpts) *cobra.Command {
 							entry.ResultBytes = len(j.Result)
 							entry.ResultPath = resultPath
 						} else {
-							entry.Result = j.Result
+							entry.Result = preview
+							entry.ResultPath = resultPath
 						}
 					}
 					entries = append(entries, entry)
@@ -530,7 +531,10 @@ func jobCmd(opts *appOpts) *cobra.Command {
 							msg += " result_path=" + resultPath
 						}
 					} else {
-						msg += fmt.Sprintf(" result=%q", j.Result)
+						msg += fmt.Sprintf(" result=%q", preview)
+						if resultPath != "" {
+							msg += " result_path=" + resultPath
+						}
 					}
 				}
 				r.Note(j.ID, msg)

@@ -214,6 +214,8 @@ func appendFormattedJobResult(text, dbPath string, job Job, full bool) (string, 
 		if path != "" {
 			text += " result_path=" + path
 		}
+	} else if path != "" {
+		text += "\nresult_path=" + path
 	}
 	if !full {
 		text, _ = TruncateRunes(text, MaxJobSummaryRunes)
