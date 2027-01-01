@@ -58,12 +58,14 @@ func TestMCPMessageWakeAndNotifyMe(t *testing.T) {
 		wantResumed  bool
 		wantMessages int
 		wantHandoffs int
+		answersFirst bool
 	}{
 		{name: "omitted flags only queue", caller: messageCallerID, turnSeconds: "0", wantMessages: 1},
 		{name: "false flags only queue", args: map[string]any{"wake": false, "notify-me": false}, turnSeconds: "0", wantMessages: 1},
 		{name: "wake resumes an idle target", caller: messageCallerID, args: map[string]any{"wake": true}, turnSeconds: "0", wantResumed: true, wantMessages: 1},
 		{name: "woken turn outlasts tool timeout", caller: messageCallerID, args: map[string]any{"wake": true}, turnSeconds: "0.5", toolTimeout: 100 * time.Millisecond, wantResumed: true, wantMessages: 1},
 		{name: "notify me opens a handoff", caller: messageCallerID, args: map[string]any{"notify-me": true}, turnSeconds: "0", wantMessages: 1, wantHandoffs: 1},
+		{name: "reply without wake outlasts tool timeout", caller: messageCallerID, turnSeconds: "0.5", toolTimeout: 100 * time.Millisecond, wantResumed: true, wantMessages: 1, answersFirst: true},
 		{name: "notify me without caller is refused", args: map[string]any{"notify-me": true, "wake": true}, turnSeconds: "0", wantError: "RELAJO_SESSION"},
 	}
 
@@ -86,6 +88,11 @@ func TestMCPMessageWakeAndNotifyMe(t *testing.T) {
 			for _, id := range []string{messageCallerID, messageTargetID} {
 				if err := store.UpsertSession(t.Context(), runner.Session{ID: id, Harness: runner.HarnessClaude, Model: "stub-model", Cwd: bin, LastActivityAt: time.Now().Unix()}); err != nil {
 					t.Fatalf("UpsertSession error = %v", err)
+				}
+			}
+			if tc.answersFirst {
+				if _, err := store.CreateHandoff(t.Context(), runner.Handoff{FromSessionID: messageTargetID, ToSessionID: messageCallerID, ThenNotifySessionID: messageTargetID}); err != nil {
+					t.Fatalf("CreateHandoff error = %v", err)
 				}
 			}
 			args := map[string]any{"session": messageTargetID, "message": "review"}

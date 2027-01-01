@@ -20,6 +20,8 @@ const (
 	HandoffStatusOpen = "open"
 	HandoffStatusDone = "done"
 
+	messageKindHandoffDone = "handoff_done"
+
 	WakeTransportNativeLive = "native_live"
 	WakeTransportPeerSocket = "peer_socket"
 	WakeTransportHookInbox  = "hook_inbox"
@@ -598,6 +600,14 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 	if kind == "" {
 		kind = "message"
 	}
+	var answered []Handoff
+	if kind != messageKindHandoffDone && !opts.NeedsOwner && opts.Sender != "" {
+		answered, err = store.openHandoffsAnsweredBy(ctx, opts.Sender, sess.ID)
+		if err != nil {
+			return PeerMessageResult{}, err
+		}
+	}
+	wake := opts.Wake || len(answered) > 0
 
 	hostCfg, isRemote, remoteErr := IsRemoteSessionHost(ctx, opts.SSHRunner, cfg, sess.Host, opts.LocalHost)
 	if remoteErr != nil {
@@ -617,7 +627,7 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 			Body:       opts.Body,
 			MessageID:  msgID,
 			Sender:     opts.Sender,
-			Wake:       opts.Wake,
+			Wake:       wake,
 			NeedsOwner: opts.NeedsOwner,
 			Attach:     opts.Attach,
 		})
@@ -674,7 +684,7 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 		res.Message = msg
 		res.AttachmentsDir = attachDir
 
-		if opts.Wake && !opts.NeedsOwner {
+		if wake && !opts.NeedsOwner {
 			wakeRes, err := WakeSessionWithAdapter(ctx, store, cfg, opts.WakeRunner, opts.LiveAdapter, sess, msg, now)
 			if err != nil {
 				return res, err
@@ -697,7 +707,93 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 		}
 		res.Handoff = &h
 	}
-	return res, nil
+	return res, closeAnsweredHandoffs(ctx, store, cfg, opts, answered, res)
+}
+
+func (s *Store) continuationID(ctx context.Context, id string) (string, error) {
+	sess, err := s.ResolveContinuation(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return id, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return sess.ID, nil
+}
+
+func (s *Store) openHandoffsAnsweredBy(ctx context.Context, sender, recipient string) ([]Handoff, error) {
+	open, err := s.ListHandoffs(ctx, HandoffStatusOpen)
+	if err != nil || len(open) == 0 {
+		return nil, err
+	}
+	replier, err := s.continuationID(ctx, sender)
+	if err != nil {
+		return nil, err
+	}
+	requester, err := s.continuationID(ctx, recipient)
+	if err != nil {
+		return nil, err
+	}
+	var answered []Handoff
+	for _, h := range open {
+		if h.FromSessionID == "" {
+			continue
+		}
+		from, err := s.continuationID(ctx, h.FromSessionID)
+		if err != nil {
+			return nil, err
+		}
+		to, err := s.continuationID(ctx, h.ToSessionID)
+		if err != nil {
+			return nil, err
+		}
+		if from == requester && to == replier {
+			answered = append(answered, h)
+		}
+	}
+	return answered, nil
+}
+
+func closeAnsweredHandoffs(ctx context.Context, store *Store, cfg Config, opts PeerMessageOptions, answered []Handoff, reply PeerMessageResult) error {
+	var errs []error
+	for _, h := range answered {
+		errs = append(errs, closeAnsweredHandoff(ctx, store, cfg, opts, h, reply))
+	}
+	return errors.Join(errs...)
+}
+
+func closeAnsweredHandoff(ctx context.Context, store *Store, cfg Config, opts PeerMessageOptions, h Handoff, reply PeerMessageResult) error {
+	notify, err := store.continuationID(ctx, h.ThenNotifySessionID)
+	if err != nil {
+		return err
+	}
+	requester, err := store.continuationID(ctx, reply.TargetSession.ID)
+	if err != nil {
+		return err
+	}
+	if notify != requester {
+		if _, err := sendCompletionEnvelope(ctx, store, cfg, h, "", nil, opts); err != nil {
+			return fmt.Errorf("notify completion of handoff %q: %w", h.ID, err)
+		}
+	}
+	_, err = store.CompleteHandoff(ctx, h.ID, "", nil, reply.Message.ID)
+	return err
+}
+
+func sendCompletionEnvelope(ctx context.Context, store *Store, cfg Config, h Handoff, proof string, pointers []string, via PeerMessageOptions) (PeerMessageResult, error) {
+	return SendPeerMessage(ctx, store, cfg, PeerMessageOptions{
+		DBPath:      via.DBPath,
+		LocalHost:   via.LocalHost,
+		Sender:      h.ToSessionID,
+		Target:      h.ThenNotifySessionID,
+		Body:        FormatHandoffEnvelope(h, proof, pointers),
+		Kind:        messageKindHandoffDone,
+		Wake:        true,
+		SSHRunner:   via.SSHRunner,
+		WakeRunner:  via.WakeRunner,
+		LiveAdapter: via.LiveAdapter,
+		Now:         via.Now,
+	})
 }
 
 func CompleteAndNotifyHandoff(ctx context.Context, store *Store, cfg Config, opts CompleteHandoffOptions) (Handoff, PeerMessageResult, error) {
@@ -708,15 +804,9 @@ func CompleteAndNotifyHandoff(ctx context.Context, store *Store, cfg Config, opt
 	if h.Status != HandoffStatusOpen {
 		return h, PeerMessageResult{}, fmt.Errorf("handoff %q is already %s", h.ID, h.Status)
 	}
-	envelope := FormatHandoffEnvelope(h, opts.Proof, opts.Pointers)
-	msgRes, err := SendPeerMessage(ctx, store, cfg, PeerMessageOptions{
+	msgRes, err := sendCompletionEnvelope(ctx, store, cfg, h, opts.Proof, opts.Pointers, PeerMessageOptions{
 		DBPath:      opts.DBPath,
 		LocalHost:   opts.LocalHost,
-		Sender:      h.ToSessionID,
-		Target:      h.ThenNotifySessionID,
-		Body:        envelope,
-		Kind:        "handoff_done",
-		Wake:        true,
 		SSHRunner:   opts.SSHRunner,
 		WakeRunner:  opts.WakeRunner,
 		LiveAdapter: opts.LiveAdapter,

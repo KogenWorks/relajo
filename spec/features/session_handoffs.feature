@@ -11,6 +11,12 @@ Feature: Session handoffs
     Then the session to notify receives a "handoff_done" message
     And the handoff is done
 
+  Scenario: A reply from the receiver completes the handoff
+    Given an open handoff
+    When the receiver sends a message back to the requester
+    Then the requester is woken with that reply
+    And the handoff is done with the reply as its result message
+
   Scenario: A handoff completes once
     Given a handoff that is done
     When it is completed again

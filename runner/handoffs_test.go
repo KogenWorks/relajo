@@ -526,3 +526,96 @@ func TestTrackedHandoffAndOwnerInbox(t *testing.T) {
 		t.Fatalf("TakeUndeliveredMessages must skip needs-owner messages, got %+v", taken)
 	}
 }
+
+type replyResumeRunner struct {
+	commands []string
+	err      error
+}
+
+func (r *replyResumeRunner) RunResume(_ context.Context, hc runner.HarnessCommand) error {
+	r.commands = append(r.commands, strings.Join(hc.Args, " "))
+	return r.err
+}
+
+func TestReplyClosesAnsweredHandoffs(t *testing.T) {
+	errWake := errors.New("wake failed")
+	cases := []struct {
+		name        string
+		from        string
+		notify      []string
+		sender      string
+		target      string
+		kind        string
+		needsOwner  bool
+		wakeErr     error
+		wantDone    bool
+		wantResumed []string
+	}{
+		{name: "reply closes every answered handoff and wakes once", from: "requester", notify: []string{"requester", "requester"}, sender: "receiver", target: "requester", wantDone: true, wantResumed: []string{"requester"}},
+		{name: "third session gets the completion envelope", from: "requester", notify: []string{"third"}, sender: "receiver", target: "requester", wantDone: true, wantResumed: []string{"requester", "third"}},
+		{name: "reply from a continuation", from: "requester", notify: []string{"requester"}, sender: "receiver-next", target: "requester", wantDone: true, wantResumed: []string{"requester"}},
+		{name: "reply to a continuation", from: "requester-old", notify: []string{"requester-old"}, sender: "receiver", target: "requester", wantDone: true, wantResumed: []string{"requester"}},
+		{name: "owner request", from: "requester", notify: []string{"requester"}, sender: "receiver", target: "requester", needsOwner: true},
+		{name: "handoff done envelope", from: "requester", notify: []string{"requester"}, sender: "receiver", target: "requester", kind: "handoff_done"},
+		{name: "message from another session", from: "requester", notify: []string{"requester"}, sender: "third", target: "requester"},
+		{name: "message to another session", from: "requester", notify: []string{"requester"}, sender: "receiver", target: "third"},
+		{name: "handoff without a sender", notify: []string{"requester"}, sender: "receiver", target: "requester"},
+		{name: "failed wake", from: "requester", notify: []string{"requester"}, sender: "receiver", target: "requester", wakeErr: errWake, wantResumed: []string{"requester"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			for _, s := range []runner.Session{
+				{ID: "requester-old", SupersededBy: "requester"},
+				{ID: "requester"},
+				{ID: "receiver", SupersededBy: "receiver-next"},
+				{ID: "receiver-next"},
+				{ID: "third"},
+			} {
+				s.Harness, s.Model = runner.HarnessClaude, "stub-model"
+				if err := store.UpsertSession(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, notify := range tc.notify {
+				if _, err := store.CreateHandoff(ctx, runner.Handoff{FromSessionID: tc.from, ToSessionID: "receiver", ThenNotifySessionID: notify}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resume := &replyResumeRunner{err: tc.wakeErr}
+			res, err := runner.SendPeerMessage(ctx, store, runner.Config{}, runner.PeerMessageOptions{
+				Sender:     tc.sender,
+				Target:     tc.target,
+				Body:       "all green",
+				Kind:       tc.kind,
+				NeedsOwner: tc.needsOwner,
+				WakeRunner: resume,
+			})
+			if !errors.Is(err, tc.wakeErr) {
+				t.Fatalf("got error %v, want %v", err, tc.wakeErr)
+			}
+			if len(resume.commands) != len(tc.wantResumed) {
+				t.Fatalf("got resumes %q, want sessions %q", resume.commands, tc.wantResumed)
+			}
+			for i, id := range tc.wantResumed {
+				if want := "--resume " + id + " "; !strings.Contains(resume.commands[i], want) {
+					t.Fatalf("got resume %q, want %q", resume.commands[i], want)
+				}
+			}
+			handoffs, err := store.ListHandoffs(ctx, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus, wantResult := runner.HandoffStatusOpen, ""
+			if tc.wantDone {
+				wantStatus, wantResult = runner.HandoffStatusDone, res.Message.ID
+			}
+			for _, h := range handoffs {
+				if h.Status != wantStatus || h.ResultMessageID != wantResult {
+					t.Fatalf("got status %q result %q, want %q %q", h.Status, h.ResultMessageID, wantStatus, wantResult)
+				}
+			}
+		})
+	}
+}
