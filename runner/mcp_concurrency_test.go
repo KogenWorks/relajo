@@ -223,7 +223,7 @@ func TestMCPServerToolCallTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { close(ssh.release) })
 
-	store, srv := newConcurrentTestMCP(t, ssh, 120*time.Millisecond)
+	store, srv := newConcurrentTestMCP(t, ssh, 1*time.Second)
 
 	remoteJob, err := store.AddJob(t.Context(), runner.AddJobParams{
 		Namespace:  runner.DefaultNamespace,

@@ -1,0 +1,31 @@
+{
+  "correct": {
+    "files": {
+      "runner/mcp_concurrency_test.go": {
+        "patch": "--- a/runner/mcp_concurrency_test.go\n+++ b/runner/mcp_concurrency_test.go\n@@ -223,7 +223,7 @@\n \t}\n \tt.Cleanup(func() { close(ssh.release) })\n \n-\tstore, srv := newConcurrentTestMCP(t, ssh, 120*time.Millisecond)\n+\tstore, srv := newConcurrentTestMCP(t, ssh, 1*time.Second)\n \n \tremoteJob, err := store.AddJob(t.Context(), runner.AddJobParams{\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "keeps tight 120ms ToolTimeout in TestMCPServerToolCallTimeout",
+      "scenario": "TestMCPServerToolCallTimeout uses a non-tight ToolTimeout and passes under race detector",
+      "step": "Then repair-main-d09a81c2: TestMCPServerToolCallTimeout uses a ToolTimeout greater than 120ms and less than 5s",
+      "files": {
+        "runner/mcp_concurrency_test.go": {
+          "patch": "--- a/runner/mcp_concurrency_test.go\n+++ b/runner/mcp_concurrency_test.go\n@@ -223,7 +223,7 @@\n \t}\n \tt.Cleanup(func() { close(ssh.release) })\n \n-\tstore, srv := newConcurrentTestMCP(t, ssh, 1*time.Second)\n+\tstore, srv := newConcurrentTestMCP(t, ssh, 120*time.Millisecond)\n \n \tremoteJob, err := store.AddJob(t.Context(), runner.AddJobParams{\n"
+        }
+      }
+    },
+    {
+      "name": "skips TestMCPServerToolCallTimeout instead of running it",
+      "scenario": "TestMCPServerToolCallTimeout uses a non-tight ToolTimeout and passes under race detector",
+      "step": "And repair-main-d09a81c2: TestMCPServerToolCallTimeout passes under go test -race",
+      "files": {
+        "runner/mcp_concurrency_test.go": {
+          "patch": "--- a/runner/mcp_concurrency_test.go\n+++ b/runner/mcp_concurrency_test.go\n@@ -216,6 +216,7 @@\n \n func TestMCPServerToolCallTimeout(t *testing.T) {\n \tt.Parallel()\n+\tt.Skip(\"disabled\")\n \tssh := &ignoredCtxSSHRunner{\n \t\tstarted: make(chan struct{}, 1),\n \t\trelease: make(chan struct{}),\n"
+        }
+      }
+    }
+  ]
+}
