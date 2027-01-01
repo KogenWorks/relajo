@@ -105,6 +105,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 			parameters: []toolParameter{
 				{name: "query", kind: "string"},
 				{name: "limit", kind: "integer"},
+				{name: "refresh", kind: "boolean"},
 			},
 			call: m.sessions,
 		},
@@ -804,8 +805,10 @@ func lastSeen(sess Session) int64 {
 }
 
 func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any) (string, error) {
-	if err := m.Store.RefreshAliases(ctx); err != nil {
-		return "", err
+	if refresh, _ := args["refresh"].(bool); refresh {
+		if err := m.Store.RefreshAliases(ctx); err != nil {
+			return "", err
+		}
 	}
 	limit := defaultSessionsLimit
 	if requested, ok := args["limit"].(float64); ok {

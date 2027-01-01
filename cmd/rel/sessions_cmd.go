@@ -25,7 +25,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 
 	var fHarness, fHost, fKind, fOutcome, fRuntime, fCache, fCwd, fParent string
 	var listLimit int
-	var listFull, listJSON bool
+	var listFull, listJSON, listRefresh bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List and filter indexed sessions",
@@ -49,10 +49,12 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if cmd.Flags().Changed("namespace") {
 				filter.Namespace = opts.namespace
 			}
-			if filter.ParentID, err = store.ResolveAlias(cmd.Context(), filter.ParentID); err != nil {
-				return opts.fail("sessions", err.Error())
+			if listRefresh {
+				if err := store.RefreshAliases(cmd.Context()); err != nil {
+					return opts.fail("sessions", err.Error())
+				}
 			}
-			if err := store.RefreshAliases(cmd.Context()); err != nil {
+			if filter.ParentID, err = store.ResolveCachedAlias(cmd.Context(), filter.ParentID); err != nil {
 				return opts.fail("sessions", err.Error())
 			}
 			if listLimit < 0 {
@@ -166,6 +168,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum sessions to return (0 for unlimited)")
 	listCmd.Flags().BoolVar(&listFull, "full", false, "return all matching sessions without truncation")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "emit sessions as a JSON array")
+	listCmd.Flags().BoolVar(&listRefresh, "refresh", false, "fetch session aliases from remote hosts over SSH before listing")
 
 	var scanHome string
 	scanCmd := &cobra.Command{

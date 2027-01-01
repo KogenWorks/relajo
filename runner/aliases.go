@@ -99,6 +99,14 @@ func (s *Store) AliasField(ctx context.Context, key, sessionID string) (string, 
 }
 
 func (s *Store) ResolveAlias(ctx context.Context, target string) (string, error) {
+	return s.resolveAlias(ctx, target, s.RefreshAliases)
+}
+
+func (s *Store) ResolveCachedAlias(ctx context.Context, target string) (string, error) {
+	return s.resolveAlias(ctx, target, func(context.Context) error { return nil })
+}
+
+func (s *Store) resolveAlias(ctx context.Context, target string, refresh func(context.Context) error) (string, error) {
 	if !IsAliasName(target) {
 		return target, nil
 	}
@@ -106,7 +114,7 @@ func (s *Store) ResolveAlias(ctx context.Context, target string) (string, error)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return target, err
 	}
-	if err := s.RefreshAliases(ctx); err != nil {
+	if err := refresh(ctx); err != nil {
 		return target, err
 	}
 	alias, err := s.lookupAlias(ctx, target)
