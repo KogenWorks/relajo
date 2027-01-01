@@ -421,11 +421,23 @@ func jobCmd(opts *appOpts) *cobra.Command {
 
 	var listLimit int
 	var listFull, listJSON bool
+	var listStatus string
+	listStatuses := []string{
+		runner.JobStatusQueued,
+		runner.JobStatusRunning,
+		runner.JobStatusFinished,
+		runner.JobStatusFailed,
+		runner.JobStatusUnreachable,
+	}
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List jobs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			filterByStatus := cmd.Flags().Changed("status")
+			if filterByStatus && !slices.Contains(listStatuses, listStatus) {
+				return opts.fail("job", fmt.Sprintf("unknown status %q: accepted values are %s", listStatus, strings.Join(listStatuses, ", ")))
+			}
 			cfg, _, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("job", err.Error())
@@ -441,15 +453,25 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("job", err.Error())
 			}
 			slices.Reverse(jobs)
+			var pollProblems []string
+			if filterByStatus {
+				pollProblems, err = runner.SyncRemoteJobs(cmd.Context(), store, cfg, nil, jobs)
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
+				jobs = slices.DeleteFunc(jobs, func(j runner.Job) bool { return j.Status != listStatus })
+			}
 			total := len(jobs)
 			byteBounded := !listFull && !cmd.Flags().Changed("limit")
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
-			pollProblems, err := runner.SyncRemoteJobs(cmd.Context(), store, cfg, nil, jobs)
-			if err != nil {
-				return opts.fail("job", err.Error())
+			if !filterByStatus {
+				pollProblems, err = runner.SyncRemoteJobs(cmd.Context(), store, cfg, nil, jobs)
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
 			}
 			if listJSON {
 				type jobListEntry struct {
@@ -622,6 +644,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum jobs to return (0 for unlimited)")
 	listCmd.Flags().BoolVar(&listFull, "full", false, "return all jobs and full inline results without truncation")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "emit jobs as a JSON array")
+	listCmd.Flags().StringVar(&listStatus, "status", "", "list only jobs with this status: "+strings.Join(listStatuses, ", "))
 
 	stopCmd := &cobra.Command{
 		Use:   "stop <id>",
