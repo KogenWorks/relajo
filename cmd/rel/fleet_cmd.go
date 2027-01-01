@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func (o *appOpts) fleetSnapshot(cmd *cobra.Command, localOnly bool) (runner.FleetSnapshot, error) {
+func (o *appOpts) fleetSnapshot(cmd *cobra.Command, localOnly, full bool) (runner.FleetSnapshot, error) {
 	cfg, _, store, err := o.openEnv()
 	if err != nil {
 		return runner.FleetSnapshot{}, err
@@ -18,17 +18,17 @@ func (o *appOpts) fleetSnapshot(cmd *cobra.Command, localOnly bool) (runner.Flee
 	if cmd.Flags().Changed("namespace") {
 		namespace = o.namespace
 	}
-	return runner.FleetQuery{Store: store, Config: cfg, Namespace: namespace, LocalOnly: localOnly}.Snapshot(cmd.Context())
+	return runner.FleetQuery{Store: store, Config: cfg, Namespace: namespace, LocalOnly: localOnly, Full: full}.Snapshot(cmd.Context())
 }
 
 func fleetCmd(opts *appOpts) *cobra.Command {
-	var localOnly, asJSON bool
+	var localOnly, asJSON, full bool
 	cmd := &cobra.Command{
 		Use:   "fleet",
 		Short: "Show hosts, capacity, tiers, meters and the live orchestration tree",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := opts.fleetSnapshot(cmd, localOnly)
+			snapshot, err := opts.fleetSnapshot(cmd, localOnly, full)
 			if err != nil {
 				return opts.fail("fleet", err.Error())
 			}
@@ -46,13 +46,15 @@ func fleetCmd(opts *appOpts) *cobra.Command {
 					nodes = []runner.FleetNode{}
 				}
 				return writeJSON(opts.out, struct {
-					Hosts []runner.FleetHost `json:"hosts"`
-					Tiers []runner.FleetTier `json:"tiers"`
-					Nodes []runner.FleetNode `json:"nodes"`
+					Hosts        []runner.FleetHost `json:"hosts"`
+					Tiers        []runner.FleetTier `json:"tiers"`
+					Nodes        []runner.FleetNode `json:"nodes"`
+					OmittedNodes int                `json:"omitted_nodes,omitempty"`
 				}{
-					Hosts: hosts,
-					Tiers: tiers,
-					Nodes: nodes,
+					Hosts:        hosts,
+					Tiers:        tiers,
+					Nodes:        nodes,
+					OmittedNodes: snapshot.OmittedNodes,
 				})
 			}
 			if opts.jsonl {
@@ -64,6 +66,7 @@ func fleetCmd(opts *appOpts) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&localOnly, "local", false, "describe only this machine, without contacting other hosts")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the fleet snapshot as one JSON object")
+	cmd.Flags().BoolVar(&full, "full", false, "return complete fleet output without bounding")
 	return cmd
 }
 
@@ -73,7 +76,7 @@ func hostListCmd(opts *appOpts) *cobra.Command {
 		Short: "List this machine and the configured hosts with their reachability",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := opts.fleetSnapshot(cmd, false)
+			snapshot, err := opts.fleetSnapshot(cmd, false, false)
 			if err != nil {
 				return opts.fail("host", err.Error())
 			}
@@ -103,7 +106,7 @@ func capabilityListCmd(opts *appOpts) *cobra.Command {
 		Short: "List capabilities per host with used and maximum slots",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := opts.fleetSnapshot(cmd, false)
+			snapshot, err := opts.fleetSnapshot(cmd, false, false)
 			if err != nil {
 				return opts.fail("capability", err.Error())
 			}

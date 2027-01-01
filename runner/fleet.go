@@ -22,15 +22,17 @@ const (
 	FleetLocationLocal  = "local"
 	FleetLocationRemote = "remote"
 
-	fleetKindHost    = "host"
-	fleetKindTier    = "tier"
-	fleetKindJob     = "job"
-	fleetKindSession = "session"
+	fleetKindHost      = "host"
+	fleetKindTier      = "tier"
+	fleetKindJob       = "job"
+	fleetKindSession   = "session"
+	fleetKindTruncated = "truncated"
 
 	fleetHostTimeout         = 10 * time.Second
 	fleetActiveSessionWindow = 24 * time.Hour
 	recentSessionsLimit      = 10
 	fleetMaxRecordBytes      = 4 * 1024 * 1024
+	fleetMaxOutputBytes      = 16 * 1024
 	fleetUnknown             = "unknown"
 )
 
@@ -110,9 +112,10 @@ type FleetNode struct {
 }
 
 type FleetSnapshot struct {
-	Hosts []FleetHost
-	Tiers []FleetTier
-	Nodes []FleetNode
+	Hosts        []FleetHost
+	Tiers        []FleetTier
+	Nodes        []FleetNode
+	OmittedNodes int
 }
 
 type FleetQuery struct {
@@ -121,6 +124,7 @@ type FleetQuery struct {
 	SSHRunner SSHRunner
 	Namespace string
 	LocalOnly bool
+	Full      bool
 }
 
 func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
@@ -174,13 +178,13 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	}
 
 	all := slices.SortedFunc(maps.Values(jobNodes), newestFirst)
-	selected := activeAndRecentNodes(all)
+	selected := all
+	if !q.Full {
+		selected = activeAndRecentNodes(all)
+	}
 	sessions, err := q.sessionNodes(ctx, localName, selected, remoteSessions, now)
 	if err != nil {
 		return FleetSnapshot{}, err
-	}
-	if q.LocalOnly {
-		selected = all
 	}
 	snapshot.Nodes = linkFleetNodes(selected, sessions)
 	aliases, err := q.Store.ListAliases(ctx)
@@ -193,6 +197,10 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 			sessionID = node.SessionID
 		}
 		snapshot.Nodes[i].Alias = mergeFleetAliases(aliases, sessionID, node.Alias)
+	}
+	if !q.Full {
+		snapshot.OmittedNodes = len(all) - len(selected)
+		boundFleetNodes(&snapshot, fleetMaxOutputBytes)
 	}
 	return snapshot, nil
 }
@@ -307,7 +315,11 @@ func (q FleetQuery) inspectRemote(ctx context.Context, host HostConfig) (FleetHo
 	ctx, cancel := context.WithTimeout(ctx, fleetHostTimeout)
 	defer cancel()
 	start := time.Now()
-	out, err := runner.RunSSH(ctx, host.SSH, append(args, "fleet", "--local"), nil)
+	fleetArgs := []string{"fleet", "--local"}
+	if q.Full {
+		fleetArgs = append(fleetArgs, "--full")
+	}
+	out, err := runner.RunSSH(ctx, host.SSH, append(args, fleetArgs...), nil)
 	rttMillis := time.Since(start).Milliseconds()
 	if ctx.Err() != nil {
 		return FleetHost{}, nil, nil, fmt.Errorf("no answer within %s: %w", fleetHostTimeout, ctx.Err())
@@ -460,6 +472,10 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 	}
 	recent := 0
 	for _, sess := range stored {
+		if q.Full {
+			wanted = append(wanted, sess.ID)
+			continue
+		}
 		fresh := recentlyActive(sess, now)
 		running := fresh && !sess.ExitedAt.Valid && sess.State != StateEnded && sess.State != StateGaveUp
 		_, linked := jobByID[sess.JobID]
@@ -628,7 +644,92 @@ func (s FleetSnapshot) WriteJSONL(out io.Writer) error {
 			return err
 		}
 	}
+	if s.OmittedNodes > 0 {
+		record := struct {
+			Kind    string `json:"type"`
+			Omitted int    `json:"omitted"`
+		}{fleetKindTruncated, s.OmittedNodes}
+		if err := encoder.Encode(record); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func fleetNodeInactive(node FleetNode) bool {
+	return nodeEnded(node) || node.Status == StateEnded || node.Status == StateGaveUp
+}
+
+func fleetJSONLSize(s FleetSnapshot) int {
+	var buf bytes.Buffer
+	if err := s.WriteJSONL(&buf); err != nil {
+		return 0
+	}
+	return buf.Len()
+}
+
+func boundFleetNodes(snapshot *FleetSnapshot, maxBytes int) {
+	if fleetJSONLSize(*snapshot) < maxBytes && len(snapshot.Text())+1 < maxBytes {
+		return
+	}
+	baseOmitted := snapshot.OmittedNodes
+	totalNodes := len(snapshot.Nodes)
+	header := FleetSnapshot{
+		Hosts:        snapshot.Hosts,
+		Tiers:        snapshot.Tiers,
+		OmittedNodes: baseOmitted + totalNodes,
+	}
+	usedJSONL := fleetJSONLSize(header)
+	var active, inactive []int
+	nodeBytes := make([]int, totalNodes)
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	for i, node := range snapshot.Nodes {
+		buf.Reset()
+		if err := encoder.Encode(node); err == nil {
+			nodeBytes[i] = buf.Len()
+		}
+		if fleetNodeInactive(node) {
+			inactive = append(inactive, i)
+		} else {
+			active = append(active, i)
+		}
+	}
+	var picked []int
+	for _, idx := range slices.Concat(active, inactive) {
+		if usedJSONL+nodeBytes[idx] >= maxBytes {
+			continue
+		}
+		usedJSONL += nodeBytes[idx]
+		picked = append(picked, idx)
+	}
+	slices.Sort(picked)
+	kept := make([]FleetNode, len(picked))
+	for i, idx := range picked {
+		kept[i] = snapshot.Nodes[idx]
+	}
+	for len(kept) > 0 {
+		candidate := FleetSnapshot{
+			Hosts:        snapshot.Hosts,
+			Tiers:        snapshot.Tiers,
+			Nodes:        kept,
+			OmittedNodes: baseOmitted + (totalNodes - len(kept)),
+		}
+		if fleetJSONLSize(candidate) < maxBytes && len(candidate.Text())+1 < maxBytes {
+			break
+		}
+		dropIdx := len(kept) - 1
+		for i := len(kept) - 1; i >= 0; i-- {
+			if fleetNodeInactive(kept[i]) {
+				dropIdx = i
+				break
+			}
+		}
+		kept = slices.Delete(kept, dropIdx, dropIdx+1)
+	}
+	snapshot.OmittedNodes = baseOmitted + (totalNodes - len(kept))
+	snapshot.Nodes = kept
 }
 
 func (c FleetCapability) Slots() string {
@@ -674,7 +775,11 @@ func (s FleetSnapshot) Text() string {
 		}
 	}
 	lines = append(lines, "tree:")
-	return strings.Join(append(lines, fleetTreeLines(s.Nodes)...), "\n")
+	lines = append(lines, fleetTreeLines(s.Nodes)...)
+	if s.OmittedNodes > 0 {
+		lines = append(lines, fmt.Sprintf("truncated: omitted %d nodes (pass --full for complete output)", s.OmittedNodes))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func quotaLines(indent string, meters []FleetMeter, selected, reason string) []string {
