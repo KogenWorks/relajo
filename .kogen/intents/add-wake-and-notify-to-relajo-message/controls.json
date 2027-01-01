@@ -1,0 +1,54 @@
+{
+ "correct": {
+  "files": {
+   "runner/mcp.go": {
+    "patch": "--- a/runner/mcp.go\n+++ b/runner/mcp.go\n@@ -123,9 +123,10 @@\n \n func (m *MCPServer) callTimeout(req rpcRequest) (time.Duration, bool) {\n \tvar params struct {\n-\t\tName string `json:\"name\"`\n-\t}\n-\tif err := json.Unmarshal(req.Params, &params); err == nil && params.Name == toolWait {\n+\t\tName      string         `json:\"name\"`\n+\t\tArguments map[string]any `json:\"arguments\"`\n+\t}\n+\tif err := json.Unmarshal(req.Params, &params); err == nil && (params.Name == toolWait || params.Name == toolMessage && params.Arguments[\"wake\"] == true) {\n \t\treturn 0, false\n \t}\n \treturn m.toolTimeout(), true\n"
+   },
+   "runner/mcp_tools.go": {
+    "patch": "--- a/runner/mcp_tools.go\n+++ b/runner/mcp_tools.go\n@@ -96,6 +96,8 @@\n \t\t\tparameters: []toolParameter{\n \t\t\t\t{name: \"session\", kind: \"string\", required: true},\n \t\t\t\t{name: \"message\", kind: \"string\", required: true},\n+\t\t\t\t{name: \"wake\", kind: \"boolean\"},\n+\t\t\t\t{name: \"notify-me\", kind: \"boolean\"},\n \t\t\t},\n \t\t\tcall: m.message,\n \t\t},\n@@ -745,13 +747,24 @@\n }\n \n func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any) (string, error) {\n+\tsender := m.parentSession()\n+\tvar thenNotify string\n+\tif notifyMe, _ := args[\"notify-me\"].(bool); notifyMe {\n+\t\tif sender == \"\" {\n+\t\t\treturn \"\", errors.New(\"notify-me needs the calling session, but RELAJO_SESSION is not set\")\n+\t\t}\n+\t\tthenNotify = sender\n+\t}\n+\twake, _ := args[\"wake\"].(bool)\n \tresult, err := SendPeerMessage(ctx, m.Store, cfg, PeerMessageOptions{\n-\t\tDBPath:    m.DBPath,\n-\t\tSender:    m.parentSession(),\n-\t\tTarget:    stringArgument(args, \"session\"),\n-\t\tBody:      stringArgument(args, \"message\"),\n-\t\tSSHRunner: m.SSHRunner,\n-\t\tNow:       time.Now(),\n+\t\tDBPath:     m.DBPath,\n+\t\tSender:     sender,\n+\t\tTarget:     stringArgument(args, \"session\"),\n+\t\tBody:       stringArgument(args, \"message\"),\n+\t\tWake:       wake,\n+\t\tThenNotify: thenNotify,\n+\t\tSSHRunner:  m.SSHRunner,\n+\t\tNow:        time.Now(),\n \t})\n \tif err != nil {\n \t\treturn \"\", err\n@@ -766,6 +779,9 @@\n \t}\n \tif result.TargetSession.Harness == HarnessCodex && !result.Remote {\n \t\ttext += \"\\nwarning: codex has no message delivery yet\"\n+\t}\n+\tif result.Handoff != nil {\n+\t\ttext += \"\\nhandoff=\" + result.Handoff.ID\n \t}\n \treturn text, nil\n }\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "wake call is still cut off by the tool timeout",
+   "scenario": "Wake resumes an idle target and is not cut off by the tool timeout",
+   "step": "Then add-wake-and-notify-to-relajo-message: the target is resumed with \"start the review\", its turn finishes and the call succeeds",
+   "files": {
+    "runner/mcp.go": {
+     "patch": "--- a/runner/mcp.go\n+++ b/runner/mcp.go\n@@ -126,7 +126,7 @@\n \t\tName      string         `json:\"name\"`\n \t\tArguments map[string]any `json:\"arguments\"`\n \t}\n-\tif err := json.Unmarshal(req.Params, &params); err == nil && (params.Name == toolWait || params.Name == toolMessage && params.Arguments[\"wake\"] == true) {\n+\tif err := json.Unmarshal(req.Params, &params); err == nil && (params.Name == toolWait) {\n \t\treturn 0, false\n \t}\n \treturn m.toolTimeout(), true\n"
+    }
+   }
+  },
+  {
+   "name": "every message wakes the target",
+   "scenario": "Wake resumes an idle target and is not cut off by the tool timeout",
+   "step": "Then add-wake-and-notify-to-relajo-message: \"wait for me\" is queued and no harness is launched",
+   "files": {
+    "runner/mcp_tools.go": {
+     "patch": "--- a/runner/mcp_tools.go\n+++ b/runner/mcp_tools.go\n@@ -761,7 +761,7 @@\n \t\tSender:     sender,\n \t\tTarget:     stringArgument(args, \"session\"),\n \t\tBody:       stringArgument(args, \"message\"),\n-\t\tWake:       wake,\n+\t\tWake:       wake || true,\n \t\tThenNotify: thenNotify,\n \t\tSSHRunner:  m.SSHRunner,\n \t\tNow:        time.Now(),\n"
+    }
+   }
+  },
+  {
+   "name": "notification goes to the target instead of the caller",
+   "scenario": "Notify-me brings the reply notification back to the caller",
+   "step": "Then add-wake-and-notify-to-relajo-message: an open handoff from the target back to the calling session is recorded and named in the result",
+   "files": {
+    "runner/mcp_tools.go": {
+     "patch": "--- a/runner/mcp_tools.go\n+++ b/runner/mcp_tools.go\n@@ -753,7 +753,7 @@\n \t\tif sender == \"\" {\n \t\t\treturn \"\", errors.New(\"notify-me needs the calling session, but RELAJO_SESSION is not set\")\n \t\t}\n-\t\tthenNotify = sender\n+\t\tthenNotify = stringArgument(args, \"session\")\n \t}\n \twake, _ := args[\"wake\"].(bool)\n \tresult, err := SendPeerMessage(ctx, m.Store, cfg, PeerMessageOptions{\n"
+    }
+   }
+  },
+  {
+   "name": "notify-me without a caller is silently dropped",
+   "scenario": "Notify-me without a calling session is refused",
+   "step": "Then add-wake-and-notify-to-relajo-message: the call is refused naming \"RELAJO_SESSION\" and \"anyone there\" is not sent",
+   "files": {
+    "runner/mcp_tools.go": {
+     "patch": "--- a/runner/mcp_tools.go\n+++ b/runner/mcp_tools.go\n@@ -750,9 +750,6 @@\n \tsender := m.parentSession()\n \tvar thenNotify string\n \tif notifyMe, _ := args[\"notify-me\"].(bool); notifyMe {\n-\t\tif sender == \"\" {\n-\t\t\treturn \"\", errors.New(\"notify-me needs the calling session, but RELAJO_SESSION is not set\")\n-\t\t}\n \t\tthenNotify = sender\n \t}\n \twake, _ := args[\"wake\"].(bool)\n"
+    }
+   }
+  }
+ ]
+}

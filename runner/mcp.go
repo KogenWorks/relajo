@@ -123,10 +123,14 @@ func (m *MCPServer) staleBinaryNotice() string {
 
 func (m *MCPServer) callTimeout(req rpcRequest) (time.Duration, bool) {
 	var params struct {
-		Name string `json:"name"`
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
 	}
-	if err := json.Unmarshal(req.Params, &params); err == nil && params.Name == toolWait {
-		return 0, false
+	if err := json.Unmarshal(req.Params, &params); err == nil {
+		wakes := params.Name == toolMessage && params.Arguments["wake"] == true
+		if params.Name == toolWait || wakes {
+			return 0, false
+		}
 	}
 	return m.toolTimeout(), true
 }

@@ -96,6 +96,8 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 			parameters: []toolParameter{
 				{name: "session", kind: "string", required: true},
 				{name: "message", kind: "string", required: true},
+				{name: "wake", kind: "boolean"},
+				{name: "notify-me", kind: "boolean"},
 			},
 			call: m.message,
 		},
@@ -745,13 +747,24 @@ func (m *MCPServer) describeOwningHost(ctx context.Context, cfg Config, sess Ses
 }
 
 func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any) (string, error) {
+	sender := m.parentSession()
+	wake, _ := args["wake"].(bool)
+	var thenNotify string
+	if notifyMe, _ := args["notify-me"].(bool); notifyMe {
+		if sender == "" {
+			return "", errors.New("notify-me needs a calling session: RELAJO_SESSION is not set")
+		}
+		thenNotify = sender
+	}
 	result, err := SendPeerMessage(ctx, m.Store, cfg, PeerMessageOptions{
-		DBPath:    m.DBPath,
-		Sender:    m.parentSession(),
-		Target:    stringArgument(args, "session"),
-		Body:      stringArgument(args, "message"),
-		SSHRunner: m.SSHRunner,
-		Now:       time.Now(),
+		DBPath:     m.DBPath,
+		Sender:     sender,
+		Target:     stringArgument(args, "session"),
+		Body:       stringArgument(args, "message"),
+		Wake:       wake,
+		ThenNotify: thenNotify,
+		SSHRunner:  m.SSHRunner,
+		Now:        time.Now(),
 	})
 	if err != nil {
 		return "", err
@@ -766,6 +779,9 @@ func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any
 	}
 	if result.TargetSession.Harness == HarnessCodex && !result.Remote {
 		text += "\nwarning: codex has no message delivery yet"
+	}
+	if result.Handoff != nil {
+		text += "\nhandoff=" + result.Handoff.ID
 	}
 	return text, nil
 }
