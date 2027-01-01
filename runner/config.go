@@ -75,6 +75,7 @@ type AccountConfig struct {
 	MeterCommand string
 	Env          []string
 	EnvCommand   string
+	Disabled     bool
 }
 
 type CacheTTLConfig struct {
@@ -478,6 +479,15 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 			}
 			a := cfg.Accounts[acctName]
 			a.Name = acctName
+			if !isEnvTable && key == "disabled" {
+				b, err := strconv.ParseBool(val)
+				if err != nil {
+					return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+				}
+				a.Disabled = b
+				cfg.Accounts[acctName] = a
+				continue
+			}
 			s, err := parseTOMLString(val)
 			if err != nil {
 				return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
@@ -795,6 +805,9 @@ func OrderedAccounts(cfg Config, harness string) []AccountConfig {
 			continue
 		}
 		byHarness[a.Harness] = true
+		if a.Disabled {
+			continue
+		}
 		if harness != "" && a.Harness != harness {
 			continue
 		}

@@ -427,3 +427,226 @@ func TestServerTickSelectsAccountAndPollsUsage(t *testing.T) {
 		t.Fatalf("agyStub.calls after second tick within interval got %d, want 1", agyStub.calls)
 	}
 }
+
+func TestConfigAccountDisabled(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	writeTestFile(t, cfgPath, `
+prefer = ["c1", "c2"]
+
+[accounts.c1]
+harness = "claude"
+disabled = true
+
+[accounts.c2]
+harness = "claude"
+disabled = false
+`)
+	cfg, err := runner.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig error = %v", err)
+	}
+	if !cfg.Accounts["c1"].Disabled {
+		t.Fatalf("c1.Disabled got %v, want true", cfg.Accounts["c1"].Disabled)
+	}
+	if cfg.Accounts["c2"].Disabled {
+		t.Fatalf("c2.Disabled got %v, want false", cfg.Accounts["c2"].Disabled)
+	}
+	got := runner.OrderedAccounts(cfg, runner.HarnessClaude)
+	if len(got) != 1 || got[0].Name != "c2" {
+		t.Fatalf("OrderedAccounts(claude) got %+v, want [c2]", got)
+	}
+
+	badPath := filepath.Join(dir, "bad.toml")
+	writeTestFile(t, badPath, `
+[accounts.c1]
+harness = "claude"
+disabled = maybe
+`)
+	if _, err := runner.LoadConfig(badPath); err == nil {
+		t.Fatal("LoadConfig error got nil, want parse error for invalid disabled value")
+	}
+}
+
+func TestSelectAccountTaperedReserve(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	singleCfg := runner.Config{
+		MinRemaining:    0.20,
+		HasMinRemaining: true,
+		Accounts: map[string]runner.AccountConfig{
+			"solo": {Name: "solo", Harness: runner.HarnessClaude, Home: "/h/solo"},
+		},
+	}
+	zeroCfg := runner.Config{
+		MinRemaining:    0.0,
+		HasMinRemaining: true,
+		Accounts: map[string]runner.AccountConfig{
+			"solo": {Name: "solo", Harness: runner.HarnessClaude, Home: "/h/solo"},
+		},
+	}
+	shortReset := now.Add(3*time.Hour + 18*time.Minute).Unix()
+	farReset := now.Add(74 * time.Hour).Unix()
+
+	tests := []struct {
+		name         string
+		cfg          runner.Config
+		remaining    float64
+		resetAt      int64
+		wantSelected bool
+	}{
+		{name: "23.5% with 3.3h left is eligible", cfg: singleCfg, remaining: 0.235, resetAt: shortReset, wantSelected: true},
+		{name: "10% with 3.3h left is eligible", cfg: singleCfg, remaining: 0.10, resetAt: shortReset, wantSelected: true},
+		{name: "5% with 3.3h left is eligible", cfg: singleCfg, remaining: 0.05, resetAt: shortReset, wantSelected: true},
+		{name: "4.4% with 3.3h left is blocked by tapered floor", cfg: singleCfg, remaining: 0.044, resetAt: shortReset, wantSelected: false},
+		{name: "23.5% with 74h left is eligible", cfg: singleCfg, remaining: 0.235, resetAt: farReset, wantSelected: true},
+		{name: "19.9% with 74h left is blocked by full reserve", cfg: singleCfg, remaining: 0.199, resetAt: farReset, wantSelected: false},
+		{name: "explicit zero floor stays zero near reset", cfg: zeroCfg, remaining: 0.01, resetAt: shortReset, wantSelected: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			readings := []runner.UsageReading{
+				{
+					Account:           "solo",
+					Harness:           runner.HarnessClaude,
+					WindowName:        "seven_day",
+					RemainingFraction: tc.remaining,
+					ResetAt:           tc.resetAt,
+					ReadAt:            now.Unix(),
+				},
+			}
+			dec := runner.SelectAccount(tc.cfg, runner.HarnessClaude, "", readings, now)
+			if dec.Selected != tc.wantSelected {
+				t.Fatalf("Selected got %v, want %v (reason=%q)", dec.Selected, tc.wantSelected, dec.WaitReason)
+			}
+		})
+	}
+}
+
+func TestSelectAccountFiltersInvalidMeters(t *testing.T) {
+	now := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	baseCfg := runner.Config{
+		MinRemaining:    0.20,
+		HasMinRemaining: true,
+		Prefer:          []string{"a", "b"},
+		Accounts: map[string]runner.AccountConfig{
+			"a": {Name: "a", Harness: runner.HarnessClaude, Home: "/h/a"},
+			"b": {Name: "b", Harness: runner.HarnessClaude, Home: "/h/b"},
+		},
+	}
+	disabledCfg := runner.Config{
+		MinRemaining:    0.20,
+		HasMinRemaining: true,
+		Prefer:          []string{"a", "b"},
+		Accounts: map[string]runner.AccountConfig{
+			"a": {Name: "a", Harness: runner.HarnessClaude, Home: "/h/a", Disabled: true},
+			"b": {Name: "b", Harness: runner.HarnessClaude, Home: "/h/b"},
+		},
+	}
+	onlyDisabledCfg := runner.Config{
+		MinRemaining:    0.20,
+		HasMinRemaining: true,
+		Accounts: map[string]runner.AccountConfig{
+			"a": {Name: "a", Harness: runner.HarnessClaude, Home: "/h/a", Disabled: true},
+		},
+	}
+
+	tests := []struct {
+		name         string
+		cfg          runner.Config
+		readings     []runner.UsageReading
+		wantSelected bool
+		wantAccount  string
+		wantReset    int64
+	}{
+		{
+			name: "disabled preferred account is skipped",
+			cfg:  disabledCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.90, ResetAt: now.Add(time.Hour).Unix(), ReadAt: now.Unix()},
+				{Account: "b", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "b",
+			wantReset:    now.Add(48 * time.Hour).Unix(),
+		},
+		{
+			name: "only disabled account configured returns unselected",
+			cfg:  onlyDisabledCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.90, ResetAt: now.Add(time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: false,
+		},
+		{
+			name: "unconfigured account reading is ignored",
+			cfg:  baseCfg,
+			readings: []runner.UsageReading{
+				{Account: "ghost", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.99, ResetAt: now.Add(time.Hour).Unix(), ReadAt: now.Unix()},
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "a",
+			wantReset:    now.Add(48 * time.Hour).Unix(),
+		},
+		{
+			name: "expired window reading is excluded",
+			cfg:  baseCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.01, ResetAt: now.Add(-time.Second).Unix(), ReadAt: now.Unix()},
+				{Account: "b", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "b",
+			wantReset:    now.Add(48 * time.Hour).Unix(),
+		},
+		{
+			name: "unset reset timestamp reading is excluded",
+			cfg:  baseCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.01, ResetAt: 0, ReadAt: now.Unix()},
+				{Account: "b", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "b",
+			wantReset:    now.Add(48 * time.Hour).Unix(),
+		},
+		{
+			name: "stale reading is excluded from blocking and reset selection",
+			cfg:  baseCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Unix()},
+				{Account: "b", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.01, ResetAt: now.Add(2 * time.Hour).Unix(), ReadAt: now.Add(-(runner.StaleUsageAge + time.Second)).Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "a",
+			wantReset:    now.Add(48 * time.Hour).Unix(),
+		},
+		{
+			name: "reading at exact freshness threshold is kept",
+			cfg:  baseCfg,
+			readings: []runner.UsageReading{
+				{Account: "a", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.05, ResetAt: now.Add(48 * time.Hour).Unix(), ReadAt: now.Add(-runner.StaleUsageAge).Unix()},
+				{Account: "b", Harness: runner.HarnessClaude, WindowName: "seven_day", RemainingFraction: 0.50, ResetAt: now.Add(72 * time.Hour).Unix(), ReadAt: now.Unix()},
+			},
+			wantSelected: true,
+			wantAccount:  "b",
+			wantReset:    now.Add(72 * time.Hour).Unix(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := runner.SelectAccount(tc.cfg, runner.HarnessClaude, "", tc.readings, now)
+			if dec.Selected != tc.wantSelected {
+				t.Fatalf("Selected got %v, want %v (reason=%q)", dec.Selected, tc.wantSelected, dec.WaitReason)
+			}
+			if tc.wantSelected && dec.Account.Name != tc.wantAccount {
+				t.Fatalf("Account got %q, want %q", dec.Account.Name, tc.wantAccount)
+			}
+			if tc.wantSelected && dec.WeeklyReset != tc.wantReset {
+				t.Fatalf("WeeklyReset got %d, want %d", dec.WeeklyReset, tc.wantReset)
+			}
+		})
+	}
+}

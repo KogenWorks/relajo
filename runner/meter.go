@@ -370,6 +370,26 @@ func EffectiveRemaining(r UsageReading, now time.Time) float64 {
 	return r.RemainingFraction
 }
 
+func isUsableReading(r UsageReading, now time.Time) bool {
+	if r.ResetAt <= 0 || !now.Before(time.Unix(r.ResetAt, 0)) {
+		return false
+	}
+	if r.ReadAt > 0 && now.Sub(time.Unix(r.ReadAt, 0)) > StaleUsageAge {
+		return false
+	}
+	return true
+}
+
+func taperedFloor(minRem float64, timeLeft time.Duration) float64 {
+	if minRem <= ExpiringMinRemaining || timeLeft >= expiringWithin {
+		return minRem
+	}
+	if timeLeft <= 0 {
+		return ExpiringMinRemaining
+	}
+	return ExpiringMinRemaining + (minRem-ExpiringMinRemaining)*(float64(timeLeft)/float64(expiringWithin))
+}
+
 func windowDuration(windowName string) time.Duration {
 	name := windowName[strings.LastIndex(windowName, ":")+1:]
 	switch {
@@ -408,6 +428,9 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 		if r.Harness != "" && r.Harness != harness {
 			continue
 		}
+		if !isUsableReading(r, now) {
+			continue
+		}
 		byAccount[r.Account] = append(byAccount[r.Account], r)
 	}
 	agyGroup := ""
@@ -437,8 +460,9 @@ func SelectAccount(cfg Config, harness, model string, readings []UsageReading, n
 				if reset == 0 || r.ResetAt < reset {
 					reset = r.ResetAt
 				}
-				if len(accounts) > 1 && time.Duration(r.ResetAt-nowUnix)*time.Second <= expiringWithin {
-					floor = min(ExpiringMinRemaining, minRem)
+				timeLeft := time.Duration(r.ResetAt-nowUnix) * time.Second
+				if timeLeft <= expiringWithin {
+					floor = taperedFloor(minRem, timeLeft)
 					under = r.RemainingFraction <= floor+fractionTolerance
 				}
 			}
