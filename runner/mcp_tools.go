@@ -43,93 +43,82 @@ type mcpTool struct {
 }
 
 func (m *MCPServer) tools(cfg Config) []mcpTool {
-	tiers := strings.Join(cfg.TierNames(), ", ")
-	spawnTiers := strings.Join(cfg.tierNamesWithDescriptions(), ", ")
-	if tiers == "" {
-		tiers = "none configured; add [tiers.<name>] tables to " + cfg.Path
-		spawnTiers = tiers
-	}
 	return []mcpTool{
 		{
-			name: toolSpawn,
-			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.\nExample: {\"task\":\"run tests and report failures\",\"tier\":\"cheap\",\"cwd\":\"/path/to/repo\"}. Avoid: pass either task or brief_file, not both; do not pass permission/bypass flags or poll on a timer.",
-				spawnTiers, TierCheap),
+			name:        toolSpawn,
+			description: "Example: {\"task\":\"test\",\"tier\":\"cheap\"}. Avoid: task|brief_file only.",
 			parameters: []toolParameter{
-				{name: "task", kind: "string", description: "Prompt for the spawned worker"},
-				{name: "brief_file", kind: "string", description: "Path to a regular file whose contents are used as the worker prompt"},
-				{name: "tier", kind: "string", description: "Worker tier configured in " + cfg.Path},
-				{name: "cwd", kind: "string", description: "Existing directory the worker runs in (default: the tool server's directory)"},
-				{name: "capability", kind: "string", description: "Capability override; runs on the configured remote host offering it when this machine lacks it"},
-				{name: "host", kind: "string", description: "Configured [hosts.<name>] to run on"},
-				{name: "alias", kind: "string", description: "Short name given to the worker's session when it starts; a name already in use moves to it"},
-				{name: "env", kind: "object", description: "Environment variables (KEY: VALUE) passed to the spawned worker process"},
-				{name: "timeout", kind: "string", description: "Maximum worker run duration such as 60m or 2h (default: runner hang timeout)"},
+				{name: "task", kind: "string"},
+				{name: "brief_file", kind: "string"},
+				{name: "tier", kind: "string"},
+				{name: "cwd", kind: "string"},
+				{name: "capability", kind: "string"},
+				{name: "host", kind: "string"},
+				{name: "alias", kind: "string"},
+				{name: "env", kind: "object"},
+				{name: "timeout", kind: "string"},
 			},
 			call: m.spawn,
 		},
 		{
-			name: toolStatus,
-			description: fmt.Sprintf("Show the live status of worker jobs or a session, including workers of any tier (%s). Synchronous: with one id returns key=value lines with status, exit_code, session, last_action, followed by the output or result. With several ids returns one compact entry per job with its final answer. Without any id returns active and recent jobs, one line each.\nExample: {\"ids\":[\"job-1\",\"job-2\"]} or {} for recent jobs. Avoid: use id or ids (not job_id); batch multiple jobs in one ids call instead of separate calls.",
-				tiers),
+			name:        toolStatus,
+			description: "Example: {\"ids\":[\"j1\"]}. Avoid: not job_id.",
 			parameters: []toolParameter{
-				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, a session UUID or a session alias"},
-				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn, checked in one call"},
-				{name: "full", kind: "boolean", description: "Return full untruncated job result inline"},
+				{name: "id", kind: "string"},
+				{name: "ids", kind: "array"},
+				{name: "full", kind: "boolean"},
 			},
 			call: m.status,
 		},
 		{
 			name:        toolWait,
-			description: "Wait for one or more worker jobs to finish and return their compact status and final answers. Exempt from the default tool timeout so it can wait up to the requested timeout duration. Returns a clean timeout summary with still-pending jobs if the wait expires before completion.\nExample: {\"ids\":[\"job-1\",\"job-2\"],\"timeout\":\"5m\",\"any\":false}. Avoid: pass id or ids (not empty); timeout must be a non-negative duration string like 45s or 5m, not a number.",
+			description: "Example: {\"ids\":[\"j1\"],\"timeout\":\"5m\"}. Avoid: need id|ids.",
 			parameters: []toolParameter{
-				{name: "id", kind: "string", description: "Job id returned by relajo_spawn"},
-				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn"},
-				{name: "timeout", kind: "string", description: "Maximum wait duration such as 45s or 500ms (default: caller provider cache window minus 1 minute)"},
-				{name: "any", kind: "boolean", description: "Return when any listed job ends instead of all"},
-				{name: "full", kind: "boolean", description: "Return full untruncated job results inline"},
+				{name: "id", kind: "string"},
+				{name: "ids", kind: "array"},
+				{name: "timeout", kind: "string"},
+				{name: "any", kind: "boolean"},
+				{name: "full", kind: "boolean"},
 			},
 			call: m.wait,
 		},
 		{
-			name: toolStop,
-			description: fmt.Sprintf("Stop a running or queued worker of any tier (%s), like `rel job stop`. Synchronous: ends its processes and returns the job id with its status.\nExample: {\"id\":\"job-1\"}. Avoid: requires a job id returned by relajo_spawn (use key id, not job_id or a session UUID).",
-				tiers),
+			name:        toolStop,
+			description: "Example: {\"id\":\"j1\"}. Avoid: job id only.",
 			parameters: []toolParameter{
-				{name: "id", kind: "string", description: "Job id returned by relajo_spawn", required: true},
+				{name: "id", kind: "string", required: true},
 			},
 			call: m.stop,
 		},
 		{
-			name: toolMessage,
-			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.\nExample: {\"session\":\"outreach\",\"message\":\"status update?\"}. Avoid: use keys session and message (not to, text, or body); both must be non-empty strings.",
-				tiers),
+			name:        toolMessage,
+			description: "Example: {\"session\":\"a\",\"message\":\"hi\"}. Avoid: non-empty.",
 			parameters: []toolParameter{
-				{name: "session", kind: "string", description: "Receiving session UUID or alias, or the job id of a worker", required: true},
-				{name: "message", kind: "string", description: "Message text", required: true},
+				{name: "session", kind: "string", required: true},
+				{name: "message", kind: "string", required: true},
 			},
 			call: m.message,
 		},
 		{
-			name: toolSessions,
-			description: fmt.Sprintf("Search or list recent sessions of all tiers (%s). Synchronous: returns one line per session, newest first, starting with the session UUID and followed by key=value fields.\nExample: {\"query\":\"deploy\",\"limit\":10} or {} for recent sessions. Avoid: use query (not search); limit must be a positive integer >= 1.",
-				tiers),
+			name:        toolSessions,
+			description: "Example: {\"query\":\"x\",\"limit\":10}. Avoid: limit>=1.",
 			parameters: []toolParameter{
-				{name: "query", kind: "string", description: "Full-text search; omit to list recent sessions"},
-				{name: "limit", kind: "integer", description: fmt.Sprintf("Maximum sessions to return (default %d)", defaultSessionsLimit)},
+				{name: "query", kind: "string"},
+				{name: "limit", kind: "integer"},
 			},
 			call: m.sessions,
 		},
 		{
 			name:        toolFleet,
-			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.\nExample: {}. Avoid: takes no arguments; passing any key fails validation.",
+			description: "Example: {}. Avoid: no args.",
 			call:        m.fleet,
 		},
 		{
 			name:        toolAlias,
-			description: "Name a session with a short alias usable wherever a session id is accepted, and shared with configured hosts. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.\nExample: {\"name\":\"outreach\",\"session\":\"job-1\"} (omit session to clear). Avoid: name is required and non-empty; use key session (not id).",
+			description: "Example: {\"name\":\"a\",\"session\":\"j1\"}. Avoid: name req.",
 			parameters: []toolParameter{
-				{name: "name", kind: "string", description: "Alias such as outreach or factory-manager", required: true},
-				{name: "session", kind: "string", description: "Session UUID, alias or worker job id to name; omit to clear the alias"},
+				{name: "name", kind: "string", required: true},
+				{name: "session", kind: "string"},
 			},
 			call: m.alias,
 		},
@@ -143,7 +132,10 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 		properties := map[string]any{}
 		required := []string{}
 		for _, parameter := range tool.parameters {
-			property := map[string]any{"type": parameter.kind, "description": parameter.description}
+			property := map[string]any{"type": parameter.kind}
+			if parameter.description != "" {
+				property["description"] = parameter.description
+			}
 			if parameter.kind == "array" {
 				property["items"] = map[string]any{"type": "string"}
 			}
@@ -161,15 +153,18 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 				required = append(required, parameter.name)
 			}
 		}
+		schema := map[string]any{
+			"type":                 "object",
+			"properties":           properties,
+			"additionalProperties": false,
+		}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
 		definitions = append(definitions, map[string]any{
 			"name":        tool.name,
 			"description": tool.description,
-			"inputSchema": map[string]any{
-				"type":                 "object",
-				"properties":           properties,
-				"required":             required,
-				"additionalProperties": false,
-			},
+			"inputSchema": schema,
 		})
 	}
 	return definitions
