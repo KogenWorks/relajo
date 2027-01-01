@@ -98,6 +98,19 @@ The command runs with `/bin/sh`, gets `RELAJO_ACCOUNT` (and `CLAUDE_CONFIG_DIR` 
 
 `reset_at` is RFC 3339 or Unix seconds. For `agy`, add `"group"` to each window (`Gemini Models` or `Claude and GPT models`). A failing command leaves that account's last readings in place, is reported as a warning and does not affect other accounts.
 
+An account that authenticates through environment variables needs no `home`. Give it static variables in an `env` table, an `env_command`, or both:
+
+```toml
+[accounts.keyed]
+harness = "claude"
+env_command = "cat ~/keys/claude.env"
+
+[accounts.keyed.env]
+ANTHROPIC_BASE_URL = "https://gateway.example.com"
+```
+
+These variables are set on the jobs and launches that use the account. `env_command` runs with `/bin/sh` at each launch, has 10 seconds and prints one `KEY=VALUE` line per variable; its lines override `env`. If it fails, times out or prints no variables, the launch fails and the harness is not started. Without `home`, such an account leaves `CLAUDE_CONFIG_DIR` or `CODEX_HOME` as it is; with `home`, both apply. `--print` does not run `env_command` or show these variables.
+
 ### Candidate pools
 
 A tier can list several candidates instead of one `harness` and `model`:

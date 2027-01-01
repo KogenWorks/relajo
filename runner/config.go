@@ -73,6 +73,8 @@ type AccountConfig struct {
 	Harness      string
 	Home         string
 	MeterCommand string
+	Env          []string
+	EnvCommand   string
 }
 
 type CacheTTLConfig struct {
@@ -227,7 +229,7 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 					cfg.Hosts[hostPart] = h
 				}
 			} else if strings.HasPrefix(section, "accounts.") {
-				acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
+				acctName, _ := accountSection(section)
 				if acctName == "" {
 					return cfg, fmt.Errorf("%s:%d: empty account name", cfg.Path, lineNum)
 				}
@@ -470,7 +472,7 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 			}
 			cfg.Hosts[hostPart] = h
 		} else if strings.HasPrefix(section, "accounts.") {
-			acctName := strings.TrimSpace(strings.TrimPrefix(section, "accounts."))
+			acctName, isEnvTable := accountSection(section)
 			if cfg.Accounts == nil {
 				cfg.Accounts = map[string]AccountConfig{}
 			}
@@ -479,6 +481,11 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 			s, err := parseTOMLString(val)
 			if err != nil {
 				return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+			}
+			if isEnvTable {
+				a.Env = append(a.Env, key+"="+s)
+				cfg.Accounts[acctName] = a
+				continue
 			}
 			switch key {
 			case "harness":
@@ -490,6 +497,8 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				a.Home = expandHome(s)
 			case "meter_command":
 				a.MeterCommand = s
+			case "env_command":
+				a.EnvCommand = s
 			}
 			cfg.Accounts[acctName] = a
 		} else if strings.HasPrefix(section, "cache_ttls.") {
@@ -542,6 +551,11 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func accountSection(section string) (string, bool) {
+	name, isEnvTable := strings.CutSuffix(strings.TrimPrefix(section, "accounts."), ".env")
+	return strings.TrimSpace(name), isEnvTable
 }
 
 func candidatesTableTier(line string) (string, bool) {

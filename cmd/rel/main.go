@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -870,6 +871,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return err
 			}
 
+			accountEnv, err := runner.AccountEnv(cmd.Context(), cfg, launch.Account)
+			if err != nil {
+				return opts.fail(h, err.Error())
+			}
+
 			r := opts.report(opts.errOut)
 			for _, w := range hc.Warnings {
 				r.Warning(h, w)
@@ -941,7 +947,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			harnessCtx, stopForwarding := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stopForwarding()
 			execCmd := exec.CommandContext(harnessCtx, hc.Args[0], hc.Args[1:]...)
-			execCmd.Env = append(os.Environ(), hc.Env...)
+			execCmd.Env = slices.Concat(os.Environ(), accountEnv, hc.Env)
 			execCmd.Dir = cwd
 			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			execCmd.Cancel = func() error { return syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL) }
@@ -1893,13 +1899,17 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 				return opts.fail(jobID, err.Error())
 			}
 			hc.Env = append(hc.Env, launch.Env...)
+			accountEnv, err := runner.AccountEnv(cmd.Context(), cfg, launch.Account)
+			if err != nil {
+				return opts.fail(jobID, err.Error())
+			}
 			reviewDir, err := runner.PrepareReviewDir(dbPath, jobID, artifacts)
 			if err != nil {
 				return opts.fail(jobID, err.Error())
 			}
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
 			execCmd.Dir = reviewDir
-			execCmd.Env = runner.BlindReviewEnviron(os.Environ(), hc.Env)
+			execCmd.Env = runner.BlindReviewEnviron(slices.Concat(os.Environ(), accountEnv), hc.Env)
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut

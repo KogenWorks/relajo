@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -308,20 +309,26 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
+			launchAccount := ""
 			if dec.Mode == runner.RetryModeFreshWithSummary && sess.Model == "" {
 				launch, err := opts.selectLaunch(cmd.Context(), sess.Harness, runner.TierCheap)
 				if err != nil {
 					return opts.fail(id, err.Error())
 				}
 				dec.Command.Env = append(dec.Command.Env, launch.Env...)
+				launchAccount = launch.Account
 			}
 			if retryPrint {
 				r := opts.report(opts.out)
 				r.Note(id, fmt.Sprintf("mode=%s cache_state=%s reason=%q command=%q", dec.Mode, dec.CacheState, dec.Reason, dec.Command.Format()))
 				return r.Flush()
 			}
+			accountEnv, err := runner.AccountEnv(cmd.Context(), cfg, launchAccount)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
 			execCmd := exec.CommandContext(cmd.Context(), dec.Command.Args[0], dec.Command.Args[1:]...)
-			execCmd.Env = append(os.Environ(), dec.Command.Env...)
+			execCmd.Env = slices.Concat(os.Environ(), accountEnv, dec.Command.Env)
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut

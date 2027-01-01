@@ -525,6 +525,14 @@ func withEnvVar(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
+func withEnvEntries(env, entries []string) []string {
+	for _, entry := range entries {
+		key, val, _ := strings.Cut(entry, "=")
+		env = withEnvVar(env, key, val)
+	}
+	return env
+}
+
 func (s *Server) accountForName(name string) (AccountConfig, bool) {
 	if name == "" {
 		return AccountConfig{}, false
@@ -553,6 +561,13 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		env = withEnvVar(env, "RELAJO_ATTACHMENTS", j.AttachmentsDir)
 	}
 	if j.Account != "" {
+		accountEnv, err := AccountEnv(ctx, s.Config, j.Account)
+		if err != nil {
+			s.finishJob(recordCtx, j.ID, 1, err.Error())
+			_ = s.ProcessWakes(ctx)
+			return
+		}
+		env = withEnvEntries(env, accountEnv)
 		env = withEnvVar(env, "RELAJO_ACCOUNT", j.Account)
 		if acct, ok := s.accountForName(j.Account); ok {
 			if key, home, ok := accountHomeEnv(acct); ok {
@@ -853,7 +868,11 @@ func (s *Server) freshStartCommand(ctx context.Context, sess Session, prompt str
 	if err != nil {
 		return HarnessCommand{}, err
 	}
-	hc.Env = append(hc.Env, launch.Env...)
+	accountEnv, err := AccountEnv(ctx, s.Config, launch.Account)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	hc.Env = slices.Concat(accountEnv, hc.Env, launch.Env)
 	return hc, nil
 }
 

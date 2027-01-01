@@ -57,7 +57,7 @@ func AccountLaunch(cfg Config, model string, account AccountConfig) LaunchSelect
 
 func accountHomeEnv(acct AccountConfig) (string, string, bool) {
 	home := EffectiveAccountHome(acct)
-	if home == "" {
+	if home == "" || acct.Home == "" && acct.suppliesEnv() {
 		return "", "", false
 	}
 	switch acct.Harness {

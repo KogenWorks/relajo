@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -156,19 +155,9 @@ func readClaudeUsage(account, home string) ([]UsageReading, error) {
 }
 
 func readMeterCommand(ctx context.Context, acct AccountConfig, now time.Time) ([]UsageReading, error) {
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", acct.MeterCommand)
-	cmd.WaitDelay = time.Second
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.Env = withEnvVar(os.Environ(), "RELAJO_ACCOUNT", acct.Name)
-	if key, home, ok := accountHomeEnv(acct); ok {
-		cmd.Env = withEnvVar(cmd.Env, key, home)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	data, err := cmd.Output()
+	data, err := accountShellOutput(ctx, acct, acct.MeterCommand, os.Environ())
 	if err != nil {
-		return nil, fmt.Errorf("meter_command: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("meter_command: %w", err)
 	}
 	readings, err := parseMeterCommandOutput(acct, data, now)
 	if err != nil {
