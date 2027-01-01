@@ -110,8 +110,11 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolFleet,
-			description: "Example: {}. Avoid: no args.",
-			call:        m.fleet,
+			description: "Example: {}. Avoid: needless refresh.",
+			parameters: []toolParameter{
+				{name: "refresh", kind: "boolean"},
+			},
+			call: m.fleet,
 		},
 		{
 			name:        toolAlias,
@@ -767,8 +770,9 @@ func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any
 	return text, nil
 }
 
-func (m *MCPServer) fleet(ctx context.Context, cfg Config, _ map[string]any) (string, error) {
-	snapshot, err := FleetQuery{Store: m.Store, Config: cfg, SSHRunner: m.SSHRunner, Refresh: true}.Snapshot(ctx)
+func (m *MCPServer) fleet(ctx context.Context, cfg Config, args map[string]any) (string, error) {
+	refresh, _ := args["refresh"].(bool)
+	snapshot, err := FleetQuery{Store: m.Store, Config: cfg, SSHRunner: m.SSHRunner, Refresh: refresh}.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
