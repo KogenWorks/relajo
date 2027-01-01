@@ -169,6 +169,14 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 	return HarnessCommand{Args: args, Session: sessionID}, nil
 }
 
+func buildCodexQueueCommand(sessionID, message string) (HarnessCommand, error) {
+	threadID, err := harnessSessionID(HarnessCodex, sessionID)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	return HarnessCommand{Args: []string{"codex", "queue", "--thread", threadID, "--message", message, "--resume"}}, nil
+}
+
 func buildHeadlessResumeCommand(harness, sessionID, message string, selection []string) (HarnessCommand, error) {
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)

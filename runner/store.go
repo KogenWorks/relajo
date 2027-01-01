@@ -57,6 +57,7 @@ type Message struct {
 	Body            string
 	AttachmentsDir  string
 	NeedsOwner      bool
+	Wake            bool
 	CreatedAt       int64
 	DeliveredAt     sql.NullInt64
 }
@@ -518,6 +519,11 @@ func applySchema(db *sql.DB) error {
 			body TEXT NOT NULL,
 			attachments_dir TEXT NOT NULL DEFAULT '',
 			needs_owner INTEGER NOT NULL DEFAULT 0,
+			wake INTEGER NOT NULL DEFAULT 0,
+			wake_claim_pid INTEGER NOT NULL DEFAULT 0,
+			wake_claim_start TEXT NOT NULL DEFAULT '',
+			wake_failures INTEGER NOT NULL DEFAULT 0,
+			wake_retry_at_ms INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			delivered_at INTEGER
 		)`,
@@ -841,6 +847,11 @@ func ensureMessageColumns(db *sql.DB) error {
 		{"attachments_dir", `ALTER TABLE messages ADD COLUMN attachments_dir TEXT NOT NULL DEFAULT ''`},
 		{"needs_owner", `ALTER TABLE messages ADD COLUMN needs_owner INTEGER NOT NULL DEFAULT 0`},
 		{"delivered_at", `ALTER TABLE messages ADD COLUMN delivered_at INTEGER`},
+		{"wake", `ALTER TABLE messages ADD COLUMN wake INTEGER NOT NULL DEFAULT 0`},
+		{"wake_claim_pid", `ALTER TABLE messages ADD COLUMN wake_claim_pid INTEGER NOT NULL DEFAULT 0`},
+		{"wake_claim_start", `ALTER TABLE messages ADD COLUMN wake_claim_start TEXT NOT NULL DEFAULT ''`},
+		{"wake_failures", `ALTER TABLE messages ADD COLUMN wake_failures INTEGER NOT NULL DEFAULT 0`},
+		{"wake_retry_at_ms", `ALTER TABLE messages ADD COLUMN wake_retry_at_ms INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -2130,20 +2141,25 @@ func (s *Store) SendMessage(ctx context.Context, namespace, senderSessionID, ses
 	})
 }
 
-const messageColumns = `id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, created_at, delivered_at`
+const messageColumns = `id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, wake, created_at, delivered_at`
 
 func scanMessage(row interface{ Scan(dest ...any) error }) (Message, error) {
 	var m Message
-	var needsOwner int
+	var needsOwner, wake int
 	err := row.Scan(
 		&m.ID, &m.Namespace, &m.SenderSessionID, &m.SessionID, &m.JobID,
-		&m.Kind, &m.Body, &m.AttachmentsDir, &needsOwner, &m.CreatedAt, &m.DeliveredAt,
+		&m.Kind, &m.Body, &m.AttachmentsDir, &needsOwner, &wake, &m.CreatedAt, &m.DeliveredAt,
 	)
 	m.NeedsOwner = needsOwner != 0
+	m.Wake = wake != 0
 	return m, err
 }
 
 func (s *Store) InsertMessage(ctx context.Context, m Message) (Message, error) {
+	return s.insertMessage(ctx, m, wakeClaim{})
+}
+
+func (s *Store) insertMessage(ctx context.Context, m Message, claim wakeClaim) (Message, error) {
 	if m.SessionID == "" {
 		return Message{}, errors.New("receiver session id is required")
 	}
@@ -2171,9 +2187,9 @@ func (s *Store) InsertMessage(ctx context.Context, m Message) (Message, error) {
 		needsOwner = 1
 	}
 	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, created_at, delivered_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.Namespace, m.SenderSessionID, m.SessionID, m.JobID, m.Kind, m.Body, m.AttachmentsDir, needsOwner, m.CreatedAt, m.DeliveredAt,
+		INSERT INTO messages (id, namespace, sender_session_id, session_id, job_id, kind, body, attachments_dir, needs_owner, wake, wake_claim_pid, wake_claim_start, created_at, delivered_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Namespace, m.SenderSessionID, m.SessionID, m.JobID, m.Kind, m.Body, m.AttachmentsDir, needsOwner, m.Wake, claim.pid, claim.startTime, m.CreatedAt, m.DeliveredAt,
 	)
 	if err != nil {
 		return Message{}, err

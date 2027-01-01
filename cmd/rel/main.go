@@ -1708,6 +1708,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 			}
 			envSession := os.Getenv("RELAJO_SESSION")
 			in.JobID = os.Getenv(runner.JobEnvKey)
+			in.MessagingSocket = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET")
 			envRole := os.Getenv("RELAJO_ROLE")
 			detectHeadless := func(store *runner.Store) bool {
 				if envRole != "" || in.AgentID != "" {
@@ -1986,6 +1987,7 @@ func messageCmd(opts *appOpts) *cobra.Command {
 				ThenNotify: thenNotify,
 				NeedsOwner: needsOwner,
 				WakeRunner: runner.ExecResumeRunner{},
+				Logger:     log.New(opts.errOut, "", log.LstdFlags),
 				Now:        time.Now(),
 			})
 			if err != nil {
@@ -1997,9 +1999,8 @@ func messageCmd(opts *appOpts) *cobra.Command {
 			if res.Handoff != nil {
 				fmt.Fprintf(opts.errOut, "handoff=%s\n", res.Handoff.ID)
 			}
-			if res.TargetSession.Harness == runner.HarnessCodex && !res.Remote {
+			if res.TargetSession.Harness == runner.HarnessCodex && !res.Remote && !res.Wake.Delivered {
 				fmt.Fprintln(opts.errOut, "codex has no message delivery yet")
-				return nil
 			}
 			return nil
 		},

@@ -31,3 +31,9 @@ Feature: Session handoffs
     Given a session with an undelivered message that does not need the owner
     When two hooks of that session ask for messages
     Then only the first one receives the message
+
+  Scenario: rel serve wakes a deferred message once the session is idle
+    Given a message sent with wake to a session that is busy
+    When the session becomes idle while rel serve runs
+    Then rel serve wakes the session
+    And the message is delivered

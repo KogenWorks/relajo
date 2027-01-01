@@ -345,7 +345,7 @@ func TestSelectAndExecuteSafeWakeTransport(t *testing.T) {
 			wantSocket:    1,
 		},
 		{
-			name: "bypassPermissions falls back to hook inbox without peer socket",
+			name: "bypassPermissions is resumed instead of written to",
 			sess: runner.Session{
 				ID:             "s-bypass",
 				Harness:        runner.HarnessClaude,
@@ -354,11 +354,11 @@ func TestSelectAndExecuteSafeWakeTransport(t *testing.T) {
 				PeerSocket:     "/tmp/sock",
 				LastActivityAt: now.Unix(),
 			},
-			wantTransport: runner.WakeTransportHookInbox,
-			wantSocket:    0,
+			wantTransport: runner.WakeTransportResume,
+			wantResume:    1,
 		},
 		{
-			name: "bypass alias falls back to hook inbox without peer socket",
+			name: "bypass alias is resumed instead of written to",
 			sess: runner.Session{
 				ID:             "s-bypass-2",
 				Harness:        runner.HarnessClaude,
@@ -367,11 +367,11 @@ func TestSelectAndExecuteSafeWakeTransport(t *testing.T) {
 				PeerSocket:     "/tmp/sock",
 				LastActivityAt: now.Unix(),
 			},
-			wantTransport: runner.WakeTransportHookInbox,
-			wantSocket:    0,
+			wantTransport: runner.WakeTransportResume,
+			wantResume:    1,
 		},
 		{
-			name: "interactive without socket uses hook inbox",
+			name: "interactive without socket is resumed",
 			sess: runner.Session{
 				ID:             "s-nosock",
 				Harness:        runner.HarnessClaude,
@@ -379,7 +379,32 @@ func TestSelectAndExecuteSafeWakeTransport(t *testing.T) {
 				PermissionMode: "standard",
 				LastActivityAt: now.Unix(),
 			},
-			wantTransport: runner.WakeTransportHookInbox,
+			wantTransport: runner.WakeTransportResume,
+			wantResume:    1,
+		},
+		{
+			name: "worker with a socket is written to mid-turn",
+			sess: runner.Session{
+				ID:             "s-worker-sock",
+				Harness:        runner.HarnessClaude,
+				Kind:           runner.KindWorker,
+				RuntimeState:   runner.RuntimeBusy,
+				PeerSocket:     "/tmp/sock",
+				LastActivityAt: now.Unix(),
+			},
+			wantTransport: runner.WakeTransportPeerSocket,
+			wantSocket:    1,
+		},
+		{
+			name: "codex is queued while working",
+			sess: runner.Session{
+				ID:             "s-codex",
+				Harness:        runner.HarnessCodex,
+				State:          runner.StateWorking,
+				LastActivityAt: now.Unix(),
+			},
+			wantTransport: runner.WakeTransportCodexQueue,
+			wantResume:    1,
 		},
 		{
 			name: "non-interactive warm session resumes",

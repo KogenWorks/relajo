@@ -785,7 +785,7 @@ func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any
 	if alias != "" {
 		text += "\nreceiver=" + result.TargetSession.ID + alias
 	}
-	if result.TargetSession.Harness == HarnessCodex && !result.Remote {
+	if result.TargetSession.Harness == HarnessCodex && !result.Remote && !result.Wake.Delivered {
 		text += "\nwarning: codex has no message delivery yet"
 	}
 	if result.Handoff != nil {

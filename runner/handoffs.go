@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -25,7 +26,7 @@ const (
 
 	WakeTransportNativeLive = "native_live"
 	WakeTransportPeerSocket = "peer_socket"
-	WakeTransportHookInbox  = "hook_inbox"
+	WakeTransportCodexQueue = "codex_queue"
 	WakeTransportResume     = "resume"
 	WakeTransportFreshStart = "fresh_start"
 )
@@ -55,6 +56,8 @@ type WakeResult struct {
 	Transport string
 	Delivered bool
 	Reason    string
+
+	failedAttempt bool
 }
 
 type PeerMessageOptions struct {
@@ -73,6 +76,7 @@ type PeerMessageOptions struct {
 	SSHRunner   SSHRunner
 	WakeRunner  ResumeRunner
 	LiveAdapter LiveWakeAdapter
+	Logger      *log.Logger
 	Now         time.Time
 }
 
@@ -95,6 +99,7 @@ type CompleteHandoffOptions struct {
 	SSHRunner   SSHRunner
 	WakeRunner  ResumeRunner
 	LiveAdapter LiveWakeAdapter
+	Logger      *log.Logger
 	Now         time.Time
 }
 
@@ -129,156 +134,6 @@ func BuildNativeLiveCommand(harness, sessionID, payload string) (HarnessCommand,
 		}, nil
 	default:
 		return HarnessCommand{}, fmt.Errorf("harness %q has no native live send", harness)
-	}
-}
-
-func SelectWakeTransport(sess Session, adapter LiveWakeAdapter, cacheExpired bool) string {
-	if cacheExpired {
-		return WakeTransportFreshStart
-	}
-	if sess.Kind == KindInteractive {
-		if adapter != nil && adapter.SupportsNativeLive(sess.Harness) {
-			return WakeTransportNativeLive
-		}
-		if sess.PeerSocket != "" && !IsBypassPermissionMode(sess.PermissionMode) {
-			return WakeTransportPeerSocket
-		}
-		if sess.Harness == HarnessClaude || sess.Harness == HarnessAgy {
-			return WakeTransportHookInbox
-		}
-		return WakeTransportResume
-	}
-	return WakeTransportResume
-}
-
-func WakeSessionWithAdapter(ctx context.Context, store *Store, cfg Config, wr ResumeRunner, adapter LiveWakeAdapter, sess Session, msg Message, now time.Time) (WakeResult, error) {
-	if sess.Harness == HarnessCodex && (adapter == nil || !adapter.SupportsNativeLive(sess.Harness)) {
-		return WakeResult{
-			Transport: WakeTransportHookInbox,
-			Delivered: false,
-			Reason:    "codex has no message delivery yet",
-		}, nil
-	}
-	if wr == nil {
-		wr = ExecResumeRunner{}
-	}
-	gone, _ := SessionCacheGone(sess, now)
-	transport := SelectWakeTransport(sess, adapter, gone)
-	var payload string
-	if transport != WakeTransportHookInbox {
-		injected := msg
-		body, err := injectedMessageBody(store.Path, msg)
-		if err != nil {
-			return WakeResult{Transport: transport}, err
-		}
-		injected.Body = body
-		payload = FormatWakePayload(injected)
-	}
-
-	switch transport {
-	case WakeTransportNativeLive:
-		if err := adapter.SendNativeLive(ctx, sess, payload); err != nil {
-			return WakeResult{Transport: transport}, err
-		}
-		_ = store.IncrementSessionWakeup(ctx, sess.ID)
-		if err := store.MarkMessageDelivered(ctx, msg.ID); err != nil {
-			return WakeResult{Transport: transport, Delivered: true}, err
-		}
-		return WakeResult{Transport: transport, Delivered: true}, nil
-
-	case WakeTransportPeerSocket:
-		if adapter == nil {
-			return WakeResult{
-				Transport: WakeTransportHookInbox,
-				Delivered: false,
-				Reason:    "no peer socket adapter configured",
-			}, nil
-		}
-		if err := adapter.SendPeerSocket(ctx, sess, payload); err != nil {
-			return WakeResult{Transport: transport}, err
-		}
-		_ = store.IncrementSessionWakeup(ctx, sess.ID)
-		if err := store.MarkMessageDelivered(ctx, msg.ID); err != nil {
-			return WakeResult{Transport: transport, Delivered: true}, err
-		}
-		return WakeResult{Transport: transport, Delivered: true}, nil
-
-	case WakeTransportHookInbox:
-		reason := "queued for hook inbox delivery"
-		if IsBypassPermissionMode(sess.PermissionMode) {
-			reason = "bypass permissions session falls back to hook inbox without peer socket"
-		}
-		return WakeResult{
-			Transport: WakeTransportHookInbox,
-			Delivered: false,
-			Reason:    reason,
-		}, nil
-
-	case WakeTransportFreshStart:
-		firstPrompt := sess.FirstPrompt
-		if firstPrompt == "" && sess.Transcript != "" {
-			if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, 0, false); err == nil {
-				firstPrompt = sum.FirstPrompt
-			}
-		}
-		prompt := fmt.Sprintf(
-			"Previous session %s cache expired. Continuing in a fresh session.\nFirst prompt: %s\nDirectory: %s\nOld transcript: %s\nMessage: %s",
-			sess.ID, firstPrompt, sess.Cwd, sess.Transcript, payload,
-		)
-		hc, err := BuildStartCommand(sess.Harness, sess.Model, "", prompt, "", cfg)
-		if err != nil {
-			return WakeResult{Transport: transport}, err
-		}
-		hc.Dir = sess.Cwd
-		if err := wr.RunResume(ctx, hc); err != nil {
-			return WakeResult{Transport: transport}, err
-		}
-		if hc.Session != "" {
-			_ = store.UpsertSession(ctx, Session{
-				ID:          hc.Session,
-				Namespace:   sess.Namespace,
-				Harness:     sess.Harness,
-				Host:        sess.Host,
-				Cwd:         sess.Cwd,
-				Model:       sess.Model,
-				Kind:        sess.Kind,
-				ForkedFrom:  sess.ID,
-				StartedAt:   now.Unix(),
-				FirstPrompt: firstPrompt,
-			})
-			_ = store.SetSessionSupersededBy(ctx, sess.ID, hc.Session)
-		}
-		if err := store.MarkMessageDelivered(ctx, msg.ID); err != nil {
-			return WakeResult{Transport: transport, Delivered: true}, err
-		}
-		return WakeResult{Transport: transport, Delivered: true}, nil
-
-	default:
-		state := sess.State
-		if sess.Transcript != "" {
-			if sum, err := ParseTranscript(sess.Harness, sess.Transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
-				state = sum.State
-			}
-		}
-		if state == StateWorking {
-			return WakeResult{
-				Transport: WakeTransportHookInbox,
-				Delivered: false,
-				Reason:    "session is working",
-			}, nil
-		}
-		hc, err := BuildResumeCommand(cfg, sess, payload, "")
-		if err != nil {
-			return WakeResult{Transport: WakeTransportResume}, err
-		}
-		if err := wr.RunResume(ctx, hc); err != nil {
-			return WakeResult{Transport: WakeTransportResume}, err
-		}
-		_ = store.IncrementSessionWakeup(ctx, sess.ID)
-		if err := store.MarkMessageDelivered(ctx, msg.ID); err != nil {
-			return WakeResult{Transport: WakeTransportResume, Delivered: true}, err
-		}
-		return WakeResult{Transport: WakeTransportResume, Delivered: true}, nil
 	}
 }
 
@@ -668,7 +523,12 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 				}
 			}
 		}
-		msg, err := store.InsertMessage(ctx, Message{
+		wakesNow := wake && !opts.NeedsOwner
+		var claim wakeClaim
+		if wakesNow {
+			claim = ownWakeClaim()
+		}
+		msg, err := store.insertMessage(ctx, Message{
 			ID:              msgID,
 			Namespace:       sess.Namespace,
 			SenderSessionID: opts.Sender,
@@ -678,15 +538,17 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 			Body:            opts.Body,
 			AttachmentsDir:  attachDir,
 			NeedsOwner:      opts.NeedsOwner,
-		})
+			Wake:            wakesNow,
+		}, claim)
 		if err != nil {
 			return PeerMessageResult{}, err
 		}
 		res.Message = msg
 		res.AttachmentsDir = attachDir
 
-		if wake && !opts.NeedsOwner {
-			wakeRes, err := WakeSessionWithAdapter(ctx, store, cfg, opts.WakeRunner, opts.LiveAdapter, sess, msg, now)
+		if wakesNow {
+			waker := newPeerWaker(store, cfg, opts.WakeRunner, opts.LiveAdapter, opts.Logger, now)
+			wakeRes, err := waker.wakeClaimed(ctx, sess, msg, claim)
 			if err != nil {
 				return res, err
 			}
@@ -793,6 +655,7 @@ func sendCompletionEnvelope(ctx context.Context, store *Store, cfg Config, h Han
 		SSHRunner:   via.SSHRunner,
 		WakeRunner:  via.WakeRunner,
 		LiveAdapter: via.LiveAdapter,
+		Logger:      via.Logger,
 		Now:         via.Now,
 	})
 }
@@ -811,6 +674,7 @@ func CompleteAndNotifyHandoff(ctx context.Context, store *Store, cfg Config, opt
 		SSHRunner:   opts.SSHRunner,
 		WakeRunner:  opts.WakeRunner,
 		LiveAdapter: opts.LiveAdapter,
+		Logger:      opts.Logger,
 		Now:         opts.Now,
 	})
 	if err != nil {

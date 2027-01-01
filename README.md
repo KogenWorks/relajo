@@ -95,6 +95,24 @@ Bulky output goes in a file that `artifact:` points to. A message body over 1500
 
 Reply to peers with `relajo_message`. A hook that injects a message with a sender adds a one-line hint saying so. In Claude Code and Antigravity sessions with `rel` hooks, the pre-tool hook also refuses a native `SendMessage` or `send_message` call whose recipient is a Relajo peer that this machine's database knows: an alias, a session id or a job id. This applies in every session role. Child subagents, the caller's own conversation tree and unknown recipients are not refused. Codex has no `rel` hooks, so nothing changes there.
 
+`rel message send --wake`, `relajo_message` with `wake`, and the wakes of handoff replies and completions wake the target through its harness. The sending process tries at once, so no service is needed, and `rel serve` wakes every such message on a local session that is still undelivered and does not need the owner.
+
+- Claude Code with a recorded messaging socket, outside bypass permission mode: one JSON `user` line is written to the socket, also when the session is mid-turn or its cache has expired, and the message counts as delivered once the line is written. The Claude Code hooks of `rel` record the socket (`CLAUDE_CODE_MESSAGING_SOCKET`) and `permission_mode`; `rel sessions add --peer-socket` sets a socket by hand.
+- Claude Code without a recorded socket, with nothing listening on it, or in bypass permission mode: headless resume. A bypass session is never written to.
+- Codex: `codex queue --thread <session id> --message <text> --resume`, whether the session is idle or busy.
+- Antigravity: headless resume with `agy`. When the shared local CLI server (`~/.gemini/antigravity-cli/daemon/cli-server.json`) is running, only a conversation it reports as `RUN_STATE_IDLE` is resumed, and an error or an answer without a run state fails the attempt. Without that server, the hooks decide.
+
+A resume waits until the session is idle: what the hooks recorded decides (a Stop hook means idle, a running turn means busy), otherwise the transcript does. A resume of a session whose cache has expired continues in a fresh session. A busy target gets the outcome `deferred` from the sender, and `rel serve` wakes it once it is idle. After a failed attempt the sending command returns the error, and `rel serve` tries again after 1 second, doubling up to 1 minute, until the message is delivered by any route. Messages stored by an earlier version of `rel` are not woken.
+
+Each attempt writes two lines to the standard error of the process that makes it (`rel message send`, `rel message handoff done`, `rel mcp` or `rel serve`) and is recorded as a `wake_decision` event:
+
+```
+wake attempt message=<id> session=<id> transport=<name>
+wake outcome message=<id> session=<id> transport=<name> result=delivered|deferred|failed reason=<text>
+```
+
+`reason` is left out of a delivered outcome. A poll by `rel serve` that only finds the target busy is not an attempt and logs nothing.
+
 `rel mcp` works out which conversation makes each call and uses it as the sender of `relajo_message`, as the session that `notify-me` notifies, and as the parent session of `relajo_spawn`, where job notifications go. It reads the thread id Codex sends, the conversation id Antigravity sends, or, under Claude Code, the current session of the parent process (which follows `/clear`). A subagent with its own conversation id is the sender under that id; Claude Code subagents are identified as their session. A `RELAJO_SESSION` you set yourself wins over detection. One that only repeats the Claude Code session at server start, or the parent session of the worker's own job, is used only when nothing is detected. A client that gives none of these signals sends as `RELAJO_SESSION`, or with no sender.
 
 The runner that started a job terminates it and marks it failed when it writes no output for 2 hours; `rel serve --hang-timeout 4h` changes that for the jobs the service runs. When `rel serve` starts, a local running job whose process is gone is marked failed at once (an `--idempotent` job is queued again). When `rel serve` is stopped it sends its running jobs SIGTERM, waits up to 5 seconds and then kills their process groups; an interrupted `--idempotent` job is queued again.

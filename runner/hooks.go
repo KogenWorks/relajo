@@ -58,6 +58,8 @@ type HookInput struct {
 	RootConversationID string         `json:"-"`
 	AgentID            string         `json:"agent_id,omitempty"`
 	JobID              string         `json:"-"`
+	PermissionMode     string         `json:"permission_mode,omitempty"`
+	MessagingSocket    string         `json:"-"`
 }
 
 func (in HookInput) ReportedUsage() TokenUsage {
@@ -617,7 +619,7 @@ func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session
 	if !ValidHarness(harness) {
 		harness = HarnessClaude
 	}
-	return Session{
+	sess := Session{
 		ID:            in.EffectiveSessionID(envSession),
 		JobID:         in.JobID,
 		Harness:       harness,
@@ -633,6 +635,15 @@ func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session
 		ContextTokens: in.ContextTokens,
 		RuntimeState:  runtimeState,
 	}
+	if in.isClaudePayload() {
+		sess.PermissionMode = in.PermissionMode
+		sess.PeerSocket = in.MessagingSocket
+	}
+	return sess
+}
+
+func (in HookInput) isClaudePayload() bool {
+	return !in.CamelCase && in.SessionID != "" && (in.Harness == "" || in.Harness == HarnessClaude)
 }
 
 func HandleSessionStart(ctx context.Context, store *Store, in HookInput, envSession string) error {

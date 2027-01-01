@@ -27,6 +27,7 @@ const (
 	DefaultActiveWorkerWindow  = 24 * time.Hour
 	firstUsagePollGrace        = 2 * time.Second
 	maxUnreachableMeterBackoff = time.Hour
+	messageWakeInterval        = 500 * time.Millisecond
 	maxResultBytes             = 4096
 	logPreviewRunes            = 200
 )
@@ -76,6 +77,9 @@ type Server struct {
 	firstUsagePoll      <-chan struct{}
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
+	lastMessageWake     time.Time
+	wakingMu            sync.Mutex
+	waking              map[string]bool
 	lastIdlePingCheck   time.Time
 	lastUsagePoll       time.Time
 	unreachableMeters   map[string]meterBackoff
@@ -365,6 +369,12 @@ func (s *Server) schedule(ctx context.Context, wg *sync.WaitGroup) error {
 	}
 	if err := s.ProcessWakes(ctx); err != nil {
 		return err
+	}
+	if now := s.Store.nowTime(); now.Sub(s.lastMessageWake) >= messageWakeInterval {
+		s.lastMessageWake = now
+		if err := s.ProcessMessageWakes(ctx, wg); err != nil {
+			return err
+		}
 	}
 	if err := s.ProcessIdlePings(ctx); err != nil {
 		return err
@@ -1112,8 +1122,28 @@ func (s *Server) CheckRunningWorkers(ctx context.Context) error {
 }
 
 func WakeSessionForMessage(ctx context.Context, store *Store, cfg Config, wr ResumeRunner, sess Session, msg Message, now time.Time) error {
-	_, err := WakeSessionWithAdapter(ctx, store, cfg, wr, nil, sess, msg, now)
-	return err
+	if sess.Harness == HarnessCodex {
+		return nil
+	}
+	gone, _ := SessionCacheGone(sess, now)
+	leftForHooks := sess.Kind == KindInteractive && (sess.Harness == HarnessClaude || sess.Harness == HarnessAgy)
+	if !gone && leftForHooks {
+		return nil
+	}
+	payload, err := wakePayload(store, msg)
+	if err != nil {
+		return err
+	}
+	if !gone && transcriptSaysWorking(sess, now) {
+		return nil
+	}
+	if wr == nil {
+		wr = ExecResumeRunner{}
+	}
+	if err := launchWake(ctx, store, cfg, wr, sess, payload, headlessTransport(gone), now); err != nil {
+		return err
+	}
+	return store.MarkMessageDelivered(ctx, msg.ID)
 }
 
 type cappedBuffer struct {

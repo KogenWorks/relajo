@@ -1,0 +1,11 @@
+{
+  "None": false,
+  "Path": ".kogen/models/wake-idle-sessions-on-peer-message/model.qnt",
+  "Invariants": [
+    "oneAttemptInFlight",
+    "noAttemptAfterDelivery"
+  ],
+  "Seed": "1",
+  "Samples": "200",
+  "Steps": "10"
+}

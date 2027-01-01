@@ -1,0 +1,13 @@
+{
+  "deferred": "The implementation spans the store schema, hooks, wake transports, rel serve, the CLI and the MCP server, too large to write as a reference within shaping.",
+  "unproven": [
+    {"scenario": "A Claude session is woken over its messaging socket", "needs": "runner/store.go"},
+    {"scenario": "A Claude socket nothing listens on leads to a headless resume", "needs": "runner/store.go"},
+    {"scenario": "A Claude session that bypasses permissions is resumed instead of written to", "needs": "runner/store.go"},
+    {"scenario": "A Codex session is woken through the Codex queue", "needs": "runner/store.go"},
+    {"scenario": "An idle Antigravity conversation is resumed", "needs": "runner/store.go"},
+    {"scenario": "rel serve wakes a session once its turn ends", "needs": "runner/store.go"},
+    {"scenario": "An Antigravity conversation is resumed only in RUN_STATE_IDLE", "needs": "runner/store.go"},
+    {"scenario": "rel serve logs a failed wake and tries again", "needs": "runner/store.go"}
+  ]
+}

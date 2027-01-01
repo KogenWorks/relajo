@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/KogenWorks/relajo/runner"
@@ -35,6 +36,7 @@ func handoffCmd(opts *appOpts) *cobra.Command {
 				Proof:      proof,
 				Pointers:   pointers,
 				WakeRunner: runner.ExecResumeRunner{},
+				Logger:     log.New(opts.errOut, "", log.LstdFlags),
 				Now:        time.Now(),
 			})
 			if err != nil {
