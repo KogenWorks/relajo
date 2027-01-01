@@ -149,6 +149,19 @@ capabilities = ["ollama"]
 
 The fleet commands ask each configured host for its own state, so `rel` there must be a version that has `rel fleet`. Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
 
+### Renaming from relay and `relay.env` transition
+
+The `relajo` repository, Go module (`github.com/KogenWorks/relajo`), default config path (`~/.config/relajo/config.toml`), MCP tools (`relajo_*`), and environment variables (`RELAJO_*`) already use the `relajo` name.
+
+`rel` does not load `relay.env` or `relajo.env`; account environment variables are supplied through `[accounts.<name>.env]` or `env_command` in `~/.config/relajo/config.toml`.
+
+For external callers, scripts, and local coordination configs still referencing `relay.env`:
+
+1. Keep `relay.env` readable (for example, symlink or copy it to `relajo.env`) while running sessions still exist.
+2. Migrate callers to `relajo.env`, `RELAJO_*` environment variables, and `github.com/KogenWorks/relajo`.
+3. Verify no active caller or running session still reads `relay.env`.
+4. Remove `relay.env` once migration is verified.
+
 ## Development
 
 Go 1.27.2 and, for the race detector, a C compiler are required.
