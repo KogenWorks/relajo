@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const usageSourceTimeout = 10 * time.Second
+const usageSourceTimeout = 20 * time.Second
 
 type usageResult struct {
 	index    int
