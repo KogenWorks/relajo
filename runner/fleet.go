@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,7 @@ type FleetQuery struct {
 	Namespace string
 	LocalOnly bool
 	Full      bool
+	Refresh   bool
 }
 
 func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
@@ -157,19 +159,23 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 
 	remoteSessions := map[string]FleetNode{}
 	if !q.LocalOnly {
-		for _, remote := range q.remoteHosts(ctx, localName) {
-			snapshot.Hosts = append(snapshot.Hosts, remote.host)
-			for _, node := range remote.nodes {
-				node.Host = remote.host.Name
-				if node.Kind == fleetKindJob {
-					jobNodes[node.ID] = mergeRemoteJob(jobNodes[node.ID], node)
-				} else {
-					remoteSessions[node.ID] = node
+		if q.Refresh {
+			for _, remote := range q.remoteHosts(ctx, localName) {
+				snapshot.Hosts = append(snapshot.Hosts, remote.host)
+				for _, node := range remote.nodes {
+					node.Host = remote.host.Name
+					if node.Kind == fleetKindJob {
+						jobNodes[node.ID] = mergeRemoteJob(jobNodes[node.ID], node)
+					} else {
+						remoteSessions[node.ID] = node
+					}
 				}
 			}
-		}
-		if err := q.Store.RefreshAliases(ctx); err != nil {
-			return FleetSnapshot{}, err
+			if err := q.Store.RefreshAliases(ctx); err != nil {
+				return FleetSnapshot{}, err
+			}
+		} else {
+			snapshot.Hosts = append(snapshot.Hosts, q.cachedRemoteHosts(ctx, localName, jobs)...)
 		}
 		snapshot.Tiers, err = q.tiers(ctx, now)
 		if err != nil {
@@ -278,11 +284,75 @@ func (q FleetQuery) remoteHosts(ctx context.Context, localName string) []remoteF
 				host.RTTMillis = probed.RTTMillis
 				host.ProbedAt = q.Store.nowUnix()
 				_ = q.Store.SaveHostSnapshot(ctx, fleetHostSnapshot(name, host))
+				for _, capability := range capabilities {
+					if capability.Max != nil {
+						_ = q.Store.AddHostCapability(ctx, name, capability.Name, *capability.Max)
+					}
+				}
 			}
 			out[i] = remoteFleet{host: host, nodes: nodes}
 		})
 	}
 	wg.Wait()
+	return out
+}
+
+func (q FleetQuery) cachedRemoteHosts(ctx context.Context, localName string, jobs []Job) []FleetHost {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(q.Config.Hosts)), func(name string) bool { return name == localName })
+	out := make([]FleetHost, 0, len(names))
+	for _, name := range names {
+		config := q.Config.Hosts[name]
+		host := FleetHost{Name: name, Location: FleetLocationRemote, SSH: config.SSH}
+		snap, err := q.Store.GetHostSnapshot(ctx, name)
+		if err == nil {
+			host.Reachable = true
+			host.OS = snap.OS
+			host.Arch = snap.Arch
+			host.CPUCores = snap.CPUCores
+			host.TotalMemoryBytes = snap.TotalMemoryBytes
+			host.FreeMemoryBytes = snap.FreeMemoryBytes
+			host.FreeDiskBytes = snap.FreeDiskBytes
+			host.LoadAverage = snap.LoadAverage
+			host.ActiveWorkers = snap.ActiveWorkers
+			host.RTTMillis = snap.RTTMillis
+			host.ProbedAt = snap.ProbedAt
+		} else if errors.Is(err, sql.ErrNoRows) {
+			host.Error = "not probed (pass --refresh to probe)"
+		} else {
+			host.Error = singleLinePreview(err.Error(), fleetMaxRecordBytes)
+		}
+		host.Capabilities = q.cachedHostCapabilities(ctx, name, config, jobs, host.Reachable)
+		out = append(out, host)
+	}
+	return out
+}
+
+func (q FleetQuery) cachedHostCapabilities(ctx context.Context, name string, config HostConfig, jobs []Job, hasSnapshot bool) []FleetCapability {
+	running := map[string]int{}
+	for _, job := range jobs {
+		if job.Host == name && job.Status == JobStatusRunning {
+			running[job.Capability]++
+		}
+	}
+	caps := map[string]FleetCapability{}
+	for _, capability := range configuredCapabilities(config) {
+		caps[capability.Name] = capability
+	}
+	if stored, err := q.Store.ListHostCapabilities(ctx, name); err == nil {
+		for _, capability := range stored {
+			limit := capability.MaxConcurrent
+			caps[capability.Name] = FleetCapability{Name: capability.Name, Max: &limit}
+		}
+	}
+	out := make([]FleetCapability, 0, len(caps))
+	for _, capName := range slices.Sorted(maps.Keys(caps)) {
+		capability := caps[capName]
+		if hasSnapshot {
+			used := running[capName]
+			capability.Used = &used
+		}
+		out = append(out, capability)
+	}
 	return out
 }
 

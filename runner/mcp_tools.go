@@ -773,7 +773,7 @@ func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any
 }
 
 func (m *MCPServer) fleet(ctx context.Context, cfg Config, _ map[string]any) (string, error) {
-	snapshot, err := FleetQuery{Store: m.Store, Config: cfg, SSHRunner: m.SSHRunner}.Snapshot(ctx)
+	snapshot, err := FleetQuery{Store: m.Store, Config: cfg, SSHRunner: m.SSHRunner, Refresh: true}.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
