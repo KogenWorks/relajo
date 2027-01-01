@@ -16,16 +16,25 @@ const (
 )
 
 func writeTerminalTitle(out io.Writer, alias, sessionID, harness string) error {
-	file, ok := out.(*os.File)
-	if !ok || !isatty.IsTerminal(file.Fd()) {
+	if !isTerminal(out) {
 		return nil
 	}
 	host, err := os.Hostname()
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(file, terminalTitle(alias, sessionID, harness, host))
+	_, err = io.WriteString(out, terminalTitle(alias, sessionID, harness, host))
 	return err
+}
+
+func isTerminal(stream any) bool {
+	file, ok := stream.(*os.File)
+	return ok && isatty.IsTerminal(file.Fd())
+}
+
+func (o *appOpts) runsOnTerminal() bool {
+	terminalType := os.Getenv("TERM")
+	return terminalType != "" && terminalType != "dumb" && isTerminal(os.Stdin) && isTerminal(o.out)
 }
 
 func terminalTitle(alias, sessionID, harness, host string) string {

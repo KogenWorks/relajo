@@ -31,7 +31,7 @@ func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	return out, true, nil
 }
 
-func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (HarnessCommand, error) {
+func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand, tmuxName string) (HarnessCommand, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
 	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
@@ -39,9 +39,22 @@ func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, se
 		return HarnessCommand{}, err
 	}
 	if !isRemote {
+		if tmuxName == "" {
+			return resume, nil
+		}
+		tmux, installed, err := FindTmux()
+		if err != nil {
+			return HarnessCommand{}, err
+		}
+		if installed {
+			resume.Args = TmuxAttachOrCreateArgs(tmux, tmuxName, resume.Args)
+		}
 		return resume, nil
 	}
 	script := resume.Format()
+	if tmuxName != "" {
+		script = tmuxAttachOrRunScript(tmuxName, resume)
+	}
 	if sess.Cwd != "" {
 		script = "cd " + shellQuote(sess.Cwd) + " && " + script
 	}

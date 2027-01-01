@@ -937,9 +937,6 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 				return opts.fail(sessID, err.Error())
 			}
-			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone {
-				return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago)", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes))
-			}
 			if resumeModel != "" {
 				sess.Model = resumeModel
 			}
@@ -947,8 +944,23 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
+			var tmuxName string
+			if message == "" && opts.runsOnTerminal() {
+				tmuxName = runner.TmuxSessionName(sess.Harness, hc.Session)
+			}
+			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone {
+				var live bool
+				if tmuxName != "" {
+					if live, err = runner.TmuxSessionLive(cmd.Context(), nil, cfg, sess, tmuxName); err != nil {
+						return opts.fail(sessID, err.Error())
+					}
+				}
+				if !live {
+					return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago)", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes))
+				}
+			}
 			if message == "" {
-				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc); err != nil {
+				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc, tmuxName); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
 			}
