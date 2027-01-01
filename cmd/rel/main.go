@@ -662,7 +662,26 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, waitCmd, runCmd)
+	retryCmd := &cobra.Command{
+		Use:   "retry <id>",
+		Short: "Queue a failed job again as a new job",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(args[0], err.Error())
+			}
+			defer store.Close()
+			j, err := runner.RetryJob(cmd.Context(), store, cfg, nil, args[0])
+			if err != nil {
+				return opts.fail(args[0], err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, j.ID)
+			return err
+		},
+	}
+
+	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, waitCmd, runCmd, retryCmd)
 	return jc
 }
 

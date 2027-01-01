@@ -72,6 +72,8 @@ Do not poll workers on a timer. `rel job wait <job id>...` blocks until all list
 
 The runner that started a job terminates it and marks it failed when it writes no output for 2 hours; `rel serve --hang-timeout 4h` changes that for the jobs the service runs. When `rel serve` starts, a local running job whose process is gone is marked failed at once (an `--idempotent` job is queued again). When `rel serve` is stopped it sends its running jobs SIGTERM, waits up to 5 seconds and then kills their process groups; an interrupted `--idempotent` job is queued again.
 
+`rel job retry <job id>` queues a failed job again and prints the new job id. The new job has the same command, working directory, tier, capability and other job settings. Like `rel job add`, it starts no executor of its own, so it runs when `rel serve` picks it up. A job on a remote host is retried on that host.
+
 `--capability` and `--host` send the work to a configured remote host. A capability that neither this machine nor a configured host offers is refused with the registered names. A queued job records why it is waiting, and `rel serve` logs startup, dispatch, waits and job ends to stderr.
 
 ### Several accounts

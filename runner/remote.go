@@ -219,15 +219,27 @@ func DispatchRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig
 	if err != nil {
 		return "", err
 	}
+	return remoteJobID(host, out)
+}
+
+func remoteJobID(host HostConfig, out []byte) (string, error) {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 {
-		return "", fmt.Errorf("host %q returned empty job id", host.Name)
-	}
 	jobID := strings.TrimSpace(lines[len(lines)-1])
 	if jobID == "" {
 		return "", fmt.Errorf("host %q returned empty job id", host.Name)
 	}
 	return jobID, nil
+}
+
+func retryRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, jobID string) (string, error) {
+	if sshRunner == nil {
+		sshRunner = ExecSSHRunner{}
+	}
+	out, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "job", "retry", jobID}, nil)
+	if err != nil {
+		return "", err
+	}
+	return remoteJobID(host, out)
 }
 
 func StopRemoteJob(ctx context.Context, sshRunner SSHRunner, host HostConfig, jobID string) error {

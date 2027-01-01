@@ -82,3 +82,9 @@ Feature: Worker run lifecycle
     When a job or worker asks for it
     Then the request fails naming the registered capabilities
     And no job is queued
+
+  Scenario: A failed job is retried as a new job
+    Given a failed job
+    When it is retried with the job command
+    Then a new job is queued with the same command, working directory, tier and capability
+    And the failed job stays failed
