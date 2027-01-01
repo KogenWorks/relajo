@@ -147,7 +147,6 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 				property["additionalProperties"] = map[string]any{"type": "string"}
 			}
 			if parameter.name == "tier" {
-				property["default"] = TierCheap
 				if names := cfg.TierNames(); len(names) > 0 {
 					property["enum"] = names
 				}
