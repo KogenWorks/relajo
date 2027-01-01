@@ -910,7 +910,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	}
 
 	var message, resumeModel, resumeEffort string
-	var printOnly bool
+	var printOnly, resumeForce bool
 	resumeCmd := &cobra.Command{
 		Use:   "resume <session>",
 		Short: "Resume a session",
@@ -948,7 +948,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if message == "" && opts.runsOnTerminal() {
 				tmuxName = runner.TmuxSessionName(sess.Harness, hc.Session)
 			}
-			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone {
+			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone && !resumeForce {
 				var live bool
 				if tmuxName != "" {
 					if live, err = runner.TmuxSessionLive(cmd.Context(), nil, cfg, sess, tmuxName); err != nil {
@@ -997,6 +997,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	}
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
+	resumeCmd.Flags().BoolVar(&resumeForce, "force", false, "resume even if the session prompt cache expired")
 	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model)")
 	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
