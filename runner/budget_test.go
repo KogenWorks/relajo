@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	mcpInstructionsByteBudget = 800
-	mcpToolsListByteBudget    = 3072
-	mcpSessionsByteBudget     = 16 * 1024
+	mcpInstructionsByteBudget = 450
+	mcpToolsListByteBudget    = 2200
+	mcpDefaultReadByteBudget  = 1500
 )
 
 func oneTierMCPServer(t *testing.T) *MCPServer {
@@ -75,22 +75,66 @@ func TestMCPInstructionsAndToolSchemasStayWithinByteBudgets(t *testing.T) {
 	}
 }
 
-func TestMCPDefaultSessionsListStaysWithinByteBudget(t *testing.T) {
+func seedQueuedJobsWithLongResults(t *testing.T, store *Store, count int) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.AddCapability(ctx, "default", 2); err != nil {
+		t.Fatalf("AddCapability: got %v, want nil", err)
+	}
+	long := strings.Repeat("long result ", 300)
+	for range count {
+		job, err := store.AddJob(ctx, AddJobParams{
+			Namespace:  DefaultNamespace,
+			Capability: "default",
+			Command:    []string{"true"},
+			Cwd:        "/work",
+		})
+		if err != nil {
+			t.Fatalf("AddJob: got %v, want nil", err)
+		}
+		if _, err := store.DB.ExecContext(ctx, `UPDATE jobs SET result = ? WHERE id = ?`, long, job.ID); err != nil {
+			t.Fatalf("set job result: got %v, want nil", err)
+		}
+	}
+}
+
+func TestMCPDefaultReadsStayWithinByteBudget(t *testing.T) {
 	t.Parallel()
 	store := budgetStore(t)
 	seedCatalogSessions(t, store, 100, 1700000000)
 	if _, err := store.DB.Exec(`UPDATE sessions SET first_prompt = ?`, strings.Repeat("long prompt ", 300)); err != nil {
 		t.Fatalf("lengthen prompts: got %v, want nil", err)
 	}
+	seedQueuedJobsWithLongResults(t, store, 100)
 	server := oneTierMCPServer(t)
 	server.Store = store
 
-	result := servedMCPResult(t, server, "tools/call", `{"name":"relajo_sessions","arguments":{}}`)
-	if !bytes.Contains(result, []byte("sess-")) {
-		t.Fatalf("got %s, want seeded sessions", result)
+	cases := []struct {
+		tool  string
+		shows string
+	}{
+		{"relajo_sessions", "of 100 sessions"},
+		{"relajo_status", "of 100 jobs"},
+		{"relajo_fleet", "tiers:"},
 	}
-	if got := len(result); got > mcpSessionsByteBudget {
-		t.Errorf("budget: relajo_sessions got %d bytes, want at most %d", got, mcpSessionsByteBudget)
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			var result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			params := fmt.Sprintf(`{"name":%q,"arguments":{}}`, tc.tool)
+			if err := json.Unmarshal(servedMCPResult(t, server, "tools/call", params), &result); err != nil {
+				t.Fatalf("%s result: got %v, want nil", tc.tool, err)
+			}
+			if len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, tc.shows) {
+				t.Fatalf("got %+v, want one text containing %q", result.Content, tc.shows)
+			}
+			if got := len(result.Content[0].Text); got > mcpDefaultReadByteBudget {
+				t.Errorf("budget: %s got %d bytes, want at most %d", tc.tool, got, mcpDefaultReadByteBudget)
+			}
+		})
 	}
 }
 

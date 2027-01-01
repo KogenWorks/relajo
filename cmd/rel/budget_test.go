@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	sessionsListByteBudget = 16 * 1024
-	jobListByteBudget      = 24 * 1024
+	defaultReadByteBudget = 1500
 )
 
 func TestAllowedPreToolUseHookWritesNothing(t *testing.T) {
@@ -75,8 +74,8 @@ func seedLongSessionsAndJobs(t *testing.T, dbPath string, count int) {
 		if err != nil {
 			t.Fatalf("AddJob: got %v, want nil", err)
 		}
-		if _, err := store.DB.ExecContext(ctx, `UPDATE jobs SET status = ?, result = ? WHERE id = ?`, runner.JobStatusFinished, long, job.ID); err != nil {
-			t.Fatalf("finish job: got %v, want nil", err)
+		if _, err := store.DB.ExecContext(ctx, `UPDATE jobs SET status = ?, result = ? WHERE id = ?`, runner.JobStatusQueued, long, job.ID); err != nil {
+			t.Fatalf("set job result: got %v, want nil", err)
 		}
 	}
 }
@@ -88,19 +87,20 @@ func TestDefaultListsStayWithinByteBudgets(t *testing.T) {
 	cases := []struct {
 		surface string
 		args    []string
-		budget  int
+		shows   string
 	}{
-		{"sessions list", []string{"sessions", "list"}, sessionsListByteBudget},
-		{"job list", []string{"job", "list"}, jobListByteBudget},
+		{"sessions list", []string{"sessions", "list"}, "of 100 "},
+		{"job list", []string{"job", "list"}, "of 100 "},
+		{"fleet", []string{"fleet"}, "tiers:"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.surface, func(t *testing.T) {
 			out, err := runBoundCLI(t, append([]string{"--db", dbPath}, tc.args...)...)
-			if err != nil || !strings.Contains(out, "of 100 ") {
-				t.Fatalf("got error %v and output %q, want a truncated list of 100 records", err, out)
+			if err != nil || !strings.Contains(out, tc.shows) {
+				t.Fatalf("got error %v and output %q, want output containing %q", err, out, tc.shows)
 			}
-			if got := len(out); got > tc.budget {
-				t.Errorf("budget: %s got %d bytes, want at most %d", tc.surface, got, tc.budget)
+			if got := len(out); got > defaultReadByteBudget {
+				t.Errorf("budget: %s got %d bytes, want at most %d", tc.surface, got, defaultReadByteBudget)
 			}
 		})
 	}
