@@ -471,7 +471,7 @@ func (m *MCPServer) wait(ctx context.Context, cfg Config, args map[string]any) (
 		Full:    full,
 	}
 	summary, err := waiter.Run(ctx)
-	if err != nil && !errors.Is(err, ErrJobFailed) && !errors.Is(err, ErrWaitTimedOut) {
+	if err != nil && !errors.Is(err, ErrJobFailed) && !errors.Is(err, ErrWaitTimedOut) && !errors.Is(err, ErrJobUnreachable) {
 		return "", err
 	}
 	return summary, nil
@@ -541,7 +541,7 @@ func (m *MCPServer) status(ctx context.Context, cfg Config, args map[string]any)
 		return "", err
 	}
 	var pollProblem string
-	if job.Host != "" && (job.Status == JobStatusQueued || job.Status == JobStatusRunning) {
+	if job.Host != "" && !jobEnded(job) {
 		if job, pollProblem, err = m.pollRemoteJob(ctx, cfg, job); err != nil {
 			return "", err
 		}
@@ -633,6 +633,7 @@ func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
 
 func (m *MCPServer) refreshRemoteJobs(ctx context.Context, cfg Config, jobs []Job) ([]string, error) {
 	states := map[string]map[string]RemoteJobState{}
+	pollErrs := map[string]error{}
 	var problems []string
 	for i, job := range jobs {
 		if job.Host == "" || jobEnded(job) {
@@ -648,9 +649,17 @@ func (m *MCPServer) refreshRemoteJobs(ctx context.Context, cfg Config, jobs []Jo
 			found, err := PollRemoteHostJobs(ctx, m.SSHRunner, host)
 			if err != nil {
 				problems = append(problems, "remote_poll_error="+err.Error())
-				continue
+				pollErrs[job.Host] = err
 			}
 			states[job.Host] = found
+		}
+		if pollErr := pollErrs[job.Host]; pollErr != nil {
+			held, err := holdUnreachableJob(ctx, m.Store, job, pollErr)
+			if err != nil {
+				return nil, err
+			}
+			jobs[i] = held
+			continue
 		}
 		state, ok := states[job.Host][job.ID]
 		if !ok {
@@ -675,7 +684,8 @@ func (m *MCPServer) pollRemoteJob(ctx context.Context, cfg Config, job Job) (Job
 	}
 	states, err := PollRemoteHostJobs(ctx, m.SSHRunner, host)
 	if err != nil {
-		return job, err.Error(), nil
+		held, holdErr := holdUnreachableJob(ctx, m.Store, job, err)
+		return held, err.Error(), holdErr
 	}
 	state, ok := states[job.ID]
 	if !ok {
@@ -699,8 +709,8 @@ func describeJob(dbPath string, job Job, full bool) (string, error) {
 	if job.ExitCode.Valid {
 		text += fmt.Sprintf(" exit_code=%d", job.ExitCode.Int64)
 	}
-	if job.Status == JobStatusQueued && job.WaitReason != "" {
-		text += fmt.Sprintf(" reason=%q", job.WaitReason)
+	if reason := job.PendingReason(); reason != "" {
+		text += fmt.Sprintf(" reason=%q", reason)
 	}
 	return appendFormattedJobResult(text, dbPath, job, full)
 }

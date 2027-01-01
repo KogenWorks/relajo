@@ -157,6 +157,9 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		if err != nil {
 			return FleetSnapshot{}, err
 		}
+		if q.Refresh && node.Status == JobStatusRunning && probeFailed(hosts, job.Host) {
+			node.Status = JobStatusUnreachable
+		}
 		jobNodes[node.ID] = node
 	}
 
@@ -206,6 +209,12 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		boundFleetNodes(&snapshot, fleetMaxOutputBytes)
 	}
 	return snapshot, nil
+}
+
+func probeFailed(hosts []FleetHost, name string) bool {
+	return slices.ContainsFunc(hosts, func(h FleetHost) bool {
+		return h.Location == FleetLocationRemote && h.Name == name && !h.Reachable
+	})
 }
 
 func (q FleetQuery) Hosts(ctx context.Context) ([]FleetHost, error) {
@@ -507,9 +516,7 @@ func (q FleetQuery) jobNode(ctx context.Context, job Job, localName string, now 
 		SessionID:  sessionID,
 		FinishedAt: job.FinishedAt.Int64,
 	}
-	if job.Status == JobStatusQueued {
-		node.WaitReason = job.WaitReason
-	}
+	node.WaitReason = job.PendingReason()
 	return node, nil
 }
 

@@ -826,6 +826,11 @@ func (s *Server) PollRemoteHosts(ctx context.Context) error {
 		states, err := PollRemoteHostJobs(ctx, s.sshRunner(), hostCfg)
 		if err != nil {
 			s.holdRemoteJobs(ctx, jobs, fmt.Sprintf("host %q is unreachable: %v", hostName, err))
+			for _, j := range jobs {
+				if _, holdErr := holdUnreachableJob(ctx, s.Store, j, err); holdErr != nil {
+					return holdErr
+				}
+			}
 			continue
 		}
 		for _, j := range jobs {

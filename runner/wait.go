@@ -20,8 +20,9 @@ const (
 )
 
 var (
-	ErrJobFailed    = errors.New("job failed")
-	ErrWaitTimedOut = errors.New("wait timed out")
+	ErrJobFailed      = errors.New("job failed")
+	ErrWaitTimedOut   = errors.New("wait timed out")
+	ErrJobUnreachable = errors.New("job unreachable")
 )
 
 type JobWait struct {
@@ -79,6 +80,7 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 			pollRemoteDue = false
 		}
 		var lines, pending []string
+		unreachable := 0
 		for _, job := range jobs {
 			line, err := describeCompactJob(w.Store.Path, job, w.Full)
 			if err != nil {
@@ -88,10 +90,16 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 			if !jobEnded(job) {
 				pending = append(pending, job.ID)
 			}
+			if job.Status == JobStatusUnreachable {
+				unreachable++
+			}
 		}
 		ended := len(jobs) - len(pending)
-		if len(pending) == 0 || (w.Any && ended > 0) {
+		if len(pending) == unreachable || (w.Any && ended > 0) {
 			var runErr error
+			if unreachable > 0 {
+				runErr = ErrJobUnreachable
+			}
 			for _, job := range jobs {
 				if job.Status == JobStatusFailed {
 					runErr = ErrJobFailed
@@ -163,6 +171,13 @@ func jobEnded(job Job) bool {
 	return job.Status == JobStatusFinished || job.Status == JobStatusFailed
 }
 
+func (job Job) PendingReason() string {
+	if job.Status == JobStatusQueued || job.Status == JobStatusUnreachable {
+		return job.WaitReason
+	}
+	return ""
+}
+
 func compactJobHeader(job Job) string {
 	text := fmt.Sprintf("job=%s status=%s", job.ID, job.Status)
 	if job.Tier != "" {
@@ -174,8 +189,8 @@ func compactJobHeader(job Job) string {
 	if job.ExitCode.Valid {
 		text += fmt.Sprintf(" exit_code=%d", job.ExitCode.Int64)
 	}
-	if job.Status == JobStatusQueued && job.WaitReason != "" {
-		text += fmt.Sprintf(" reason=%q", job.WaitReason)
+	if reason := job.PendingReason(); reason != "" {
+		text += fmt.Sprintf(" reason=%q", reason)
 	}
 	return text
 }

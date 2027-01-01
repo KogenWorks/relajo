@@ -101,6 +101,8 @@ The runner that started a job terminates it and marks it failed when it writes n
 
 `rel job retry <job id>` queues a failed job again and prints the new job id. The new job has the same command, working directory, tier, capability and other job settings. Like `rel job add`, it starts no executor of its own, so it runs when `rel serve` picks it up. A job on a remote host is retried on that host.
 
+When a remote host does not answer over SSH, its running jobs show `status=unreachable` with the reason, and queued ones stay queued. `rel job wait` and `relajo_wait` stop waiting once the only jobs still pending are unreachable; `rel job wait` then exits non-zero. An unreachable job is not ended: the next successful poll, by `rel serve` (every minute), `rel job wait`, `rel job list` or `relajo_status` with ids, replaces its status with the one the host reports. SSH connections give up after 10 seconds, and a connected one that stops answering after about 15.
+
 `--capability` and `--host` send the work to a configured remote host. A capability that neither this machine nor a configured host offers is refused with the registered names. A queued job records why it is waiting, and `rel serve` logs startup, dispatch, waits and job ends to stderr.
 
 ### Several accounts

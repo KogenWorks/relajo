@@ -329,8 +329,20 @@ func remoteJobStateChanged(job Job, state RemoteJobState) bool {
 		(state.HasExit && int64(state.ExitCode) != job.ExitCode.Int64)
 }
 
+func holdUnreachableJob(ctx context.Context, store *Store, job Job, pollErr error) (Job, error) {
+	if job.Status != JobStatusRunning {
+		return job, nil
+	}
+	reason := fmt.Sprintf("host %q is unreachable: %v", job.Host, pollErr)
+	if err := store.markRunningJobUnreachable(ctx, job.ID, reason); err != nil {
+		return job, err
+	}
+	return store.GetJob(ctx, job.ID)
+}
+
 func SyncRemoteJobs(ctx context.Context, store *Store, cfg Config, sshRunner SSHRunner, jobs []Job) ([]string, error) {
 	states := map[string]map[string]RemoteJobState{}
+	pollErrs := map[string]error{}
 	var problems []string
 	for i, job := range jobs {
 		if job.Host == "" || jobEnded(job) {
@@ -345,9 +357,17 @@ func SyncRemoteJobs(ctx context.Context, store *Store, cfg Config, sshRunner SSH
 			found, err := PollRemoteHostJobs(ctx, sshRunner, host)
 			if err != nil {
 				problems = append(problems, "remote_poll_error="+err.Error())
-				continue
+				pollErrs[job.Host] = err
 			}
 			states[job.Host] = found
+		}
+		if pollErr := pollErrs[job.Host]; pollErr != nil {
+			held, err := holdUnreachableJob(ctx, store, job, pollErr)
+			if err != nil {
+				return problems, err
+			}
+			jobs[i] = held
+			continue
 		}
 		state, ok := states[job.Host][job.ID]
 		if !ok || !remoteJobStateChanged(job, state) {

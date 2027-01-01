@@ -20,6 +20,9 @@ const (
 	sshControlPersistSeconds = 60
 	sshControlDirPrefix      = "/tmp/rel-ssh-"
 	sshControlDirMode        = 0o700
+	sshConnectTimeoutSeconds = 10
+	sshAliveIntervalSeconds  = 5
+	sshAliveCountMax         = 3
 )
 
 func sshControlDir() (string, error) {
@@ -48,6 +51,9 @@ func sshMultiplexArgs() ([]string, error) {
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=" + filepath.Join(dir, "%C"),
 		"-o", fmt.Sprintf("ControlPersist=%d", sshControlPersistSeconds),
+		"-o", fmt.Sprintf("ConnectTimeout=%d", sshConnectTimeoutSeconds),
+		"-o", fmt.Sprintf("ServerAliveInterval=%d", sshAliveIntervalSeconds),
+		"-o", fmt.Sprintf("ServerAliveCountMax=%d", sshAliveCountMax),
 	}, nil
 }
 

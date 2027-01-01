@@ -94,3 +94,14 @@ Feature: Worker run lifecycle
     When it is retried with the job command
     Then a new job is queued with the same command, working directory, tier and capability
     And the failed job stays failed
+
+  Scenario: A running job on an unreachable host is shown as unreachable
+    Given a running job on a remote host
+    When the host does not answer a poll
+    Then the job is unreachable with a reason naming the host
+    And waiting for it returns without waiting for its end
+
+  Scenario: An unreachable job takes the remote status when the host answers again
+    Given an unreachable job
+    When the host answers a poll
+    Then the job has the status the host reports

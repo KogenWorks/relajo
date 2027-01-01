@@ -12,7 +12,7 @@ module runner {
   var handoff: str -> str
   var completions: str -> int
 
-  val running = JOBS.filter(j => status.get(j) == "running")
+  val running = JOBS.filter(j => status.get(j).in(Set("running", "unreachable")))
 
   def isRunning(j) = status.get(j) == "running"
   def claimable(j) = and { status.get(j) == "queued", running.size() < MAX_CONCURRENT }
@@ -53,8 +53,30 @@ module runner {
   }
 
   action stop(j: str): bool = all {
-    status.get(j).in(Set("queued", "running")),
+    status.get(j).in(Set("queued", "running", "unreachable")),
     end(j, "failed"),
+  }
+
+  action loseHost(j: str): bool = all {
+    isRunning(j),
+    status' = status.set(j, "unreachable"),
+    leaseExpired' = leaseExpired.set(j, false),
+    endings' = endings,
+    wakes' = wakes,
+    handoff' = handoff,
+    completions' = completions,
+  }
+
+  action recoverHost(j: str, reported: str): bool = all {
+    status.get(j) == "unreachable",
+    if (reported.in(TERMINAL)) end(j, reported) else all {
+      status' = status.set(j, reported),
+      leaseExpired' = leaseExpired,
+      endings' = endings,
+      wakes' = wakes,
+      handoff' = handoff,
+      completions' = completions,
+    },
   }
 
   action expireLease(j: str): bool = all {
@@ -117,7 +139,10 @@ module runner {
     nondet j = JOBS.oneOf()
     nondet h = HANDOFFS.oneOf()
     nondet exitCode = Set(0, 1).oneOf()
+    nondet reported = Set("running", "finished", "failed").oneOf()
     any {
+      loseHost(j),
+      recoverHost(j, reported),
       claim(j),
       finish(j, exitCode),
       stop(j),
@@ -174,6 +199,14 @@ module runner {
       .then(expireLease("j2"))
       .then(reap("j2"))
       .expect(and { status.get("j2") == "failed", safety })
+
+  run unreachableJobIsNotEndedUntilTheHostAnswersTest =
+    init
+      .then(claim("j1"))
+      .then(loseHost("j1"))
+      .expect(and { not(wakeable("j1")), endings.get("j1") == 0, safety })
+      .then(recoverHost("j1", "finished"))
+      .expect(and { status.get("j1") == "finished", safety })
 
   run parentIsWokenOnceTest =
     init

@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	JobStatusQueued   = "queued"
-	JobStatusRunning  = "running"
-	JobStatusFinished = "finished"
-	JobStatusFailed   = "failed"
+	JobStatusQueued      = "queued"
+	JobStatusRunning     = "running"
+	JobStatusFinished    = "finished"
+	JobStatusFailed      = "failed"
+	JobStatusUnreachable = "unreachable"
 
 	JobCheckUnchecked = "unchecked"
 	JobCheckPass      = "pass"
@@ -1502,7 +1503,7 @@ func (s *Store) StopJob(ctx context.Context, id string) (Job, error) {
 		s.notifyJobChanged()
 		return s.GetJob(ctx, id)
 	}
-	if j.Status == JobStatusRunning {
+	if j.Status == JobStatusRunning || j.Status == JobStatusUnreachable {
 		if j.PID.Valid || j.PGID.Valid {
 			pid := int(j.PID.Int64)
 			pgid := int(j.PGID.Int64)
@@ -1643,9 +1644,9 @@ func (s *Store) FinishJob(ctx context.Context, id string, exitCode int, result s
 func (s *Store) ListUnfinishedRemoteJobs(ctx context.Context) ([]Job, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT `+jobColumns+` FROM jobs
-		WHERE host != '' AND status IN (?, ?)
+		WHERE host != '' AND status IN (?, ?, ?)
 		ORDER BY created_at ASC, rowid ASC`,
-		JobStatusQueued, JobStatusRunning,
+		JobStatusQueued, JobStatusRunning, JobStatusUnreachable,
 	)
 	if err != nil {
 		return nil, err
@@ -1674,8 +1675,8 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 			res, execErr := s.DB.ExecContext(ctx, `
 				UPDATE jobs
 				SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), finished_at = COALESCE(finished_at, ?), updated_at = ?
-				WHERE id = ? AND status IN (?, ?)`,
-				state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning,
+				WHERE id = ? AND status IN (?, ?, ?)`,
+				state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning, JobStatusUnreachable,
 			)
 			if execErr != nil {
 				return execErr
@@ -1694,11 +1695,33 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 		_, err := s.DB.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), wait_reason = ?, updated_at = ?
-			WHERE id = ? AND status IN (?, ?)`,
-			state.Status, exitCode, state.Result, state.SessionID, state.WaitReason, now, id, JobStatusQueued, JobStatusRunning,
+			WHERE id = ? AND status IN (?, ?, ?)`,
+			state.Status, exitCode, state.Result, state.SessionID, state.WaitReason, now, id, JobStatusQueued, JobStatusRunning, JobStatusUnreachable,
 		)
 		return err
 	})
+}
+
+func (s *Store) markRunningJobUnreachable(ctx context.Context, id, reason string) error {
+	now := s.nowUnix()
+	var updated bool
+	err := s.withSQLiteRetry(ctx, func() error {
+		res, execErr := s.DB.ExecContext(ctx, `
+			UPDATE jobs SET status = ?, wait_reason = ?, updated_at = ?
+			WHERE id = ? AND status = ? AND host != ''`,
+			JobStatusUnreachable, reason, now, id, JobStatusRunning,
+		)
+		if execErr != nil {
+			return execErr
+		}
+		rows, rowsErr := res.RowsAffected()
+		updated = rows > 0
+		return rowsErr
+	})
+	if err == nil && updated {
+		s.notifyJobChanged()
+	}
+	return err
 }
 
 func (s *Store) UpsertHost(ctx context.Context, name string) error {
@@ -1910,9 +1933,9 @@ func (s *Store) CountSessions(ctx context.Context) (int, error) {
 func (s *Store) ListSessionsAwaitingJobs(ctx context.Context) ([]Session, error) {
 	return s.querySessions(ctx, `
 		SELECT `+sessionColumns+` FROM sessions
-		WHERE id IN (SELECT parent_session_id FROM jobs WHERE status IN (?, ?))
+		WHERE id IN (SELECT parent_session_id FROM jobs WHERE status IN (?, ?, ?))
 		ORDER BY created_at ASC, rowid ASC`,
-		JobStatusQueued, JobStatusRunning,
+		JobStatusQueued, JobStatusRunning, JobStatusUnreachable,
 	)
 }
 
@@ -1924,12 +1947,12 @@ func (s *Store) ListActiveChildSessions(ctx context.Context, activeSince time.Ti
 		  AND (
 		    MAX(last_activity_at, last_entry_at, started_at, created_at) >= ?
 		    OR (started_by_rel != 0 AND (pid IS NOT NULL OR exited_at IS NOT NULL))
-		    OR id IN (SELECT session_id FROM jobs WHERE status IN (?, ?))
-		    OR job_id IN (SELECT id FROM jobs WHERE status IN (?, ?))
+		    OR id IN (SELECT session_id FROM jobs WHERE status IN (?, ?, ?))
+		    OR job_id IN (SELECT id FROM jobs WHERE status IN (?, ?, ?))
 		  )
 		ORDER BY created_at ASC, rowid ASC`,
 		StateEnded, activeSince.Unix(),
-		JobStatusQueued, JobStatusRunning, JobStatusQueued, JobStatusRunning,
+		JobStatusQueued, JobStatusRunning, JobStatusUnreachable, JobStatusQueued, JobStatusRunning, JobStatusUnreachable,
 	)
 }
 

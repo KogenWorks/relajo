@@ -498,9 +498,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 						Depth:             j.Depth,
 						WarnDepthExceeded: j.WarnDepthExceeded,
 					}
-					if j.Status == runner.JobStatusQueued && j.WaitReason != "" {
-						entry.WaitReason = j.WaitReason
-					}
+					entry.WaitReason = j.PendingReason()
 					if j.ExitCode.Valid {
 						code := j.ExitCode.Int64
 						entry.ExitCode = &code
@@ -554,8 +552,8 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				if j.Account != "" {
 					msg += " account=" + j.Account
 				}
-				if j.Status == runner.JobStatusQueued && j.WaitReason != "" {
-					msg += fmt.Sprintf(" reason=%q", j.WaitReason)
+				if reason := j.PendingReason(); reason != "" {
+					msg += fmt.Sprintf(" reason=%q", reason)
 				}
 				if j.ExitCode.Valid {
 					msg += fmt.Sprintf(" exit_code=%d", j.ExitCode.Int64)
@@ -704,7 +702,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			}
 			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout, Full: waitFull}
 			summary, err := wait.Run(cmd.Context())
-			if err != nil && !errors.Is(err, runner.ErrJobFailed) && !errors.Is(err, runner.ErrWaitTimedOut) {
+			if err != nil && !errors.Is(err, runner.ErrJobFailed) && !errors.Is(err, runner.ErrWaitTimedOut) && !errors.Is(err, runner.ErrJobUnreachable) {
 				return opts.fail("job", err.Error())
 			}
 			if _, writeErr := fmt.Fprintln(opts.out, summary); writeErr != nil {
