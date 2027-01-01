@@ -46,6 +46,21 @@ Feature: Worker run lifecycle
     When the service is stopped
     Then the job is killed after the drain window and the service exits
 
+  Scenario: A job from a previous boot is fenced when the service starts
+    Given a running local job claimed before the host rebooted
+    When the service starts
+    Then the job is failed, or queued again when idempotent, without signalling any process
+
+  Scenario: Dead working sessions become inactive when the service starts
+    Given a local session marked as working whose process is gone or predates the boot
+    When the service starts
+    Then the session is no longer marked as working
+
+  Scenario: The database write-ahead log is checkpointed when the service starts
+    Given a database with an uncheckpointed write-ahead log
+    When the service starts
+    Then the log is checkpointed and truncated
+
   Scenario: The parent session is woken once per job
     Given an ended job with a known parent session
     When the runner processes wakes twice

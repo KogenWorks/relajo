@@ -718,6 +718,10 @@ func (s *Store) claim(ctx context.Context, id, host string, leaseDuration time.D
 func (s *Store) claimOnce(ctx context.Context, id, host string, leaseDuration time.Duration, account string, routed *Job) (*Job, error) {
 	now := s.nowUnix()
 	leaseExpires := s.nowTime().Add(leaseDuration).Unix()
+	bootID, err := BootSessionID()
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -755,9 +759,9 @@ func (s *Store) claimOnce(ctx context.Context, id, host string, leaseDuration ti
 		return nil, err
 	}
 	res, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = ?, account = ?, wait_reason = '', started_at = ?, lease_expires_at = ?, updated_at = ?
+		UPDATE jobs SET status = ?, account = ?, wait_reason = '', boot_id = ?, started_at = ?, lease_expires_at = ?, updated_at = ?
 		WHERE id = ? AND status = ?`,
-		JobStatusRunning, account, now, leaseExpires, now, j.ID, JobStatusQueued,
+		JobStatusRunning, account, bootID, now, leaseExpires, now, j.ID, JobStatusQueued,
 	)
 	if err != nil {
 		return nil, err

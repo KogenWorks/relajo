@@ -39,7 +39,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 3
+	schemaVersion = 4
 )
 
 type CheckResult struct {
@@ -712,6 +712,7 @@ func ensureJobColumns(db *sql.DB) error {
 		{"cost_usd", `ALTER TABLE jobs ADD COLUMN cost_usd REAL`},
 		{"env_json", `ALTER TABLE jobs ADD COLUMN env_json TEXT NOT NULL DEFAULT '{}'`},
 		{"timeout_ms", `ALTER TABLE jobs ADD COLUMN timeout_ms INTEGER NOT NULL DEFAULT 0`},
+		{"boot_id", `ALTER TABLE jobs ADD COLUMN boot_id TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -1530,6 +1531,10 @@ func (s *Store) StopJob(ctx context.Context, id string) (Job, error) {
 func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (*Job, error) {
 	now := s.nowUnix()
 	leaseExpires := s.nowTime().Add(leaseDuration).Unix()
+	bootID, err := BootSessionID()
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -1558,9 +1563,9 @@ func (s *Store) ClaimNextJob(ctx context.Context, leaseDuration time.Duration) (
 		return nil, err
 	}
 	res, err := tx.ExecContext(ctx, `
-		UPDATE jobs SET status = ?, started_at = ?, lease_expires_at = ?, updated_at = ?
+		UPDATE jobs SET status = ?, boot_id = ?, started_at = ?, lease_expires_at = ?, updated_at = ?
 		WHERE id = ? AND status = ?`,
-		JobStatusRunning, now, leaseExpires, now, j.ID, JobStatusQueued,
+		JobStatusRunning, bootID, now, leaseExpires, now, j.ID, JobStatusQueued,
 	)
 	if err != nil {
 		return nil, err

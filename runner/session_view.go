@@ -47,7 +47,7 @@ func viewTranscript(sess Session, transcript string, now time.Time) SessionView 
 	hasSuccess := false
 	if transcript != "" {
 		if sum, err := ParseTranscript(sess.Harness, transcript, now, sess.StuckClearedCount, sess.State == StateStuck); err == nil {
-			view.State = sum.State
+			view.State = inactiveWhenGone(sess, sum.State)
 			view.LastAction = sum.LastAction
 			if !sum.LastEntryAt.IsZero() {
 				view.LastEntryAt = sum.LastEntryAt.Unix()

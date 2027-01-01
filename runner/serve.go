@@ -259,14 +259,7 @@ func (s *Server) refuseForHeadroom(ctx context.Context, job Job, host, cause, re
 }
 
 func (s *Server) Run(ctx context.Context) error {
-	dead, err := s.Store.ReapDeadLocalJobs(ctx)
-	if err != nil {
-		return err
-	}
-	if dead > 0 {
-		s.logf("reaped %d jobs whose process is no longer running", dead)
-	}
-	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
+	if err := s.recoverAtStartup(ctx); err != nil {
 		return err
 	}
 	var wg sync.WaitGroup
@@ -1083,6 +1076,7 @@ func (s *Server) CheckRunningWorkers(ctx context.Context) error {
 				hasSuccess = sum.HasSuccessfulToolResult
 			}
 		}
+		state = inactiveWhenGone(sess, state)
 		if sess.StartedByRel && SessionProcessExited(sess) {
 			if hasSuccess {
 				state = StateEnded
