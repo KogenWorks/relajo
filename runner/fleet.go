@@ -139,11 +139,11 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	if err != nil {
 		return FleetSnapshot{}, err
 	}
-	local, err := q.localHost(ctx, localName, jobs)
+	hosts, remoteNodes, err := q.hosts(ctx, localName, jobs)
 	if err != nil {
 		return FleetSnapshot{}, err
 	}
-	snapshot := FleetSnapshot{Hosts: []FleetHost{local}}
+	snapshot := FleetSnapshot{Hosts: hosts}
 
 	jobNodes := map[string]FleetNode{}
 	for _, job := range jobs {
@@ -158,24 +158,18 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	}
 
 	remoteSessions := map[string]FleetNode{}
+	for _, node := range remoteNodes {
+		if node.Kind == fleetKindJob {
+			jobNodes[node.ID] = mergeRemoteJob(jobNodes[node.ID], node)
+		} else {
+			remoteSessions[node.ID] = node
+		}
+	}
 	if !q.LocalOnly {
 		if q.Refresh {
-			for _, remote := range q.remoteHosts(ctx, localName) {
-				snapshot.Hosts = append(snapshot.Hosts, remote.host)
-				for _, node := range remote.nodes {
-					node.Host = remote.host.Name
-					if node.Kind == fleetKindJob {
-						jobNodes[node.ID] = mergeRemoteJob(jobNodes[node.ID], node)
-					} else {
-						remoteSessions[node.ID] = node
-					}
-				}
-			}
 			if err := q.Store.RefreshAliases(ctx); err != nil {
 				return FleetSnapshot{}, err
 			}
-		} else {
-			snapshot.Hosts = append(snapshot.Hosts, q.cachedRemoteHosts(ctx, localName, jobs)...)
 		}
 		snapshot.Tiers, err = q.tiers(ctx, now)
 		if err != nil {
@@ -209,6 +203,42 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		boundFleetNodes(&snapshot, fleetMaxOutputBytes)
 	}
 	return snapshot, nil
+}
+
+func (q FleetQuery) Hosts(ctx context.Context) ([]FleetHost, error) {
+	localName, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
+	jobs, err := q.Store.ListJobs(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	hosts, _, err := q.hosts(ctx, localName, jobs)
+	return hosts, err
+}
+
+func (q FleetQuery) hosts(ctx context.Context, localName string, jobs []Job) ([]FleetHost, []FleetNode, error) {
+	local, err := q.localHost(ctx, localName, jobs)
+	if err != nil {
+		return nil, nil, err
+	}
+	hosts := []FleetHost{local}
+	if q.LocalOnly {
+		return hosts, nil, nil
+	}
+	if !q.Refresh {
+		return append(hosts, q.cachedRemoteHosts(ctx, localName, jobs)...), nil, nil
+	}
+	var nodes []FleetNode
+	for _, remote := range q.remoteHosts(ctx, localName) {
+		hosts = append(hosts, remote.host)
+		for _, node := range remote.nodes {
+			node.Host = remote.host.Name
+			nodes = append(nodes, node)
+		}
+	}
+	return hosts, nodes, nil
 }
 
 func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job) (FleetHost, error) {

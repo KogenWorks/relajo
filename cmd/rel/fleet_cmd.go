@@ -21,6 +21,19 @@ func (o *appOpts) fleetSnapshot(cmd *cobra.Command, localOnly, full, refresh boo
 	return runner.FleetQuery{Store: store, Config: cfg, Namespace: namespace, LocalOnly: localOnly, Full: full, Refresh: refresh}.Snapshot(cmd.Context())
 }
 
+func (o *appOpts) fleetHosts(cmd *cobra.Command, refresh bool) ([]runner.FleetHost, error) {
+	cfg, _, store, err := o.openEnv()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	namespace := ""
+	if cmd.Flags().Changed("namespace") {
+		namespace = o.namespace
+	}
+	return runner.FleetQuery{Store: store, Config: cfg, Namespace: namespace, Refresh: refresh}.Hosts(cmd.Context())
+}
+
 func fleetCmd(opts *appOpts) *cobra.Command {
 	var localOnly, asJSON, full, refresh bool
 	cmd := &cobra.Command{
@@ -78,12 +91,12 @@ func hostListCmd(opts *appOpts) *cobra.Command {
 		Short: "List this machine and the configured hosts with their reachability",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := opts.fleetSnapshot(cmd, false, false, refresh)
+			hosts, err := opts.fleetHosts(cmd, refresh)
 			if err != nil {
 				return opts.fail("host", err.Error())
 			}
 			r := opts.report(opts.out)
-			for _, host := range snapshot.Hosts {
+			for _, host := range hosts {
 				names := make([]string, len(host.Capabilities))
 				for i, capability := range host.Capabilities {
 					names[i] = capability.Name
@@ -111,12 +124,12 @@ func capabilityListCmd(opts *appOpts) *cobra.Command {
 		Short: "List capabilities per host with used and maximum slots",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			snapshot, err := opts.fleetSnapshot(cmd, false, false, refresh)
+			hosts, err := opts.fleetHosts(cmd, refresh)
 			if err != nil {
 				return opts.fail("capability", err.Error())
 			}
 			r := opts.report(opts.out)
-			for _, host := range snapshot.Hosts {
+			for _, host := range hosts {
 				if !host.Reachable {
 					r.Warning("host:"+host.Name, fmt.Sprintf("unreachable error=%q", host.Error))
 				}
