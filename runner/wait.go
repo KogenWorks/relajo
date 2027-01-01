@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	waitInitialBackoff  = 250 * time.Millisecond
-	waitMaxBackoff      = 5 * time.Second
-	waitSignalInterval  = 50 * time.Millisecond
-	waitTimeoutMargin   = time.Minute
-	claudeSessionEnvKey = "CLAUDE_CODE_SESSION_ID"
+	waitInitialBackoff     = 250 * time.Millisecond
+	waitMaxBackoff         = 5 * time.Second
+	waitSignalInitialDelay = time.Millisecond
+	waitSignalMaxDelay     = 50 * time.Millisecond
+	waitTimeoutMargin      = time.Minute
+	claudeSessionEnvKey    = "CLAUDE_CODE_SESSION_ID"
 )
 
 var (
@@ -61,8 +62,9 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 	backoff := waitInitialBackoff
 	backoffTimer := time.NewTimer(backoff)
 	defer backoffTimer.Stop()
-	signalTicker := time.NewTicker(waitSignalInterval)
-	defer signalTicker.Stop()
+	signalDelay := waitSignalInitialDelay
+	signalTimer := time.NewTimer(signalDelay)
+	defer signalTimer.Stop()
 	hasWakeFile := w.Store.wakePath() != ""
 	timedOut := false
 	pollRemoteDue := true
@@ -124,7 +126,7 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 		for {
 			var signalCh <-chan time.Time
 			if hasWakeFile {
-				signalCh = signalTicker.C
+				signalCh = signalTimer.C
 			}
 			select {
 			case <-ctx.Done():
@@ -139,6 +141,8 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 				pollRemoteDue = true
 				break waitLoop
 			case <-signalCh:
+				signalDelay = min(signalDelay*2, waitSignalMaxDelay)
+				signalTimer.Reset(signalDelay)
 				if w.Store.readWakeToken() != wakeToken {
 					break waitLoop
 				}
