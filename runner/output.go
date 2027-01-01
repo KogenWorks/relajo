@@ -14,11 +14,12 @@ const (
 	LevelWarning = "warning"
 	LevelNote    = "note"
 
-	DefaultListLimit      = 20
-	JobResultPreviewRunes = 400
-	MaxJobSummaryRunes    = 2500
-	JobAnswerFileName     = "answer.txt"
-	JobErrorFileName      = "error.txt"
+	DefaultListLimit           = 20
+	JobResultPreviewRunes      = 400
+	SessionSnippetPreviewRunes = 200
+	MaxJobSummaryRunes         = 2500
+	JobAnswerFileName          = "answer.txt"
+	JobErrorFileName           = "error.txt"
 )
 
 type Finding struct {

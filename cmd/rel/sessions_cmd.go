@@ -217,9 +217,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					msg += " outcome=" + s.Outcome
 				}
 				if s.Summary != "" {
-					msg += fmt.Sprintf(" summary=%q", s.Summary)
+					msg += " " + formatFindSnippet("summary", s.Summary, findFull)
 				} else if s.FirstPrompt != "" {
-					msg += fmt.Sprintf(" first_prompt=%q", s.FirstPrompt)
+					msg += " " + formatFindSnippet("first_prompt", s.FirstPrompt, findFull)
 				}
 				r.Note(s.ID, msg)
 			}
@@ -547,6 +547,17 @@ func applyListLimit[T any](items []T, limit int, full bool, label string) ([]T, 
 		return items, "", nil
 	}
 	return items[:limit], fmt.Sprintf("showing %d of %d %s; pass --limit %d or --full for more", limit, len(items), label, len(items)), nil
+}
+
+func formatFindSnippet(field, text string, full bool) string {
+	if full {
+		return fmt.Sprintf("%s=%q", field, text)
+	}
+	preview, truncated := runner.TruncateRunes(text, runner.SessionSnippetPreviewRunes)
+	if !truncated {
+		return fmt.Sprintf("%s=%q", field, text)
+	}
+	return fmt.Sprintf("%s=%q %s_truncated=true", field, preview, field)
 }
 
 func ownedRows(rows []runner.CatalogRow, id string) ([]runner.CatalogRow, error) {
