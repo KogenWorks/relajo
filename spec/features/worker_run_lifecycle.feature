@@ -72,6 +72,12 @@ Feature: Worker run lifecycle
     When the service runs with a queued local job
     Then the job is dispatched without waiting for them
 
+  Scenario: A meter that cannot reach the network is retried less often
+    Given a meter command that fails because the network is unreachable
+    When the service polls the meters
+    Then one warning line is logged for the account
+    And the wait before each further retry of that account grows up to a limit
+
   Scenario: A queued job is stopped by its id
     Given a queued job
     When it is stopped with the job command or the stop tool

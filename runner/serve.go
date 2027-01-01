@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -25,6 +26,7 @@ const (
 	DefaultWorkerCheckInterval = time.Minute
 	DefaultActiveWorkerWindow  = 24 * time.Hour
 	firstUsagePollGrace        = 2 * time.Second
+	maxUnreachableMeterBackoff = time.Hour
 	maxResultBytes             = 4096
 	logPreviewRunes            = 200
 )
@@ -73,6 +75,12 @@ type Server struct {
 	lastWorkerCheck     time.Time
 	lastIdlePingCheck   time.Time
 	lastUsagePoll       time.Time
+	unreachableMeters   map[string]meterBackoff
+}
+
+type meterBackoff struct {
+	delay   time.Duration
+	retryAt time.Time
 }
 
 func (s *Server) leaseDuration() time.Duration {
@@ -515,13 +523,36 @@ func (s *Server) PollUsage(ctx context.Context) error {
 	}
 	s.lastUsagePoll = now
 
-	for _, failure := range RefreshUsage(ctx, s.Store, s.Config, s.agyUsageRunner()) {
+	cfg := s.Config
+	cfg.Accounts = maps.Clone(s.Config.Accounts)
+	backingOff := map[string]meterBackoff{}
+	for key, account := range cfg.Accounts {
+		name := cmp.Or(account.Name, key)
+		if backoff, ok := s.unreachableMeters[name]; ok && now.Before(backoff.retryAt) {
+			backingOff[name] = backoff
+			account.Disabled = true
+			cfg.Accounts[key] = account
+		}
+	}
+
+	for _, failure := range RefreshUsage(ctx, s.Store, cfg, s.agyUsageRunner()) {
 		if ctx.Err() != nil {
 			break
 		}
-		s.logf("account %s: usage poll: %v", failure.Account, failure.Err)
+		if !isNetworkUnreachable(failure.Err) {
+			s.logf("account %s: usage poll: %v", failure.Account, failure.Err)
+			continue
+		}
+		delay := min(max(2*s.unreachableMeters[failure.Account].delay, interval), maxUnreachableMeterBackoff)
+		backingOff[failure.Account] = meterBackoff{delay: delay, retryAt: now.Add(delay)}
+		s.logf("account %s: usage poll: warning: network is unreachable, retrying in %s", failure.Account, delay)
 	}
+	s.unreachableMeters = backingOff
 	return nil
+}
+
+func isNetworkUnreachable(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "network is unreachable")
 }
 
 func withEnvVar(env []string, key, val string) []string {
