@@ -905,7 +905,7 @@ type CatalogRow struct {
 }
 
 var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`sk-[A-Za-z0-9_\-]{12,}`),
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}`),
 	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{12,}`),
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{12,}`),
