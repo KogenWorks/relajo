@@ -1162,27 +1162,8 @@ func (s *Store) ListJobs(ctx context.Context, namespace string) ([]Job, error) {
 
 func (s *Store) ReapExpiredLeases(ctx context.Context) (int, error) {
 	now := s.nowUnix()
-	rows, err := s.DB.QueryContext(ctx, `
-		SELECT `+jobColumns+` FROM jobs
-		WHERE status = ? AND host = '' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
-		JobStatusRunning, now,
-	)
+	expired, err := s.runningLocalJobs(ctx, `lease_expires_at IS NOT NULL AND lease_expires_at < ?`, now)
 	if err != nil {
-		return 0, err
-	}
-	var expired []Job
-	for rows.Next() {
-		j, err := scanJob(rows)
-		if err != nil {
-			_ = rows.Close()
-			return 0, err
-		}
-		expired = append(expired, j)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	reaped := 0
@@ -1194,29 +1175,72 @@ func (s *Store) ReapExpiredLeases(ctx context.Context) (int, error) {
 			}
 			_, _ = KillProcessGroup(pgid, int(j.PID.Int64), j.ProcStartTime)
 		}
-		if j.Idempotent {
-			_, err = s.DB.ExecContext(ctx, `
-				UPDATE jobs
-				SET status = ?, pid = NULL, pgid = NULL, proc_start_time = '',
-				    lease_expires_at = NULL, started_at = NULL, updated_at = ?
-				WHERE id = ? AND status = ?`,
-				JobStatusQueued, now, j.ID, JobStatusRunning,
-			)
-		} else {
-			_, err = s.DB.ExecContext(ctx, `
-				UPDATE jobs
-				SET status = ?, result = 'lease expired',
-				    lease_expires_at = NULL, finished_at = ?, updated_at = ?
-				WHERE id = ? AND status = ?`,
-				JobStatusFailed, now, now, j.ID, JobStatusRunning,
-			)
-		}
-		if err != nil {
+		if err := s.releaseLostJob(ctx, j, "lease expired", now); err != nil {
 			return reaped, err
 		}
 		reaped++
 	}
 	return reaped, nil
+}
+
+func (s *Store) ReapDeadLocalJobs(ctx context.Context) (int, error) {
+	now := s.nowUnix()
+	started, err := s.runningLocalJobs(ctx, `pid IS NOT NULL`)
+	if err != nil {
+		return 0, err
+	}
+	reaped := 0
+	for _, j := range started {
+		if !processExited(int(j.PID.Int64), j.ProcStartTime) {
+			continue
+		}
+		if err := s.releaseLostJob(ctx, j, "process was no longer running when the runner started", now); err != nil {
+			return reaped, err
+		}
+		reaped++
+	}
+	return reaped, nil
+}
+
+func (s *Store) runningLocalJobs(ctx context.Context, condition string, args ...any) (jobs []Job, err error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT `+jobColumns+` FROM jobs
+		WHERE status = ? AND host = '' AND `+condition,
+		append([]any{JobStatusRunning}, args...)...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+func (s *Store) releaseLostJob(ctx context.Context, j Job, reason string, now int64) error {
+	if j.Idempotent {
+		_, err := s.DB.ExecContext(ctx, `
+			UPDATE jobs
+			SET status = ?, pid = NULL, pgid = NULL, proc_start_time = '',
+			    lease_expires_at = NULL, started_at = NULL, updated_at = ?
+			WHERE id = ? AND status = ?`,
+			JobStatusQueued, now, j.ID, JobStatusRunning,
+		)
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE jobs
+		SET status = ?, result = ?,
+		    lease_expires_at = NULL, finished_at = ?, updated_at = ?
+		WHERE id = ? AND status = ?`,
+		JobStatusFailed, reason, now, now, j.ID, JobStatusRunning,
+	)
+	return err
 }
 
 func (s *Store) StopJob(ctx context.Context, id string) (Job, error) {

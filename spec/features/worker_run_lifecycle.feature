@@ -31,6 +31,21 @@ Feature: Worker run lifecycle
     When the runner reaps expired leases
     Then the job is failed with the result "lease expired"
 
+  Scenario: A job whose process died is released when the service starts
+    Given a running local job that is not idempotent and whose process is gone
+    When the service starts
+    Then the job is failed without waiting for its lease to expire
+
+  Scenario: A job that stays silent past the hang guard fails
+    Given a running job that writes no output for longer than the hang guard
+    When the runner supervises the job
+    Then its process group is terminated and the job is failed
+
+  Scenario: Stopping the service does not wait for a job that ignores the stop signal
+    Given a running job that ignores the stop signal
+    When the service is stopped
+    Then the job is killed after the drain window and the service exits
+
   Scenario: The parent session is woken once per job
     Given an ended job with a known parent session
     When the runner processes wakes twice

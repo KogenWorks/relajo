@@ -1280,6 +1280,7 @@ func checkCmd(opts *appOpts) *cobra.Command {
 
 func serveCmd(opts *appOpts) *cobra.Command {
 	var leaseStr, pollStr string
+	var hangTimeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the rel job and wake daemon",
@@ -1292,6 +1293,9 @@ func serveCmd(opts *appOpts) *cobra.Command {
 			poll, err := time.ParseDuration(pollStr)
 			if err != nil || poll <= 0 {
 				return opts.fail("serve", fmt.Sprintf("invalid poll duration %q", pollStr))
+			}
+			if hangTimeout <= 0 {
+				return opts.fail("serve", fmt.Sprintf("invalid hang timeout %s: must be positive", hangTimeout))
 			}
 			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
@@ -1318,6 +1322,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 				Config:        cfg,
 				LeaseDuration: lease,
 				PollInterval:  poll,
+				HangTimeout:   hangTimeout,
 				Logger:        log.New(opts.errOut, "rel serve: ", log.LstdFlags),
 			}
 			if err := srv.Run(ctx); err != nil {
@@ -1328,6 +1333,7 @@ func serveCmd(opts *appOpts) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&leaseStr, "lease", "60s", "job lease duration")
 	cmd.Flags().StringVar(&pollStr, "poll", "100ms", "scheduler poll interval")
+	cmd.Flags().DurationVar(&hangTimeout, "hang-timeout", runner.DefaultHangTimeout, "terminate a running job that writes no output for this long")
 	return cmd
 }
 

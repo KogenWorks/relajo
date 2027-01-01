@@ -735,19 +735,18 @@ func SessionProcessExited(sess Session) bool {
 	if sess.ExitedAt.Valid && sess.ExitedAt.Int64 > 0 {
 		return true
 	}
-	if sess.PID.Valid && sess.PID.Int64 > 0 {
-		pid := int(sess.PID.Int64)
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			return true
-		}
-		if sess.ProcStartTime != "" {
-			actual, err := ProcessStartTime(pid)
-			if err != nil || actual != sess.ProcStartTime {
-				return true
-			}
-		}
+	return sess.PID.Valid && sess.PID.Int64 > 0 && processExited(int(sess.PID.Int64), sess.ProcStartTime)
+}
+
+func processExited(pid int, expectedStartTime string) bool {
+	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		return true
 	}
-	return false
+	if expectedStartTime == "" {
+		return false
+	}
+	actual, err := ProcessStartTime(pid)
+	return err != nil || actual != expectedStartTime
 }
 
 func parseTimestamp(v any) time.Time {

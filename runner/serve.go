@@ -57,6 +57,8 @@ type Server struct {
 	RemotePollInterval  time.Duration
 	WorkerCheckInterval time.Duration
 	UsagePollInterval   time.Duration
+	HangTimeout         time.Duration
+	DrainTimeout        time.Duration
 	WakeRunner          ResumeRunner
 	SSHRunner           SSHRunner
 	AgyUsageRunner      AgyUsageRunner
@@ -84,6 +86,20 @@ func (s *Server) pollInterval() time.Duration {
 		return s.PollInterval
 	}
 	return DefaultPollInterval
+}
+
+func (s *Server) hangTimeout() time.Duration {
+	if s.HangTimeout > 0 {
+		return s.HangTimeout
+	}
+	return DefaultHangTimeout
+}
+
+func (s *Server) drainTimeout() time.Duration {
+	if s.DrainTimeout > 0 {
+		return s.DrainTimeout
+	}
+	return DefaultDrainTimeout
 }
 
 func (s *Server) remotePollInterval() time.Duration {
@@ -231,11 +247,20 @@ func (s *Server) refuseForHeadroom(ctx context.Context, job Job, host, cause, re
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	dead, err := s.Store.ReapDeadLocalJobs(ctx)
+	if err != nil {
+		return err
+	}
+	if dead > 0 {
+		s.logf("reaped %d jobs whose process is no longer running", dead)
+	}
 	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
 		return err
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	ctx, stopJobs := context.WithCancel(ctx)
+	defer stopJobs()
 
 	s.logf("started host=%s poll=%s", s.localHost(), s.pollInterval())
 
@@ -266,7 +291,13 @@ func (s *Server) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.pollInterval())
 	defer ticker.Stop()
 
-	if err := s.schedule(ctx, &wg); err != nil {
+	scheduleUntilStopped := func() error {
+		if err := s.schedule(ctx, &wg); err != nil && ctx.Err() == nil {
+			return err
+		}
+		return nil
+	}
+	if err := scheduleUntilStopped(); err != nil {
 		return err
 	}
 	for {
@@ -276,7 +307,7 @@ func (s *Server) Run(ctx context.Context) error {
 		case err := <-pollFailed:
 			return err
 		case <-ticker.C:
-			if err := s.schedule(ctx, &wg); err != nil {
+			if err := scheduleUntilStopped(); err != nil {
 				return err
 			}
 		}
@@ -507,8 +538,9 @@ func (s *Server) accountForName(name string) (AccountConfig, bool) {
 }
 
 func (s *Server) runJob(ctx context.Context, j Job) {
+	recordCtx := context.WithoutCancel(ctx)
 	if len(j.Command) == 0 {
-		s.finishJob(ctx, j.ID, 1, "empty command")
+		s.finishJob(recordCtx, j.ID, 1, "empty command")
 		return
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
@@ -541,19 +573,20 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 		store:     s.Store,
 		inner:     &output,
 	}
-	cmd.Stdout = rateWriter
-	cmd.Stderr = &output
+	clock := newOutputClock()
+	cmd.Stdout = clock.watch(rateWriter)
+	cmd.Stderr = clock.watch(&output)
 
 	if err := cmd.Start(); err != nil {
-		s.finishJob(ctx, j.ID, 127, err.Error())
+		s.finishJob(recordCtx, j.ID, 127, err.Error())
 		return
 	}
 
 	pid := cmd.Process.Pid
 	pgid := pid
 	startTime, _ := ProcessStartTime(pid)
-	_ = s.Store.RecordJobProcess(ctx, j.ID, pid, pgid, startTime)
-	if cur, err := s.Store.GetJob(ctx, j.ID); err == nil && cur.Status == JobStatusFailed && cur.Result == "stopped" {
+	_ = s.Store.RecordJobProcess(recordCtx, j.ID, pid, pgid, startTime)
+	if cur, err := s.Store.GetJob(recordCtx, j.ID); err == nil && cur.Status == JobStatusFailed && cur.Result == "stopped" {
 		_, _ = KillProcessGroup(pgid, pid, startTime)
 	}
 
@@ -576,45 +609,60 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 			select {
 			case <-hbStop:
 				return
-			case <-ctx.Done():
-				return
 			case <-t.C:
-				_ = s.Store.RenewJobLease(ctx, j.ID, lease)
+				_ = s.Store.RenewJobLease(recordCtx, j.ID, lease)
 			}
 		}
 	}()
 
-	err := cmd.Wait()
-	if rateWriter != nil {
-		rateWriter.Flush()
-	}
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	exit := s.superviseJob(ctx, pgid, waited, clock)
 	close(hbStop)
 	<-hbDone
 
+	finalAnswer, sawEvent := "", false
+	if !exit.abandoned {
+		rateWriter.Flush()
+		finalAnswer, sawEvent = strings.TrimSpace(rateWriter.finalAnswer), rateWriter.sawEvent
+	}
+
 	exitCode := 0
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else {
-			exitCode = 1
-		}
+	var exitErr *exec.ExitError
+	switch {
+	case exit.abandoned:
+		exitCode = forcedStopExitCode
+	case errors.As(exit.err, &exitErr):
+		exitCode = exitErr.ExitCode()
+	case exit.err != nil:
+		exitCode = 1
 	}
 	result := strings.TrimSpace(output.String())
-	if answer := strings.TrimSpace(rateWriter.finalAnswer); answer != "" {
+	if finalAnswer != "" {
 		if exitCode == 0 {
-			result = answer
+			result = finalAnswer
 		} else {
-			result = strings.TrimSpace(answer + "\n" + result)
+			result = strings.TrimSpace(finalAnswer + "\n" + result)
 		}
 	}
-	if result == "" && err != nil && exitCode != 0 {
-		result = err.Error()
+	if result == "" && exit.err != nil && exitCode != 0 {
+		result = exit.err.Error()
 	}
-	if result == "" && rateWriter.sawEvent {
+	if result == "" && sawEvent {
 		result = "no final answer found in worker output"
 	}
-	s.finishJob(ctx, j.ID, exitCode, result)
+	switch {
+	case exit.ending == endedByHangGuard:
+		exitCode = hangGuardExitCode
+		result = strings.TrimSpace(fmt.Sprintf("terminated by the hang guard after %s without output\n%s", s.hangTimeout(), result))
+	case exit.ending == endedByShutdown && exitCode != 0:
+		if j.Idempotent {
+			s.logf("job %s interrupted by runner shutdown; it will be queued again", j.ID)
+			return
+		}
+		result = strings.TrimSpace("stopped by runner shutdown\n" + result)
+	}
+	s.finishJob(recordCtx, j.ID, exitCode, result)
 	_ = s.ProcessWakes(ctx)
 }
 

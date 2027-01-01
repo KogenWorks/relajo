@@ -12,7 +12,7 @@ It needs Node, `@cucumber/gherkin` and Quint. It takes them from `KOGEN_NODE`, `
 
 The files in `features/` describe behaviour the code under `runner/` already has. They are parsed, not executed.
 
-- `worker_run_lifecycle.feature`: claiming, ending, stopping and reaping jobs, and waking the parent session.
+- `worker_run_lifecycle.feature`: claiming, ending, stopping and reaping jobs, the hang guard and shutdown drain, and waking the parent session.
 - `session_handoffs.feature`: handoffs, continuation sessions and hook delivery of messages.
 - `guardrail_events.feature`: denied and overridden commands, output spooling and stuck workers, with the events they record.
 
