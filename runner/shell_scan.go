@@ -129,18 +129,35 @@ func unwrappedCommands(cmd string) [][]string {
 }
 
 func unwrapWords(words []string) [][]string {
+	words = stripShellWrappers(words)
+	if len(words) == 0 {
+		return nil
+	}
+	if script, ok := shellCommandScript(words); ok {
+		return unwrappedCommands(script)
+	}
+	return [][]string{words}
+}
+
+func shellCommandScript(words []string) (string, bool) {
+	switch filepath.Base(words[0]) {
+	case "sh", "bash", "zsh":
+		for i := 1; i+1 < len(words); i++ {
+			if strings.HasPrefix(words[i], "-") && strings.HasSuffix(words[i], "c") {
+				return words[i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func stripShellWrappers(words []string) []string {
 	words = skipEnvAssignments(words)
 	if len(words) == 0 {
 		return nil
 	}
 	base := filepath.Base(words[0])
 	switch base {
-	case "sh", "bash", "zsh":
-		for i := 1; i+1 < len(words); i++ {
-			if strings.HasPrefix(words[i], "-") && strings.HasSuffix(words[i], "c") {
-				return unwrappedCommands(words[i+1])
-			}
-		}
 	case "env", "nohup", "nice", "exec", "command", "time", "setsid", "timeout", "stdbuf", "xargs", "do", "then", "else", "if", "while", "until", "!", "{":
 		rest := words[1:]
 		for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
@@ -153,7 +170,7 @@ func unwrapWords(words []string) [][]string {
 		if base == "timeout" && len(rest) > 0 {
 			rest = rest[1:]
 		}
-		return unwrapWords(rest)
+		return stripShellWrappers(rest)
 	}
-	return [][]string{words}
+	return words
 }

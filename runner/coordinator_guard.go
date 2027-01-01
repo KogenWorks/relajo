@@ -89,7 +89,7 @@ func coordinatorHardBlock(cmd string) (string, string, bool) {
 			return GuardRuleLocalDestructive, fmt.Sprintf("refused: destructive repository command (%s) requires an explicit owner override", name), true
 		}
 		if name, ok := coordinatorAgentLaunch(words); ok {
-			return GuardRuleSpawnAgentDirect, fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", name), true
+			return GuardRuleSpawnAgentDirect, agentLaunchRefusal(name), true
 		}
 		if rule, reason, ok := CommandIsLongWorkerSleepOrPoll(joined, DefaultLongSleepThreshold); ok {
 			return rule, reason, true

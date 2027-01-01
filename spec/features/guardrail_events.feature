@@ -53,8 +53,19 @@ Feature: Guardrail events
   Scenario: An orchestrator cannot use native subagent tools
     Given a session opened in orchestrator mode
     When it calls a native subagent tool
-    Then the call is denied with a pointer to "relajo_spawn"
+    Then the call is denied with a pointer to "relajo_spawn" and "relajo_wait"
     And a "guard_denial" event is recorded
+
+  Scenario Outline: An orchestrator cannot bypass spawn and wait in the shell
+    Given a session opened in orchestrator mode
+    When it runs "<command>"
+    Then the command is denied with a pointer to "relajo_spawn" and "relajo_wait"
+    And a "guard_denial" event is recorded
+
+    Examples:
+      | command                          |
+      | claude -p x                      |
+      | while sleep 5; do make t; done   |
 
   Scenario: A direct session is not blocked
     Given a session opened in direct mode

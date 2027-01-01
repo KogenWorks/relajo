@@ -28,6 +28,9 @@ const (
 	HookSessionEnd       = "session-end"
 	relNamedHook         = "relajo"
 	peerReplyHint        = "Reply to a peer with relajo_message, not a native send tool."
+	agySubagentTool      = "invoke_subagent"
+	agyShellTool         = "run_command"
+	relajoRedirect       = "use " + toolSpawn + " to delegate and " + toolWait + " to wait"
 )
 
 type HookInput struct {
@@ -158,7 +161,7 @@ func claudeHookSpecs() []hookSpec {
 
 func agyHookSpecs() []hookSpec {
 	return []hookSpec{
-		{"PreToolUse", agySendTool, HookPreToolUse},
+		{"PreToolUse", agySendTool + "|" + agySubagentTool + "|" + agyShellTool, HookPreToolUse},
 		{"PreInvocation", "", HookPreInvocation},
 		{"Stop", "", HookStop},
 	}
@@ -416,12 +419,24 @@ func HandlePreToolUse(in HookInput, role string) ([]byte, error) {
 }
 
 func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, role, namespace string) ([]byte, error) {
+	refusal, err := preToolUseRefusal(ctx, store, in, role, namespace)
+	if err != nil {
+		return nil, err
+	}
+	return answerPreToolUse(in, refusal)
+}
+
+func preToolUseRefusal(ctx context.Context, store *Store, in HookInput, role, namespace string) (string, error) {
 	deniedSubagent := role == RoleOrchestrator && isNativeSubagentTool(in.ToolName)
 	shellCall := in.ToolName == "" || in.ToolName == "Bash"
 	cmd, _ := in.ToolInput["command"].(string)
+	if role == RoleOrchestrator && in.CamelCase && in.ToolName == agyShellTool {
+		shellCall = true
+		cmd, _ = in.ToolInput["CommandLine"].(string)
+	}
 	recipient, nativeSend := nativeSendRecipient(in)
 	if !nativeSend && (role == RoleDirect || (!deniedSubagent && (!shellCall || cmd == ""))) {
-		return nil, nil
+		return "", nil
 	}
 	if namespace == "" {
 		namespace = DefaultNamespace
@@ -455,17 +470,17 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 	if nativeSend {
 		refusal, err := nativeSendRefusal(ctx, store, in, recipient)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		if refusal != "" {
 			logGuardEvent(EventGuardDenial, GuardRuleNativePeerSend, refusal, map[string]any{"tool_name": in.ToolName, "recipient": recipient})
 		}
-		return answerNativeSend(in, refusal)
+		return refusal, nil
 	}
 	if deniedSubagent {
-		reason := fmt.Sprintf("refused: native subagent tool %s is not allowed in orchestrator mode; use relajo_spawn instead", in.ToolName)
+		reason := fmt.Sprintf("refused: native subagent tool %s is not allowed in orchestrator mode; %s", in.ToolName, relajoRedirect)
 		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, map[string]any{"tool_name": in.ToolName})
-		return denyPreToolUse(reason)
+		return reason, nil
 	}
 	coordinates := role == RoleCoordinator || role == RoleOrchestrator
 	rule, reason, destructive := CommandIsDestructiveRepo(cmd)
@@ -473,7 +488,7 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 		if hardRule, hardReason, blocked := coordinatorHardBlock(cmd); blocked {
 			if hardRule == GuardRuleSpawnAgentDirect || hardRule == GuardRuleWorkerSleepLoop {
 				logGuardEvent(EventGuardDenial, hardRule, hardReason, nil)
-				return denyPreToolUse(hardReason)
+				return hardReason, nil
 			}
 			rule, reason, destructive = hardRule, hardReason, true
 		}
@@ -487,35 +502,39 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 				})
 			} else {
 				logGuardEvent(EventGuardDenial, rule, reason, nil)
-				return denyPreToolUse(reason)
+				return reason, nil
 			}
 		} else {
-			return denyPreToolUse(reason)
+			return reason, nil
 		}
 	}
 	if rule, reason, badSleep := CommandIsLongWorkerSleepOrPoll(cmd, DefaultLongSleepThreshold); badSleep {
 		logGuardEvent(EventGuardDenial, rule, reason, nil)
-		return denyPreToolUse(reason)
+		return reason, nil
 	}
 	if match, spawns := CommandSpawnsAgent(cmd); spawns {
-		reason := fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; use relajo_spawn instead", match)
+		reason := agentLaunchRefusal(match)
 		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, nil)
-		return denyPreToolUse(reason)
+		return reason, nil
 	}
 	if coordinates && !strings.Contains(cmd, "# direct") && !coordinatorRoutineCommand(cmd) {
 		reason := "refused: coordinator shell command requires # direct tag or delegate via relajo_spawn"
 		logGuardEvent(EventGuardDenial, GuardRuleCoordinatorDirect, reason, nil)
-		return denyPreToolUse(reason)
+		return reason, nil
 	}
-	return nil, nil
+	return "", nil
 }
 
 func isNativeSubagentTool(name string) bool {
 	switch name {
-	case "Agent", "Task", "spawn_agent", "invoke_subagent":
+	case "Agent", "Task", "spawn_agent", agySubagentTool:
 		return true
 	}
 	return false
+}
+
+func agentLaunchRefusal(agent string) string {
+	return fmt.Sprintf("refused: starting another agent (%s) directly is not allowed; %s", agent, relajoRedirect)
 }
 
 func denyPreToolUse(reason string) ([]byte, error) {

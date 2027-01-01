@@ -118,20 +118,10 @@ func CommandIsLongWorkerSleepOrPoll(cmd string, threshold time.Duration) (string
 	if threshold <= 0 {
 		threshold = DefaultLongSleepThreshold
 	}
-	segs := splitShellSegments(cmd)
-	inLoop := false
-	hasSleepInLoop := false
-	for _, seg := range segs {
+	for _, seg := range splitShellSegments(cmd) {
 		words := skipEnvAssignments(splitShellWords(seg))
 		if len(words) == 0 {
 			continue
-		}
-		first := words[0]
-		if first == "while" || first == "until" || first == "for" {
-			inLoop = true
-		}
-		if first == "done" {
-			inLoop = false
 		}
 		for i, w := range words {
 			if w == "sleep" || filepath.Base(w) == "sleep" {
@@ -139,21 +129,58 @@ func CommandIsLongWorkerSleepOrPoll(cmd string, threshold time.Duration) (string
 				if !isCmdPos {
 					continue
 				}
-				if inLoop {
-					hasSleepInLoop = true
-				}
 				if i+1 < len(words) {
 					if dur, ok := ParseSleepDuration(words[i+1]); ok && dur >= threshold {
-						return GuardRuleWorkerSleepLoop, fmt.Sprintf("refused: long sleep (%s) is not allowed", words[i+1]), true
+						return GuardRuleWorkerSleepLoop, fmt.Sprintf("refused: long sleep (%s) is not allowed; %s", words[i+1], relajoRedirect), true
 					}
 				}
 			}
 		}
 	}
-	if hasSleepInLoop {
-		return GuardRuleWorkerSleepLoop, "refused: polling loop with sleep is not allowed", true
+	if sleepsInLoop(cmd, 0) {
+		return GuardRuleWorkerSleepLoop, "refused: polling loop with sleep is not allowed; " + relajoRedirect, true
 	}
 	return "", "", false
+}
+
+func sleepsInLoop(script string, depth int) bool {
+	for _, words := range scanShell(script).segments {
+		words = skipEnvAssignments(words)
+		if len(words) == 0 {
+			continue
+		}
+		if words[0] == "done" {
+			depth--
+			continue
+		}
+		if opensLoop(words) {
+			depth++
+		}
+		command := stripShellWrappers(words)
+		if len(command) == 0 {
+			continue
+		}
+		if depth > 0 && filepath.Base(command[0]) == "sleep" {
+			return true
+		}
+		if inner, ok := shellCommandScript(command); ok && sleepsInLoop(inner, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+func opensLoop(words []string) bool {
+	for _, word := range words {
+		switch word {
+		case "while", "until", "for":
+			return true
+		case "do", "then", "else", "if", "!", "{", "time":
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func ParseSleepDuration(arg string) (time.Duration, bool) {

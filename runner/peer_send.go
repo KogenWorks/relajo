@@ -59,7 +59,7 @@ func nativeSendRefusal(ctx context.Context, store *Store, in HookInput, recipien
 	return fmt.Sprintf("refused: %s to %q targets a Relajo peer; use relajo_message with target %q instead", in.ToolName, recipient, recipient), nil
 }
 
-func answerNativeSend(in HookInput, refusal string) ([]byte, error) {
+func answerPreToolUse(in HookInput, refusal string) ([]byte, error) {
 	if !in.CamelCase {
 		if refusal == "" {
 			return nil, nil
