@@ -15,6 +15,7 @@ import (
 const (
 	toolSpawn            = "relajo_spawn"
 	toolStatus           = "relajo_status"
+	toolWait             = "relajo_wait"
 	toolStop             = "relajo_stop"
 	toolMessage          = "relajo_message"
 	toolSessions         = "relajo_sessions"
@@ -71,6 +72,18 @@ func (m *MCPServer) tools() []mcpTool {
 				{name: "full", kind: "boolean", description: "Return full untruncated job result inline"},
 			},
 			call: m.status,
+		},
+		{
+			name:        toolWait,
+			description: "Wait for one or more worker jobs to finish and return their compact status and final answers. Exempt from the default tool timeout so it can wait up to the requested timeout duration. Returns a clean timeout summary with still-pending jobs if the wait expires before completion.",
+			parameters: []toolParameter{
+				{name: "id", kind: "string", description: "Job id returned by relajo_spawn"},
+				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn"},
+				{name: "timeout", kind: "string", description: "Maximum wait duration such as 45s or 500ms (default: caller provider cache window minus 1 minute)"},
+				{name: "any", kind: "boolean", description: "Return when any listed job ends instead of all"},
+				{name: "full", kind: "boolean", description: "Return full untruncated job results inline"},
+			},
+			call: m.wait,
 		},
 		{
 			name: toolStop,
@@ -315,6 +328,50 @@ func (m *MCPServer) dbPath() string {
 		return m.Store.Path
 	}
 	return ""
+}
+
+func (m *MCPServer) wait(ctx context.Context, args map[string]any) (string, error) {
+	var wanted []string
+	if id := stringArgument(args, "id"); id != "" {
+		wanted = append(wanted, id)
+	}
+	if ids, ok := args["ids"].([]any); ok {
+		for _, item := range ids {
+			text, _ := item.(string)
+			wanted = append(wanted, strings.TrimSpace(text))
+		}
+	}
+	if len(wanted) == 0 {
+		return "", errors.New("missing required argument: id or ids")
+	}
+	var timeout time.Duration
+	var err error
+	if raw := stringArgument(args, "timeout"); raw != "" {
+		timeout, err = time.ParseDuration(raw)
+		if err != nil {
+			return "", fmt.Errorf("invalid timeout %q: %w", raw, err)
+		}
+		if timeout < 0 {
+			return "", fmt.Errorf("invalid timeout %s: must not be negative", timeout)
+		}
+	} else if timeout, err = DefaultWaitTimeout(ctx, m.Store, m.Config, m.lookupEnv); err != nil {
+		return "", err
+	}
+	anyDone, _ := args["any"].(bool)
+	full, _ := args["full"].(bool)
+	waiter := JobWait{
+		Store:   m.Store,
+		Config:  m.Config,
+		IDs:     wanted,
+		Any:     anyDone,
+		Timeout: timeout,
+		Full:    full,
+	}
+	summary, err := waiter.Run(ctx)
+	if err != nil && !errors.Is(err, ErrJobFailed) && !errors.Is(err, ErrWaitTimedOut) {
+		return "", err
+	}
+	return summary, nil
 }
 
 func (m *MCPServer) stop(ctx context.Context, args map[string]any) (string, error) {

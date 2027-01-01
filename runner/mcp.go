@@ -33,6 +33,16 @@ type MCPServer struct {
 	ToolTimeout time.Duration
 }
 
+func (m *MCPServer) callTimeout(req rpcRequest) (time.Duration, bool) {
+	var params struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req.Params, &params); err == nil && params.Name == toolWait {
+		return 0, false
+	}
+	return m.toolTimeout(), true
+}
+
 func (m *MCPServer) toolTimeout() time.Duration {
 	if m.ToolTimeout > 0 {
 		return m.ToolTimeout
@@ -119,9 +129,13 @@ func (m *MCPServer) Serve(ctx context.Context, in io.Reader, out io.Writer) erro
 			wg.Add(1)
 			go func(r rpcRequest) {
 				defer wg.Done()
-				timeout := m.toolTimeout()
-				callCtx, cancel := context.WithTimeout(ctx, timeout)
-				defer cancel()
+				timeout, hasTimeout := m.callTimeout(r)
+				callCtx := ctx
+				if hasTimeout {
+					var cancel context.CancelFunc
+					callCtx, cancel = context.WithTimeout(ctx, timeout)
+					defer cancel()
+				}
 				_ = writeResponse(m.handleToolCall(callCtx, r, timeout))
 			}(req)
 			continue
