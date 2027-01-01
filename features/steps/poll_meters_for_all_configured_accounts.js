@@ -158,7 +158,7 @@ When('the stored readings are cleared', function () {
 });
 
 When('the meter list is inspected', function () {
-  this.polled.meters = rel(this.polled, ['meter', 'list']);
+  this.polled.meters = rel(this.polled, ['meter', 'list', '--refresh']);
 });
 
 function meterLine(state, name, fragment) {

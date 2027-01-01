@@ -1754,65 +1754,7 @@ func meterCmd(opts *appOpts) *cobra.Command {
 		Use:   "meter",
 		Short: "Inspect account usage meters",
 	}
-
-	listCmd := &cobra.Command{
-		Use:   "list",
-		Short: "List usage readings per account and window",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, _, store, err := opts.openEnv()
-			if err != nil {
-				return opts.fail("meter", err.Error())
-			}
-			defer store.Close()
-			r := opts.report(opts.out)
-			for _, failure := range runner.RefreshUsage(cmd.Context(), store, cfg, runner.ExecAgyUsageRunner{}) {
-				r.Warning(failure.Account, fmt.Sprintf("usage poll: %v", failure.Err))
-			}
-			readings, err := store.ListUsageReadings(cmd.Context())
-			if err != nil {
-				return opts.fail("meter", err.Error())
-			}
-			byAccount := map[string][]runner.UsageReading{}
-			for _, rd := range readings {
-				byAccount[rd.Account] = append(byAccount[rd.Account], rd)
-			}
-			now := time.Now()
-			for _, acct := range runner.OrderedAccounts(cfg, "") {
-				acctReadings := byAccount[acct.Name]
-				if len(acctReadings) == 0 {
-					r.Note(acct.Name, fmt.Sprintf("harness=%s remaining=unknown reset=unknown age=unknown", acct.Harness))
-					continue
-				}
-				for _, rd := range acctReadings {
-					rem := runner.EffectiveRemaining(rd, now)
-					resetStr := "unknown"
-					if rd.ResetAt > 0 {
-						resetStr = time.Unix(rd.ResetAt, 0).UTC().Format(time.RFC3339)
-					}
-					age := now.Sub(time.Unix(rd.ReadAt, 0)).Truncate(time.Second)
-					if age < 0 {
-						age = 0
-					}
-					windowLabel := "window=" + rd.WindowName
-					if acct.Harness == runner.HarnessAgy {
-						if group, win, ok := strings.Cut(rd.WindowName, ":"); ok {
-							windowLabel = fmt.Sprintf("group=%q window=%s", group, win)
-						}
-					}
-					r.Note(acct.Name, fmt.Sprintf("harness=%s %s remaining=%.2f reset=%s age=%s", acct.Harness, windowLabel, rem, resetStr, age.String()))
-				}
-			}
-			for _, harness := range []string{runner.HarnessClaude, runner.HarnessCodex} {
-				if decision := runner.SelectAccount(cfg, harness, "", readings, now); decision.Reason != "" {
-					r.Note(decision.Account.Name, fmt.Sprintf("harness=%s selected reason=%q", harness, decision.Reason))
-				}
-			}
-			return r.Flush()
-		},
-	}
-
-	mc.AddCommand(listCmd)
+	mc.AddCommand(meterListCmd(opts))
 	return mc
 }
 

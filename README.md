@@ -76,7 +76,7 @@ Do not poll workers on a timer. `rel job wait <job id>...` blocks until all list
 
 With more than one `[accounts.<name>]` for a harness, dispatch and launches take the eligible account whose weekly (or longest) window resets soonest; `prefer` breaks ties and orders accounts with no known reset. Every window must have at least `min_remaining` left (default 0.2), except that a longest window resetting within 24 hours may be spent down to 0.02. `rel meter list`, `rel fleet` and the `rel serve` log show the selected account and why.
 
-`rel serve` (every 5 minutes) and `rel meter list` refresh the readings of every account. An account is read from its `home`: Codex session logs, or for Claude the `rate_limit_event` lines saved in `.jsonl` files under an explicitly configured `home`. `rel` does not use account credentials to call a provider. `agy` is read with `agy usage --json`. If the readings are elsewhere, set `meter_command`, which replaces that source:
+`rel serve` (every 5 minutes) and `rel meter list --refresh` refresh the readings of every account. Plain `rel meter list` only reads the stored readings: it marks one older than 10 minutes `stale=true` and shows `last_error` when the account's last refresh failed. `rel meter list --json` prints the same as one JSON object. An account is read from its `home`: Codex session logs, or for Claude the `rate_limit_event` lines saved in `.jsonl` files under an explicitly configured `home`. `rel` does not use account credentials to call a provider. `agy` is read with `agy usage --json`. If the readings are elsewhere, set `meter_command`, which replaces that source:
 
 ```toml
 [accounts.second]

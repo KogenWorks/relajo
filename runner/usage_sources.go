@@ -46,6 +46,7 @@ func RefreshUsage(ctx context.Context, store *Store, cfg Config, agy AgyUsageRun
 		for _, r := range readings[i] {
 			err = errors.Join(err, store.RecordUsageReading(ctx, r))
 		}
+		err = errors.Join(err, store.recordUsageRefresh(ctx, acct.Name, err))
 		if err != nil {
 			failures = append(failures, UsageFailure{Account: acct.Name, Err: err})
 		}
@@ -59,7 +60,7 @@ func readAccountUsage(ctx context.Context, acct AccountConfig, agy AgyUsageRunne
 	}
 	switch acct.Harness {
 	case HarnessAgy:
-		return readAgyUsage(ctx, acct.Name, agy, now), nil
+		return readAgyUsage(ctx, acct.Name, agy, now)
 	case HarnessCodex:
 		return ReadCodexUsage(acct.Name, EffectiveAccountHome(acct))
 	case HarnessClaude:
@@ -69,16 +70,22 @@ func readAccountUsage(ctx context.Context, acct AccountConfig, agy AgyUsageRunne
 	}
 }
 
-func readAgyUsage(ctx context.Context, account string, agy AgyUsageRunner, now time.Time) []UsageReading {
+func readAgyUsage(ctx context.Context, account string, agy AgyUsageRunner, now time.Time) ([]UsageReading, error) {
 	data, err := agy.RunAgyUsage(ctx)
-	if err != nil || len(bytes.TrimSpace(data)) == 0 {
-		return nil
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agy usage: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
 	}
 	readings, err := ParseAgyUsage(account, data, now)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("agy usage output: %w", err)
 	}
-	return readings
+	return readings, nil
 }
 
 func readClaudeUsage(account, home string) ([]UsageReading, error) {

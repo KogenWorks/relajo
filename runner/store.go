@@ -259,6 +259,11 @@ func migrateStore(db *sql.DB) error {
 			read_at INTEGER NOT NULL,
 			PRIMARY KEY (account, window_name)
 		)`,
+		`CREATE TABLE IF NOT EXISTS usage_errors (
+			account TEXT PRIMARY KEY,
+			last_error TEXT NOT NULL,
+			failed_at INTEGER NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS sessions (
 			id TEXT PRIMARY KEY,
 			namespace TEXT NOT NULL DEFAULT 'default',

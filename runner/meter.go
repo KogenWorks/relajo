@@ -19,6 +19,7 @@ import (
 
 const (
 	DefaultUsagePollInterval = 5 * time.Minute
+	StaleUsageAge            = 2 * DefaultUsagePollInterval
 	AgyGroupGemini           = "Gemini Models"
 	AgyGroupClaudeGPT        = "Claude and GPT models"
 )
@@ -554,6 +555,39 @@ func (s *Store) RecordUsageReading(ctx context.Context, r UsageReading) error {
 		r.Account, r.Harness, r.WindowName, r.RemainingFraction, r.ResetAt, r.ReadAt,
 	)
 	return err
+}
+
+func (s *Store) recordUsageRefresh(ctx context.Context, account string, refreshErr error) error {
+	if refreshErr == nil {
+		_, err := s.DB.ExecContext(ctx, `DELETE FROM usage_errors WHERE account = ?`, account)
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO usage_errors (account, last_error, failed_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(account) DO UPDATE SET
+			last_error = excluded.last_error,
+			failed_at = excluded.failed_at`,
+		account, refreshErr.Error(), s.nowUnix(),
+	)
+	return err
+}
+
+func (s *Store) ListUsageErrors(ctx context.Context) (map[string]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT account, last_error FROM usage_errors`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var account, lastError string
+		if err := rows.Scan(&account, &lastError); err != nil {
+			return nil, err
+		}
+		out[account] = lastError
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ListUsageReadings(ctx context.Context) ([]UsageReading, error) {
