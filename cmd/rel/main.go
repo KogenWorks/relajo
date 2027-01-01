@@ -40,6 +40,7 @@ Quickstart:
   1. Install from source, in a clone of the repository:  go install ./cmd/rel
   2. Set up this machine:  rel init  (preview with rel init --dry-run)
   3. Check it:  rel sessions list, then chat in your harness as usual
+  4. Or open an interactive session through rel:  rel sessions open claude
 
 Optional, for more machines: add [hosts.<name>] sections with ssh and
 capabilities to ~/.config/relajo/config.toml.`
@@ -67,6 +68,17 @@ func (o *appOpts) fail(path, msg string) error {
 }
 
 var errReported = errors.New("reported")
+
+func requirePromptOrPointToOpen(_ *cobra.Command, args []string) error {
+	if len(args) >= 2 {
+		return nil
+	}
+	harness := "<claude|codex|agy>"
+	if len(args) == 1 {
+		harness = args[0]
+	}
+	return fmt.Errorf("a prompt is required; for an interactive session run rel sessions open %s", harness)
+}
 
 type exitCodeError struct {
 	code int
@@ -925,7 +937,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
 		Short: "Start a new session",
-		Args:  cobra.MinimumNArgs(2),
+		Args:  requirePromptOrPointToOpen,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			h := args[0]
 			prompt := strings.Join(args[1:], " ")

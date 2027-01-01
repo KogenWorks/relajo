@@ -23,7 +23,7 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 	var printOnly bool
 	var alias string
 	cmd := &cobra.Command{
-		Use:   "open <claude|codex|agy> --mode <orchestrator|direct>",
+		Use:   "open <claude|codex|agy> [--mode <orchestrator|direct>]",
 		Short: "Open an interactive terminal session as an orchestrator or for direct work",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
@@ -70,13 +70,12 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&launch.Mode, "mode", "", "orchestrator (delegate through relajo_spawn) or direct (no tool is blocked)")
+	cmd.Flags().StringVar(&launch.Mode, "mode", runner.RoleOrchestrator, "orchestrator (delegate through relajo_spawn) or direct (no tool is blocked)")
 	cmd.Flags().StringVar(&launch.Model, "model", "", "model name (default: the harness default)")
 	cmd.Flags().StringVar(&launch.Effort, "effort", "", "reasoning effort (low, medium, high)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "workspace folder (default: the current directory)")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
 	cmd.Flags().StringVar(&alias, "alias", "", "name the session with this alias (claude only); a name in use moves to it")
-	_ = cmd.MarkFlagRequired("mode")
 	return cmd
 }
 

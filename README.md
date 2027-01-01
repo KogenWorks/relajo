@@ -31,10 +31,10 @@ It is at an early stage: expect rough edges and breaking changes.
 
 ### Interactive sessions
 
-Open a terminal session with an explicit role. `--print` shows the command and environment without running it.
+Open a terminal session with an explicit role. `--print` shows the command and environment without running it. `--mode` defaults to `orchestrator`.
 
 ```sh
-rel sessions open claude --mode orchestrator
+rel sessions open claude
 rel sessions open codex --mode direct --print
 ```
 
