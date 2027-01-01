@@ -20,22 +20,44 @@ func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
-	host, isRemote, err := IsRemoteSessionHost(ctx, sshRunner, cfg, sess.Host, "")
-	if err != nil {
-		var unconfigured unconfiguredHostError
-		if !isRemote && (errors.As(err, &unconfigured) || fileExists(sess.Transcript)) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("host %q unreachable: %w", sess.Host, err)
-	}
-	if !isRemote {
-		return nil, false, nil
+	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	if err != nil || !isRemote {
+		return nil, false, err
 	}
 	out, err := sshRunner.RunSSH(ctx, host.SSH, append([]string{"rel"}, relArgs...), nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("host %q unreachable: %w", host.Name, errors.Join(ctx.Err(), err))
 	}
 	return out, true, nil
+}
+
+func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (HarnessCommand, error) {
+	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
+	defer cancel()
+	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	if err != nil {
+		return HarnessCommand{}, err
+	}
+	if !isRemote {
+		return resume, nil
+	}
+	script := resume.Format()
+	if sess.Cwd != "" {
+		script = "cd " + shellQuote(sess.Cwd) + " && " + script
+	}
+	return HarnessCommand{Args: []string{"ssh", "-t", host.SSH, `exec "$SHELL" -lic ` + shellQuote(script)}}, nil
+}
+
+func owningRemoteHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session) (HostConfig, bool, error) {
+	host, isRemote, err := IsRemoteSessionHost(ctx, sshRunner, cfg, sess.Host, "")
+	if err != nil {
+		var unconfigured unconfiguredHostError
+		if !isRemote && (errors.As(err, &unconfigured) || fileExists(sess.Transcript)) {
+			return HostConfig{}, false, nil
+		}
+		return HostConfig{}, false, fmt.Errorf("host %q unreachable: %w", sess.Host, err)
+	}
+	return host, isRemote, nil
 }
 
 func fileExists(path string) bool {

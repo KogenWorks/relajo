@@ -873,6 +873,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
+			if message == "" {
+				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc); err != nil {
+					return opts.fail(sessID, err.Error())
+				}
+			}
 			if _, err := fmt.Fprintln(opts.out, hc.Format()); err != nil {
 				return err
 			}
