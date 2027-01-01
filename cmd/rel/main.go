@@ -2056,6 +2056,8 @@ func messageCmd(opts *appOpts) *cobra.Command {
 	sendCmd.Flags().StringVar(&messageID, "message-id", "", "explicit message identifier")
 
 	var sessionFilter string
+	var listLimit int
+	var listFull bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List messages",
@@ -2073,6 +2075,14 @@ func messageCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("message", err.Error())
 			}
+			total := len(msgs)
+			previewed := !listFull && !cmd.Flags().Changed("limit")
+			slices.Reverse(msgs)
+			msgs, truncatedMsg, err := applyListLimit(msgs, listLimit, listFull, "messages")
+			if err != nil {
+				return opts.fail("message", err.Error())
+			}
+			slices.Reverse(msgs)
 			r := opts.report(opts.out)
 			for _, m := range msgs {
 				status := "undelivered"
@@ -2087,12 +2097,40 @@ func messageCmd(opts *appOpts) *cobra.Command {
 				if err != nil {
 					return opts.fail("message", err.Error())
 				}
-				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s%s status=%s text=%q", sender, m.SessionID, alias, status, m.Body))
+				body := m.Body
+				if previewed {
+					body, _ = runner.TruncateRunes(body, runner.ListPreviewRunes)
+				}
+				r.Note(m.ID, fmt.Sprintf("sender=%s receiver=%s%s status=%s text=%q", sender, m.SessionID, alias, status, body))
 			}
-			return r.Flush()
+			render := func(shown int, notice string) *runner.Report {
+				out := opts.report(opts.out)
+				out.Findings = append(out.Findings, r.Findings[len(r.Findings)-shown:]...)
+				if notice != "" {
+					out.Warning("truncated", notice)
+				}
+				return out
+			}
+			shown := len(msgs)
+			if previewed {
+				notice := func(n int) string {
+					if n < total {
+						return truncationMessage(n, total, "messages")
+					}
+					return ""
+				}
+				shown, err = runner.FitRows(shown, func(n int) (bool, error) { return render(n, notice(n)).FitsDefaultOutput() })
+				if err != nil {
+					return opts.fail("message", err.Error())
+				}
+				truncatedMsg = notice(shown)
+			}
+			return render(shown, truncatedMsg).Flush()
 		},
 	}
 	listCmd.Flags().StringVar(&sessionFilter, "session", "", "filter messages by receiver session id")
+	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum recent messages to return with complete bodies (0 for unlimited)")
+	listCmd.Flags().BoolVar(&listFull, "full", false, "return all messages with complete bodies")
 
 	mc.AddCommand(sendCmd, listCmd, inboxCmd(opts), handoffCmd(opts))
 	return mc

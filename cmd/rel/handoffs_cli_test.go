@@ -107,7 +107,7 @@ func TestCLIHandoffContinuationAndOwnerInbox(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
-	if code := run([]string{"--db", dbPath, "message", "list", "--session", "sess-c"}, &out, &errOut); code != 0 {
+	if code := run([]string{"--db", dbPath, "message", "list", "--session", "sess-c", "--full"}, &out, &errOut); code != 0 {
 		t.Fatalf("message list sess-c exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "sha256:abc") || !strings.Contains(out.String(), handoffID) {
