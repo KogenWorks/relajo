@@ -549,63 +549,12 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			r := opts.report(opts.out)
 			var rowEnds []int
 			for _, j := range jobs {
-				shown := jobListFields(j, byteBounded)
-				msg := fmt.Sprintf("status=%s capability=%s", j.Status, j.Capability)
-				if shown.namespace != "" {
-					msg += " namespace=" + shown.namespace
-				}
-				if shown.cwd != "" || !byteBounded {
-					msg += " cwd=" + shown.cwd
-				}
-				if shown.check != "" {
-					msg += " check=" + shown.check
-				}
-				if j.Host != "" {
-					msg += " host=" + j.Host
-				}
-				if j.Account != "" {
-					msg += " account=" + j.Account
-				}
-				if reason := j.PendingReason(); reason != "" {
-					msg += fmt.Sprintf(" reason=%q", reason)
-				}
-				if j.ExitCode.Valid {
-					msg += fmt.Sprintf(" exit_code=%d", j.ExitCode.Int64)
-				}
-				if j.Tier != "" {
-					msg += " tier=" + j.Tier
-				}
-				if j.ParentSessionID != "" {
-					msg += " parent=" + j.ParentSessionID
-				}
-				sessionID, err := store.JobSessionID(cmd.Context(), j)
+				msg, err := jobNoteMessage(cmd.Context(), store, j, listFull, byteBounded)
 				if err != nil {
 					return opts.fail(j.ID, err.Error())
 				}
-				if sessionID != "" {
-					msg += " session_id=" + sessionID
-				}
-				if j.Result != "" {
-					preview, truncated, resultPath, err := jobListResult(store.Path, j, listFull, byteBounded)
-					if err != nil {
-						return opts.fail(j.ID, err.Error())
-					}
-					if truncated {
-						msg += fmt.Sprintf(" result=%q result_truncated=true result_bytes=%d", strings.Join(strings.Fields(preview), " "), len(j.Result))
-						if resultPath != "" {
-							msg += " result_path=" + resultPath
-						}
-					} else {
-						msg += fmt.Sprintf(" result=%q", preview)
-						if resultPath != "" {
-							msg += " result_path=" + resultPath
-						}
-					}
-				}
 				r.Note(j.ID, msg)
-				if j.WarnDepthExceeded {
-					r.Warning(j.ID, fmt.Sprintf("spawn depth %d exceeded warn_depth", j.Depth))
-				}
+				warnDepthExceeded(r, j)
 				rowEnds = append(rowEnds, len(r.Findings))
 			}
 			render := func(shown int, notice string) *runner.Report {
@@ -645,6 +594,44 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().BoolVar(&listFull, "full", false, "return all jobs and full inline results without truncation")
 	listCmd.Flags().BoolVar(&listJSON, "json", false, "emit jobs as a JSON array")
 	listCmd.Flags().StringVar(&listStatus, "status", "", "list only jobs with this status: "+strings.Join(listStatuses, ", "))
+
+	statusCmd := &cobra.Command{
+		Use:   "status <id>",
+		Short: "Show one job's status and details",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			defer store.Close()
+			_, _ = store.ReapExpiredLeases(cmd.Context())
+			found, err := store.GetJob(cmd.Context(), id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return opts.fail(id, "job not found")
+			}
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			jobs := []runner.Job{found}
+			pollProblems, err := runner.SyncRemoteJobs(cmd.Context(), store, cfg, nil, jobs)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			msg, err := jobNoteMessage(cmd.Context(), store, jobs[0], false, false)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			r := opts.report(opts.out)
+			r.Note(id, msg)
+			warnDepthExceeded(r, jobs[0])
+			for _, problem := range pollProblems {
+				r.Warning("remote_poll", problem)
+			}
+			return r.Flush()
+		},
+	}
 
 	stopCmd := &cobra.Command{
 		Use:   "stop <id>",
@@ -772,7 +759,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, waitCmd, runCmd, retryCmd)
+	jc.AddCommand(addCmd, listCmd, statusCmd, stopCmd, artifactCmd, waitCmd, runCmd, retryCmd)
 	return jc
 }
 
@@ -793,6 +780,67 @@ func jobListFields(job runner.Job, compact bool) jobListShownFields {
 		fields.check = ""
 	}
 	return fields
+}
+
+func jobNoteMessage(ctx context.Context, store *runner.Store, j runner.Job, full, compact bool) (string, error) {
+	shown := jobListFields(j, compact)
+	msg := fmt.Sprintf("status=%s capability=%s", j.Status, j.Capability)
+	if shown.namespace != "" {
+		msg += " namespace=" + shown.namespace
+	}
+	if shown.cwd != "" || !compact {
+		msg += " cwd=" + shown.cwd
+	}
+	if shown.check != "" {
+		msg += " check=" + shown.check
+	}
+	if j.Host != "" {
+		msg += " host=" + j.Host
+	}
+	if j.Account != "" {
+		msg += " account=" + j.Account
+	}
+	if reason := j.PendingReason(); reason != "" {
+		msg += fmt.Sprintf(" reason=%q", reason)
+	}
+	if j.ExitCode.Valid {
+		msg += fmt.Sprintf(" exit_code=%d", j.ExitCode.Int64)
+	}
+	if j.Tier != "" {
+		msg += " tier=" + j.Tier
+	}
+	if j.ParentSessionID != "" {
+		msg += " parent=" + j.ParentSessionID
+	}
+	sessionID, err := store.JobSessionID(ctx, j)
+	if err != nil {
+		return "", err
+	}
+	if sessionID != "" {
+		msg += " session_id=" + sessionID
+	}
+	if j.Result == "" {
+		return msg, nil
+	}
+	preview, truncated, resultPath, err := jobListResult(store.Path, j, full, compact)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		msg += fmt.Sprintf(" result=%q result_truncated=true result_bytes=%d", strings.Join(strings.Fields(preview), " "), len(j.Result))
+	} else {
+		msg += fmt.Sprintf(" result=%q", preview)
+	}
+	if resultPath != "" {
+		msg += " result_path=" + resultPath
+	}
+	return msg, nil
+}
+
+func warnDepthExceeded(r *runner.Report, j runner.Job) {
+	if j.WarnDepthExceeded {
+		r.Warning(j.ID, fmt.Sprintf("spawn depth %d exceeded warn_depth", j.Depth))
+	}
 }
 
 func jobListResult(dbPath string, job runner.Job, full, compact bool) (preview string, truncated bool, path string, err error) {

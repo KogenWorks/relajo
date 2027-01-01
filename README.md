@@ -121,6 +121,8 @@ wake outcome message=<id> session=<id> transport=<name> result=delivered|deferre
 
 The runner that started a job terminates it and marks it failed when it writes no output for 2 hours; `rel serve --hang-timeout 4h` changes that for the jobs the service runs. When `rel serve` starts, a local running job whose process is gone is marked failed at once (an `--idempotent` job is queued again). When `rel serve` is stopped it sends its running jobs SIGTERM, waits up to 5 seconds and then kills their process groups; an interrupted `--idempotent` job is queued again.
 
+`rel job status <job id>` prints one job's status and details, such as its host, exit code and result. It refreshes an unfinished remote job first, and an unknown id is an error. A long result is shortened and names the file that holds all of it.
+
 `rel job retry <job id>` queues a failed job again and prints the new job id. The new job has the same command, working directory, tier, capability and other job settings. Like `rel job add`, it starts no executor of its own, so it runs when `rel serve` picks it up. A job on a remote host is retried on that host.
 
 When a remote host does not answer over SSH, its running jobs show `status=unreachable` with the reason, and queued ones stay queued. `rel job wait` and `relajo_wait` stop waiting once the only jobs still pending are unreachable; `rel job wait` then exits non-zero. An unreachable job is not ended: the next successful poll, by `rel serve` (every minute), `rel job wait`, `rel job list` or `relajo_status` with ids, replaces its status with the one the host reports. SSH connections give up after 10 seconds, and a connected one that stops answering after about 15.
