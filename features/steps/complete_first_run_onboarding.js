@@ -158,7 +158,7 @@ Then('the project overview and the help carry an early-stage caveat', function (
 
 Then('the project overview and the help show the 3-step quickstart', function () {
   for (const [name, text] of Object.entries(overviewAndHelp(this.firstRun))) {
-    for (const step of ['go install ./cmd/rel', 'rel init', 'rel sessions list']) {
+    for (const step of ['sh scripts/install.sh', 'rel init', 'rel sessions list']) {
       assert.ok(text.includes(step), `${name}: got ${text}, want ${step}`);
     }
   }

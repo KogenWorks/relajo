@@ -38,7 +38,7 @@ machines, for any kind of work.
 It is at an early stage: expect rough edges and breaking changes.
 
 Quickstart:
-  1. Install from source, in a clone of the repository:  go install ./cmd/rel
+  1. Install from source, in a clone of the repository:  sh scripts/install.sh
   2. Set up this machine:  rel init  (preview with rel init --dry-run)
   3. Check it:  rel sessions list, then chat in your harness as usual
   4. Or open an interactive session through rel:  rel sessions open claude

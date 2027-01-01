@@ -11,8 +11,10 @@ It is at an early stage: expect rough edges and breaking changes.
    ```sh
    git clone https://github.com/KogenWorks/relajo
    cd relajo
-   go install ./cmd/rel
+   sh scripts/install.sh
    ```
+
+   The script installs `rel` into `GOBIN` when set, else the `bin` directory of the first `GOPATH` entry. On macOS it signs the binary as `dev.kogen.relajo` with `RELAJO_CODESIGN_IDENTITY` when set, else with your first valid `Developer ID Application` certificate; without either, the binary is left as Go built it.
 
 2. Set up this machine. Preview first if you like.
 
