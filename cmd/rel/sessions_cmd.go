@@ -214,24 +214,34 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("sessions", err.Error())
 			}
 			now := time.Now()
-			r := opts.report(opts.out)
-			for _, s := range sessions {
-				msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s",
-					s.Harness, s.Host, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
-				if s.Outcome != "" {
-					msg += " outcome=" + s.Outcome
+			render := func(shown int) *runner.Report {
+				r := opts.report(opts.out)
+				for _, s := range sessions[:shown] {
+					msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s",
+						s.Harness, s.Host, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
+					if s.Outcome != "" {
+						msg += " outcome=" + s.Outcome
+					}
+					if s.Summary != "" {
+						msg += " " + formatFindSnippet("summary", s.Summary, findFull)
+					} else if s.FirstPrompt != "" {
+						msg += " " + formatFindSnippet("first_prompt", s.FirstPrompt, findFull)
+					}
+					r.Note(s.ID, msg)
 				}
-				if s.Summary != "" {
-					msg += " " + formatFindSnippet("summary", s.Summary, findFull)
-				} else if s.FirstPrompt != "" {
-					msg += " " + formatFindSnippet("first_prompt", s.FirstPrompt, findFull)
+				if shown < total {
+					r.Warning("truncated", truncationMessage(shown, total, "sessions"))
 				}
-				r.Note(s.ID, msg)
+				return r
 			}
-			if len(sessions) < total {
-				r.Warning("truncated", truncationMessage(len(sessions), total, "sessions"))
+			shown := len(sessions)
+			if !findFull && !cmd.Flags().Changed("limit") {
+				shown, err = runner.FitRows(shown, func(n int) (bool, error) { return render(n).FitsDefaultOutput() })
+				if err != nil {
+					return opts.fail("sessions", err.Error())
+				}
 			}
-			return r.Flush()
+			return render(shown).Flush()
 		},
 	}
 	findCmd.Flags().IntVar(&findLimit, "limit", runner.DefaultListLimit, "maximum sessions to return (0 for unlimited)")

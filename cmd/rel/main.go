@@ -425,6 +425,8 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("job", err.Error())
 			}
 			slices.Reverse(jobs)
+			total := len(jobs)
+			byteBounded := !listFull && !cmd.Flags().Changed("limit")
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
 			if err != nil {
 				return opts.fail("job", err.Error())
@@ -504,9 +506,26 @@ func jobCmd(opts *appOpts) *cobra.Command {
 					}
 					entries = append(entries, entry)
 				}
+				if byteBounded {
+					shown, err := runner.FitRows(len(entries), func(n int) (bool, error) {
+						var buf bytes.Buffer
+						err := writeJSON(&buf, entries[:n])
+						return buf.Len() <= runner.DefaultOutputMaxBytes, err
+					})
+					if err != nil {
+						return opts.fail("job", err.Error())
+					}
+					entries = entries[:shown]
+					if shown < total {
+						if _, err := fmt.Fprintln(opts.errOut, truncationMessage(shown, total, "jobs")); err != nil {
+							return err
+						}
+					}
+				}
 				return writeJSON(opts.out, entries)
 			}
 			r := opts.report(opts.out)
+			var rowEnds []int
 			for _, j := range jobs {
 				checkStatus := j.CheckStatus
 				if checkStatus == "" {
@@ -559,14 +578,39 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				if j.WarnDepthExceeded {
 					r.Warning(j.ID, fmt.Sprintf("spawn depth %d exceeded warn_depth", j.Depth))
 				}
+				rowEnds = append(rowEnds, len(r.Findings))
 			}
-			for _, problem := range pollProblems {
-				r.Warning("remote_poll", problem)
+			render := func(shown int, notice string) *runner.Report {
+				out := opts.report(opts.out)
+				if shown > 0 {
+					out.Findings = append(out.Findings, r.Findings[:rowEnds[shown-1]]...)
+				}
+				for _, problem := range pollProblems {
+					if byteBounded {
+						problem, _ = runner.TruncateRunes(problem, runner.SessionSnippetPreviewRunes)
+					}
+					out.Warning("remote_poll", problem)
+				}
+				if notice != "" {
+					out.Warning("truncated", notice)
+				}
+				return out
 			}
-			if truncatedMsg != "" {
-				r.Warning("truncated", truncatedMsg)
+			shown := len(jobs)
+			if byteBounded {
+				notice := func(n int) string {
+					if n < total {
+						return truncationMessage(n, total, "jobs")
+					}
+					return ""
+				}
+				shown, err = runner.FitRows(shown, func(n int) (bool, error) { return render(n, notice(n)).FitsDefaultOutput() })
+				if err != nil {
+					return opts.fail("job", err.Error())
+				}
+				truncatedMsg = notice(shown)
 			}
-			return r.Flush()
+			return render(shown, truncatedMsg).Flush()
 		},
 	}
 	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum jobs to return (0 for unlimited)")

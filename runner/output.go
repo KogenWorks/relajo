@@ -16,6 +16,7 @@ const (
 	LevelNote    = "note"
 
 	DefaultListLimit           = 20
+	DefaultOutputMaxBytes      = 4096
 	JobResultPreviewRunes      = 400
 	SessionSnippetPreviewRunes = 200
 	MaxJobSummaryRunes         = 2500
@@ -99,6 +100,23 @@ func (r *Report) Flush() error {
 	}
 	_, err := fmt.Fprintf(r.Out, "%d errors, %d warnings, %d notes\n", c.Errors, c.Warnings, c.Notes)
 	return err
+}
+
+func FitRows(total int, fits func(shown int) (bool, error)) (int, error) {
+	for shown := total; shown > 0; shown-- {
+		ok, err := fits(shown)
+		if err != nil || ok {
+			return shown, err
+		}
+	}
+	return 0, nil
+}
+
+func (r Report) FitsDefaultOutput() (bool, error) {
+	var buf strings.Builder
+	r.Out = &buf
+	err := r.Flush()
+	return buf.Len() <= DefaultOutputMaxBytes, err
 }
 
 func JobResultPath(dbPath, jobID string) string {

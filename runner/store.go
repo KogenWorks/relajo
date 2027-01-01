@@ -1896,6 +1896,12 @@ func (s *Store) ListRecentSessions(ctx context.Context, limit int) ([]Session, e
 		LIMIT ?`, limit)
 }
 
+func (s *Store) CountSessions(ctx context.Context) (int, error) {
+	var count int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&count)
+	return count, err
+}
+
 func (s *Store) ListSessionsAwaitingJobs(ctx context.Context) ([]Session, error) {
 	return s.querySessions(ctx, `
 		SELECT `+sessionColumns+` FROM sessions

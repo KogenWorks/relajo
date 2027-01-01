@@ -33,7 +33,9 @@ const (
 	fleetActiveSessionWindow = 24 * time.Hour
 	recentSessionsLimit      = 10
 	fleetMaxRecordBytes      = 4 * 1024 * 1024
-	fleetMaxOutputBytes      = 16 * 1024
+	fleetMaxOutputBytes      = DefaultOutputMaxBytes
+	fleetDescriptionRunes    = 40
+	fleetHostErrorRunes      = 120
 	fleetUnknown             = "unknown"
 )
 
@@ -113,10 +115,11 @@ type FleetNode struct {
 }
 
 type FleetSnapshot struct {
-	Hosts        []FleetHost
-	Tiers        []FleetTier
-	Nodes        []FleetNode
-	OmittedNodes int
+	Hosts          []FleetHost
+	Tiers          []FleetTier
+	Nodes          []FleetNode
+	OmittedNodes   int
+	DetailsOmitted bool
 }
 
 type FleetQuery struct {
@@ -744,16 +747,35 @@ func (s FleetSnapshot) WriteJSONL(out io.Writer) error {
 			return err
 		}
 	}
-	if s.OmittedNodes > 0 {
+	if s.OmittedNodes > 0 || s.DetailsOmitted {
 		record := struct {
-			Kind    string `json:"type"`
-			Omitted int    `json:"omitted"`
-		}{fleetKindTruncated, s.OmittedNodes}
+			Kind           string `json:"type"`
+			Omitted        int    `json:"omitted"`
+			DetailsOmitted bool   `json:"details_omitted,omitempty"`
+		}{fleetKindTruncated, s.OmittedNodes, s.DetailsOmitted}
 		if err := encoder.Encode(record); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s FleetSnapshot) WriteJSON(out io.Writer) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(struct {
+		Hosts          []FleetHost `json:"hosts"`
+		Tiers          []FleetTier `json:"tiers"`
+		Nodes          []FleetNode `json:"nodes"`
+		OmittedNodes   int         `json:"omitted_nodes,omitempty"`
+		DetailsOmitted bool        `json:"details_omitted,omitempty"`
+	}{
+		Hosts:          append([]FleetHost{}, s.Hosts...),
+		Tiers:          append([]FleetTier{}, s.Tiers...),
+		Nodes:          append([]FleetNode{}, s.Nodes...),
+		OmittedNodes:   s.OmittedNodes,
+		DetailsOmitted: s.DetailsOmitted,
+	})
 }
 
 func fleetNodeInactive(node FleetNode) bool {
@@ -768,10 +790,55 @@ func fleetJSONLSize(s FleetSnapshot) int {
 	return buf.Len()
 }
 
+func fleetFits(s FleetSnapshot, maxBytes int) bool {
+	var object bytes.Buffer
+	if err := s.WriteJSON(&object); err != nil {
+		return false
+	}
+	return object.Len() < maxBytes && fleetJSONLSize(s) < maxBytes && len(s.Text())+1 < maxBytes
+}
+
+func shortenFleetPreviews(s *FleetSnapshot) {
+	for i := range s.Hosts {
+		s.Hosts[i].Error, _ = TruncateRunes(s.Hosts[i].Error, fleetHostErrorRunes)
+	}
+	for i := range s.Tiers {
+		s.Tiers[i].Description, _ = TruncateRunes(s.Tiers[i].Description, fleetDescriptionRunes)
+	}
+}
+
+func dropFleetTierQuotas(s *FleetSnapshot) {
+	for i, tier := range s.Tiers {
+		s.Tiers[i].Meters, s.Tiers[i].SelectedAccount, s.Tiers[i].SelectionReason = []FleetMeter{}, "", ""
+		s.Tiers[i].Candidates = nil
+		if len(tier.Candidates) > 0 {
+			s.Tiers[i].Harness, s.Tiers[i].Model = tier.Candidates[0].Harness, tier.Candidates[0].Model
+		}
+	}
+}
+
+func dropFleetTierDescriptions(s *FleetSnapshot) {
+	for i := range s.Tiers {
+		s.Tiers[i].Description = ""
+	}
+}
+
+func compactFleetHeader(snapshot *FleetSnapshot, maxBytes int) {
+	for _, compact := range []func(*FleetSnapshot){shortenFleetPreviews, dropFleetTierQuotas, dropFleetTierDescriptions} {
+		header := FleetSnapshot{Hosts: snapshot.Hosts, Tiers: snapshot.Tiers, OmittedNodes: len(snapshot.Nodes)}
+		if fleetFits(header, maxBytes/2) {
+			return
+		}
+		compact(snapshot)
+		snapshot.DetailsOmitted = true
+	}
+}
+
 func boundFleetNodes(snapshot *FleetSnapshot, maxBytes int) {
-	if fleetJSONLSize(*snapshot) < maxBytes && len(snapshot.Text())+1 < maxBytes {
+	if fleetFits(*snapshot, maxBytes) {
 		return
 	}
+	compactFleetHeader(snapshot, maxBytes)
 	baseOmitted := snapshot.OmittedNodes
 	totalNodes := len(snapshot.Nodes)
 	header := FleetSnapshot{
@@ -810,13 +877,10 @@ func boundFleetNodes(snapshot *FleetSnapshot, maxBytes int) {
 		kept[i] = snapshot.Nodes[idx]
 	}
 	for len(kept) > 0 {
-		candidate := FleetSnapshot{
-			Hosts:        snapshot.Hosts,
-			Tiers:        snapshot.Tiers,
-			Nodes:        kept,
-			OmittedNodes: baseOmitted + (totalNodes - len(kept)),
-		}
-		if fleetJSONLSize(candidate) < maxBytes && len(candidate.Text())+1 < maxBytes {
+		candidate := *snapshot
+		candidate.Nodes = kept
+		candidate.OmittedNodes = baseOmitted + (totalNodes - len(kept))
+		if fleetFits(candidate, maxBytes) {
 			break
 		}
 		dropIdx := len(kept) - 1
@@ -830,6 +894,12 @@ func boundFleetNodes(snapshot *FleetSnapshot, maxBytes int) {
 	}
 	snapshot.OmittedNodes = baseOmitted + (totalNodes - len(kept))
 	snapshot.Nodes = kept
+	for len(snapshot.Tiers) > 0 && !fleetFits(*snapshot, maxBytes) {
+		snapshot.Tiers, snapshot.DetailsOmitted = snapshot.Tiers[:len(snapshot.Tiers)-1], true
+	}
+	for len(snapshot.Hosts) > 1 && !fleetFits(*snapshot, maxBytes) {
+		snapshot.Hosts, snapshot.DetailsOmitted = snapshot.Hosts[:len(snapshot.Hosts)-1], true
+	}
 }
 
 func (c FleetCapability) Slots() string {
@@ -878,6 +948,8 @@ func (s FleetSnapshot) Text() string {
 	lines = append(lines, fleetTreeLines(s.Nodes)...)
 	if s.OmittedNodes > 0 {
 		lines = append(lines, fmt.Sprintf("truncated: omitted %d nodes (pass --full for complete output)", s.OmittedNodes))
+	} else if s.DetailsOmitted {
+		lines = append(lines, "truncated: details omitted (pass --full for complete output)")
 	}
 	return strings.Join(lines, "\n")
 }

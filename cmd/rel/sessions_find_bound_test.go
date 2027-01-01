@@ -65,14 +65,14 @@ func TestSessionsFindDefaultsToBoundedOutputAndSupportsLimitAndFull(t *testing.T
 		t.Fatalf("sessions find error = %v, out=%s", err, defaultOut)
 	}
 	defaultRows := strings.Count(defaultOut, ":0:0: note: ")
-	if defaultRows != runner.DefaultListLimit {
-		t.Fatalf("default rows got %d, want %d", defaultRows, runner.DefaultListLimit)
+	if defaultRows == 0 {
+		t.Fatalf("default rows got 0, want at least 1: %q", defaultOut)
 	}
-	if !strings.Contains(defaultOut, "showing 20 of 25 sessions") {
-		t.Fatalf("default output got %q, want truncation warning for 20 of 25 sessions", defaultOut)
+	if want := fmt.Sprintf("showing %d of 25 sessions", defaultRows); !strings.Contains(defaultOut, want) {
+		t.Fatalf("default output got %q, want %q", defaultOut, want)
 	}
-	if len(defaultOut) >= 16*1024 {
-		t.Fatalf("default output bytes got %d, want < %d", len(defaultOut), 16*1024)
+	if len(defaultOut) > 4096 {
+		t.Fatalf("default output bytes got %d, want <= 4096", len(defaultOut))
 	}
 	if strings.Contains(defaultOut, "TAIL-SUMMARY") || strings.Contains(defaultOut, "TAIL-PROMPT") {
 		t.Fatalf("default output contained untruncated snippet tail")

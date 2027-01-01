@@ -623,9 +623,9 @@ func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
-		lines = append(lines, "no jobs found")
+		return "no jobs found", nil
 	}
-	return strings.Join(lines, "\n"), nil
+	return boundMCPList(lines, len(all), "jobs; pass ids or run rel job list --full")
 }
 
 func (m *MCPServer) refreshRemoteJobs(ctx context.Context, cfg Config, jobs []Job) ([]string, error) {
@@ -810,6 +810,18 @@ func singleLinePreview(text string, limit int) string {
 	return string(runes[:min(len(runes), limit)])
 }
 
+func boundMCPList(lines []string, total int, hint string) (string, error) {
+	render := func(shown int) string {
+		kept := slices.Clone(lines[:shown])
+		if shown < len(lines) {
+			kept = append(kept, fmt.Sprintf("showing %d of %d %s", shown, total, hint))
+		}
+		return strings.Join(kept, "\n")
+	}
+	shown, err := FitRows(len(lines), func(n int) (bool, error) { return len(render(n)) <= DefaultOutputMaxBytes, nil })
+	return render(shown), err
+}
+
 func lastSeen(sess Session) int64 {
 	return max(sess.LastActivityAt, sess.LastEntryAt, sess.StartedAt, sess.CreatedAt)
 }
@@ -821,10 +833,12 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 		}
 	}
 	limit := defaultSessionsLimit
-	if requested, ok := args["limit"].(float64); ok {
+	requested, explicitLimit := args["limit"].(float64)
+	if explicitLimit {
 		limit = int(requested)
 	}
 	var sessions []Session
+	var total int
 	var err error
 	if query := stringArgument(args, "query"); query != "" {
 		sessions, err = m.Store.SearchSessionsFTS(ctx, query)
@@ -835,6 +849,7 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 		if len(sessions) == 0 {
 			return "no sessions found", nil
 		}
+		total = len(sessions)
 		if limit < 0 {
 			limit = 0
 		}
@@ -847,6 +862,9 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 		if len(sessions) == 0 {
 			return "no sessions found", nil
 		}
+		if total, err = m.Store.CountSessions(ctx); err != nil {
+			return "", err
+		}
 	}
 	var lines []string
 	for _, sess := range sessions {
@@ -857,5 +875,8 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s%s prompt=%q",
 			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, alias, singleLinePreview(sess.FirstPrompt, promptPreviewRunes)))
 	}
-	return strings.Join(lines, "\n"), nil
+	if explicitLimit {
+		return strings.Join(lines, "\n"), nil
+	}
+	return boundMCPList(lines, total, "sessions; pass limit for more")
 }

@@ -46,29 +46,7 @@ func fleetCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("fleet", err.Error())
 			}
 			if asJSON {
-				hosts := snapshot.Hosts
-				if hosts == nil {
-					hosts = []runner.FleetHost{}
-				}
-				tiers := snapshot.Tiers
-				if tiers == nil {
-					tiers = []runner.FleetTier{}
-				}
-				nodes := snapshot.Nodes
-				if nodes == nil {
-					nodes = []runner.FleetNode{}
-				}
-				return writeJSON(opts.out, struct {
-					Hosts        []runner.FleetHost `json:"hosts"`
-					Tiers        []runner.FleetTier `json:"tiers"`
-					Nodes        []runner.FleetNode `json:"nodes"`
-					OmittedNodes int                `json:"omitted_nodes,omitempty"`
-				}{
-					Hosts:        hosts,
-					Tiers:        tiers,
-					Nodes:        nodes,
-					OmittedNodes: snapshot.OmittedNodes,
-				})
+				return snapshot.WriteJSON(opts.out)
 			}
 			if opts.jsonl {
 				return snapshot.WriteJSONL(opts.out)
