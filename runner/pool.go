@@ -211,16 +211,9 @@ func (s *Server) routePoolJob(ctx context.Context, job Job, tier Tier, host stri
 }
 
 func (s *Server) holdForPool(ctx context.Context, job Job, choice poolChoice, now time.Time) {
-	if !s.holdQueuedJob(ctx, job, choice.WaitReason, choice.WaitReason) || !choice.QuotaBlocked {
+	if !choice.QuotaBlocked {
+		s.holdQueuedJob(ctx, job, choice.WaitReason, choice.WaitReason)
 		return
 	}
-	_, _ = s.Store.RecordEvent(ctx, Event{
-		Namespace: job.Namespace,
-		JobID:     job.ID,
-		SessionID: job.SessionID,
-		Tier:      job.Tier,
-		Kind:      EventMeterWait,
-		Reason:    choice.WaitReason,
-		CreatedAt: now.Unix(),
-	})
+	s.holdForMeter(ctx, job, "", choice.WaitReason, now)
 }

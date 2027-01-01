@@ -47,6 +47,16 @@ Feature: Worker run lifecycle
     When the runner tries to dispatch the job many times
     Then one wait event is recorded until the account reset or the violated floor changes
 
+  Scenario: Jobs of one tier share a meter wait
+    Given two queued local jobs of one tier whose accounts are all below the quota floor
+    When the runner tries to dispatch them many times
+    Then one meter wait event is recorded until the reason changes or a job of the tier is dispatched
+
+  Scenario: A slow meter or remote host does not hold up dispatch
+    Given a meter command and a remote host that do not answer
+    When the service runs with a queued local job
+    Then the job is dispatched without waiting for them
+
   Scenario: A queued job is stopped by its id
     Given a queued job
     When it is stopped with the job command or the stop tool

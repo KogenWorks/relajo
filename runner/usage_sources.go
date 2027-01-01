@@ -12,11 +12,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
 const usageSourceTimeout = 10 * time.Second
+
+type usageResult struct {
+	index    int
+	readings []UsageReading
+	err      error
+}
 
 type UsageFailure struct {
 	Account string
@@ -25,30 +31,31 @@ type UsageFailure struct {
 
 func RefreshUsage(ctx context.Context, store *Store, cfg Config, agy AgyUsageRunner) []UsageFailure {
 	accounts := OrderedAccounts(cfg, "")
-	readings := make([][]UsageReading, len(accounts))
-	errs := make([]error, len(accounts))
 	now := store.nowTime()
-	var wg sync.WaitGroup
+	results := make(chan usageResult, len(accounts))
 	for i, acct := range accounts {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
 			sourceCtx, cancel := context.WithTimeout(ctx, usageSourceTimeout)
 			defer cancel()
-			readings[i], errs[i] = readAccountUsage(sourceCtx, acct, agy, now)
+			readings, err := readAccountUsage(sourceCtx, acct, agy, now)
+			results <- usageResult{index: i, readings: readings, err: err}
 		}()
 	}
-	wg.Wait()
+
+	errs := make([]error, len(accounts))
+	for range accounts {
+		result := <-results
+		err := result.err
+		for _, r := range result.readings {
+			err = errors.Join(err, store.RecordUsageReading(ctx, r))
+		}
+		errs[result.index] = errors.Join(err, store.recordUsageRefresh(ctx, accounts[result.index].Name, err))
+	}
 
 	var failures []UsageFailure
 	for i, acct := range accounts {
-		err := errs[i]
-		for _, r := range readings[i] {
-			err = errors.Join(err, store.RecordUsageReading(ctx, r))
-		}
-		err = errors.Join(err, store.recordUsageRefresh(ctx, acct.Name, err))
-		if err != nil {
-			failures = append(failures, UsageFailure{Account: acct.Name, Err: err})
+		if errs[i] != nil {
+			failures = append(failures, UsageFailure{Account: acct.Name, Err: errs[i]})
 		}
 	}
 	return failures
@@ -151,6 +158,8 @@ func readClaudeUsage(account, home string) ([]UsageReading, error) {
 func readMeterCommand(ctx context.Context, acct AccountConfig, now time.Time) ([]UsageReading, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", acct.MeterCommand)
 	cmd.WaitDelay = time.Second
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = withEnvVar(os.Environ(), "RELAJO_ACCOUNT", acct.Name)
 	if key, home, ok := accountHomeEnv(acct); ok {
 		cmd.Env = withEnvVar(cmd.Env, key, home)

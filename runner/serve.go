@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -22,6 +23,7 @@ const (
 	DefaultRemotePollInterval  = time.Minute
 	DefaultWorkerCheckInterval = time.Minute
 	DefaultActiveWorkerWindow  = 24 * time.Hour
+	firstUsagePollGrace        = 2 * time.Second
 	maxResultBytes             = 4096
 	logPreviewRunes            = 200
 )
@@ -60,7 +62,10 @@ type Server struct {
 	AgyUsageRunner      AgyUsageRunner
 	ResourceReader      ResourceReader
 	Logger              *log.Logger
+	waitMu              sync.Mutex
 	waitCauses          map[string]string
+	meterWaits          map[string]string
+	firstUsagePoll      <-chan struct{}
 	lastRemotePoll      map[string]time.Time
 	lastWorkerCheck     time.Time
 	lastIdlePingCheck   time.Time
@@ -147,6 +152,8 @@ func (s *Server) logf(format string, args ...any) {
 }
 
 func (s *Server) holdQueuedJob(ctx context.Context, job Job, cause, reason string) (reasonChanged bool) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
 	if job.WaitReason != "" && s.waitCauses[job.ID] == cause {
 		return false
 	}
@@ -160,6 +167,44 @@ func (s *Server) holdQueuedJob(ctx context.Context, job Job, cause, reason strin
 	s.waitCauses[job.ID] = cause
 	s.logf("job %s waiting: %s", job.ID, reason)
 	return job.WaitReason != reason
+}
+
+func (s *Server) forgetWaitCause(jobID string) {
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	delete(s.waitCauses, jobID)
+}
+
+func (s *Server) holdForMeter(ctx context.Context, job Job, harness, reason string, now time.Time) {
+	newForJob := s.holdQueuedJob(ctx, job, reason, reason)
+	state := cmp.Or(job.Tier, harness)
+	previous := s.meterWaits[state]
+	if s.meterWaits == nil {
+		s.meterWaits = map[string]string{}
+	}
+	s.meterWaits[state] = reason
+	if !newForJob || previous == reason {
+		return
+	}
+	_, _ = s.Store.RecordEvent(ctx, Event{
+		Namespace: job.Namespace,
+		JobID:     job.ID,
+		SessionID: job.SessionID,
+		Harness:   harness,
+		Tier:      job.Tier,
+		Kind:      EventMeterWait,
+		Reason:    reason,
+		CreatedAt: now.Unix(),
+	})
+}
+
+func (s *Server) awaitingFirstUsagePoll() bool {
+	select {
+	case <-s.firstUsagePoll:
+		return false
+	default:
+		return s.firstUsagePoll != nil
+	}
 }
 
 func (s *Server) refuseForHeadroom(ctx context.Context, job Job, host, cause, reason string, now time.Time) {
@@ -194,35 +239,83 @@ func (s *Server) Run(ctx context.Context) error {
 
 	s.logf("started host=%s poll=%s", s.localHost(), s.pollInterval())
 
+	usagePolled := make(chan struct{})
+	releaseMeteredJobs := sync.OnceFunc(func() { close(usagePolled) })
+	grace := time.AfterFunc(firstUsagePollGrace, releaseMeteredJobs)
+	defer grace.Stop()
+	s.firstUsagePoll = usagePolled
+
+	pollCtx, stopPolling := context.WithCancel(ctx)
+	var pollers sync.WaitGroup
+	defer pollers.Wait()
+	defer stopPolling()
+	pollFailed := make(chan error, 2)
+	pollers.Add(2)
+	go func() {
+		defer pollers.Done()
+		s.pollInBackground(pollCtx, pollFailed, func(ctx context.Context) error {
+			defer releaseMeteredJobs()
+			return s.PollUsage(ctx)
+		})
+	}()
+	go func() {
+		defer pollers.Done()
+		s.pollInBackground(pollCtx, pollFailed, s.PollRemoteHosts)
+	}()
+
 	ticker := time.NewTicker(s.pollInterval())
 	defer ticker.Stop()
 
-	if err := s.Tick(ctx, &wg); err != nil {
+	if err := s.schedule(ctx, &wg); err != nil {
 		return err
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-pollFailed:
+			return err
 		case <-ticker.C:
-			if err := s.Tick(ctx, &wg); err != nil {
+			if err := s.schedule(ctx, &wg); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
-	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
-		return err
+func (s *Server) pollInBackground(ctx context.Context, failed chan<- error, poll func(context.Context) error) {
+	ticker := time.NewTicker(s.pollInterval())
+	defer ticker.Stop()
+	for {
+		if err := poll(ctx); err != nil {
+			if ctx.Err() == nil {
+				failed <- err
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
+}
+
+func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	if err := s.PollUsage(ctx); err != nil {
 		return err
 	}
-	if err := s.dispatchQueuedJobs(ctx, wg, ""); err != nil {
+	if err := s.PollRemoteHosts(ctx); err != nil {
 		return err
 	}
-	if err := s.PollRemoteHosts(ctx); err != nil {
+	return s.schedule(ctx, wg)
+}
+
+func (s *Server) schedule(ctx context.Context, wg *sync.WaitGroup) error {
+	if _, err := s.Store.ReapExpiredLeases(ctx); err != nil {
+		return err
+	}
+	if err := s.dispatchQueuedJobs(ctx, wg, ""); err != nil {
 		return err
 	}
 	if err := s.ProcessWakes(ctx); err != nil {
@@ -231,10 +324,7 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	if err := s.ProcessIdlePings(ctx); err != nil {
 		return err
 	}
-	if err := s.CheckRunningWorkers(ctx); err != nil {
-		return err
-	}
-	return nil
+	return s.CheckRunningWorkers(ctx)
 }
 
 func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onlyJobID string) error {
@@ -259,6 +349,9 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			}
 		}
 		for _, candidate := range queued {
+			if s.awaitingFirstUsagePoll() && needsAccount(candidate, s.Config) {
+				continue
+			}
 			var pooled *poolDispatch
 			if tier, ok := s.Config.Tiers[candidate.Tier]; ok && tier.IsPool() {
 				if harness, _ := JobHarnessAndModel(candidate, s.Config); harness == "" {
@@ -293,18 +386,7 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 			} else if harness != "" {
 				dec := SelectAccount(s.Config, harness, model, readings, now)
 				if !dec.Selected {
-					if s.holdQueuedJob(ctx, candidate, dec.WaitReason, dec.WaitReason) {
-						_, _ = s.Store.RecordEvent(ctx, Event{
-							Namespace: candidate.Namespace,
-							JobID:     candidate.ID,
-							SessionID: candidate.SessionID,
-							Harness:   harness,
-							Tier:      candidate.Tier,
-							Kind:      EventMeterWait,
-							Reason:    dec.WaitReason,
-							CreatedAt: now.Unix(),
-						})
-					}
+					s.holdForMeter(ctx, candidate, harness, dec.WaitReason, now)
 					continue
 				}
 				account, selectionReason = dec.Account.Name, dec.Reason
@@ -328,7 +410,8 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 				}
 				continue
 			}
-			delete(s.waitCauses, job.ID)
+			s.forgetWaitCause(job.ID)
+			delete(s.meterWaits, cmp.Or(job.Tier, harness))
 			selection := ""
 			if selectionReason != "" {
 				selection = fmt.Sprintf(" account=%s reason=%q", job.Account, selectionReason)
@@ -349,6 +432,14 @@ func (s *Server) dispatchQueuedJobs(ctx context.Context, wg *sync.WaitGroup, onl
 		}
 	}
 	return nil
+}
+
+func needsAccount(job Job, cfg Config) bool {
+	if harness, _ := JobHarnessAndModel(job, cfg); harness != "" {
+		return true
+	}
+	tier, ok := cfg.Tiers[job.Tier]
+	return ok && tier.IsPool()
 }
 
 func (s *Server) RunQueuedJob(ctx context.Context, dbPath, jobID string, report func(error)) error {
@@ -384,6 +475,9 @@ func (s *Server) PollUsage(ctx context.Context) error {
 	s.lastUsagePoll = now
 
 	for _, failure := range RefreshUsage(ctx, s.Store, s.Config, s.agyUsageRunner()) {
+		if ctx.Err() != nil {
+			break
+		}
 		s.logf("account %s: usage poll: %v", failure.Account, failure.Err)
 	}
 	return nil

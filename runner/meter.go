@@ -63,7 +63,9 @@ type AgyUsageRunner interface {
 type ExecAgyUsageRunner struct{}
 
 func (ExecAgyUsageRunner) RunAgyUsage(ctx context.Context) ([]byte, error) {
-	return exec.CommandContext(ctx, "agy", "usage", "--json").Output()
+	cmd := exec.CommandContext(ctx, "agy", "usage", "--json")
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
 }
 
 func clampFraction(f float64) float64 {
