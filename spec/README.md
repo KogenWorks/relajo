@@ -16,6 +16,8 @@ The files in `features/` describe behaviour the code under `runner/` already has
 - `session_handoffs.feature`: handoffs, continuation sessions and hook delivery of messages.
 - `guardrail_events.feature`: denied and overridden commands, output spooling and stuck workers, with the events they record.
 
-## Quint model
+## Quint models
 
-`quint/runner.qnt` models local jobs and handoffs. Its `safety` invariant says that running local jobs stay within the capability limit, a job ends once, a parent is woken at most once per job and a handoff completes once. It also covers the requeue of expired idempotent jobs. The check runs the model's tests and a simulation of the invariant, both with a fixed seed.
+The check covers every `.qnt` file in the repository, including the `model.qnt` files kept with past Intents under `.kogen/intents/`. For each file it runs the model's tests and a simulation of its invariants, both with a fixed seed. The invariants are the names on the file's `// invariant: <name>` lines, or `safety` when it has no such line.
+
+`quint/runner.qnt` models local jobs and handoffs. Its `safety` invariant says that running local jobs stay within the capability limit, a job ends once, a parent is woken at most once per job and a handoff completes once. It also covers the requeue of expired idempotent jobs.

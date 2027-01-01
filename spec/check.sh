@@ -76,9 +76,21 @@ for (const file of files) {
 }
 JS
 
-model=$spec_dir/quint/runner.qnt
-"$KOGEN_NODE" "$KOGEN_QUINT" test "$model" --backend=typescript --seed=1 || status=1
-"$KOGEN_NODE" "$KOGEN_QUINT" run "$model" --backend=typescript --seed=1 \
-	--invariant=safety --max-samples=500 --max-steps=30 || status=1
+repo_dir=$(dirname -- "$spec_dir")
+models=$(find "$repo_dir" -name .git -prune -o -type f -name '*.qnt' -print | sort)
+if [ -z "$models" ]; then
+	echo "spec: no .qnt model in $repo_dir" >&2
+	exit 1
+fi
+
+while IFS= read -r model; do
+	echo "spec: ${model#"$repo_dir"/}"
+	invariants=$(awk '$1 == "//" && $2 == "invariant:" { printf "%s%s", separator, $3; separator = " and " }' "$model")
+	"$KOGEN_NODE" "$KOGEN_QUINT" test "$model" --backend=typescript --seed=1 </dev/null || status=1
+	"$KOGEN_NODE" "$KOGEN_QUINT" run "$model" --backend=typescript --seed=1 \
+		--invariant="${invariants:-safety}" --max-samples=500 --max-steps=30 </dev/null || status=1
+done <<END_OF_MODELS
+$models
+END_OF_MODELS
 
 exit "$status"
