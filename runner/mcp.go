@@ -260,11 +260,13 @@ func (m *MCPServer) handleToolCall(ctx context.Context, req rpcRequest, timeout 
 	var params struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
+		Meta      callerMeta     `json:"_meta"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		resp.Error = &rpcError{Code: -32602, Message: "invalid params"}
 		return resp
 	}
+	ctx = withCallerMeta(ctx, params.Meta)
 	type callOutcome struct {
 		text    string
 		isError bool

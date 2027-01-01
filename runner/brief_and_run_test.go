@@ -37,6 +37,9 @@ func openBriefTestMCP(t *testing.T) (*MCPServer, *Store, string) {
 		Store:     store,
 		Config:    cfg,
 		RelBinary: "/bin/true",
+		HasEnvFunc: func(string) (string, bool) {
+			return "", false
+		},
 	}
 	return srv, store, dir
 }

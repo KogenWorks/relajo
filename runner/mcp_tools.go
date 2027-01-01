@@ -297,14 +297,6 @@ func stringArgument(args map[string]any, name string) string {
 	return strings.TrimSpace(text)
 }
 
-func (m *MCPServer) parentSession() string {
-	if m.ParentEnv != "" {
-		return m.ParentEnv
-	}
-	parent, _ := m.lookupEnv("RELAJO_SESSION")
-	return parent
-}
-
 func readBriefFile(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -368,13 +360,17 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	if err != nil {
 		return "", fmt.Errorf("tier %q has invalid effort in %s: %w", tierName, cfg.Path, err)
 	}
+	parentSessionID, err := m.callerSession(ctx)
+	if err != nil {
+		return "", err
+	}
 	spawner := Spawner{
 		Store:           m.Store,
 		Config:          cfg,
 		DBPath:          m.DBPath,
 		Namespace:       m.Namespace,
 		RelBinary:       m.RelBinary,
-		ParentSessionID: m.parentSession(),
+		ParentSessionID: parentSessionID,
 		SSHRunner:       m.SSHRunner,
 	}
 	request := SpawnRequest{
@@ -743,7 +739,10 @@ func (m *MCPServer) describeOwningHost(ctx context.Context, cfg Config, sess Ses
 }
 
 func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any) (string, error) {
-	sender := m.parentSession()
+	sender, err := m.callerSession(ctx)
+	if err != nil {
+		return "", err
+	}
 	wake, _ := args["wake"].(bool)
 	var thenNotify string
 	if notifyMe, _ := args["notify-me"].(bool); notifyMe {
