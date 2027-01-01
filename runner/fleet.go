@@ -153,6 +153,9 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 				}
 			}
 		}
+		if err := q.Store.RefreshAliases(ctx); err != nil {
+			return FleetSnapshot{}, err
+		}
 		snapshot.Tiers, err = q.tiers(ctx, now)
 		if err != nil {
 			return FleetSnapshot{}, err

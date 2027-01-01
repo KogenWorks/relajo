@@ -58,7 +58,7 @@ rel message send factory-manager "status?"
 
 An alias names one session; giving it to another session moves it. It starts with a lowercase letter, has up to 64 lowercase letters, digits, `-` or `_`, is not a UUID and does not start with `job-`. The `rel check`, `rel sessions`, `rel message` and `rel commitment` commands and the MCP tools accept an alias where they take a session id, and `rel fleet` shows `alias=<name>`. `--alias` on `sessions open` works for `claude` only, because other harnesses have no session id at launch. Agents use `relajo_alias`, or the `alias` argument of `relajo_spawn`.
 
-Aliases travel with `rel sessions export`, `import` and `sync`; after a sync every host resolves a name to the same session and its owning host, and the most recent change wins.
+Aliases are shared with the configured hosts. Setting or clearing one sends the change to every configured host, and resolving or listing aliases first asks those hosts for theirs, so a host also sees aliases from a machine that cannot reach it once they have been sent, and a machine sees aliases made on the hosts it configures. The most recent change wins. A host that cannot be reached is reported as a warning and what this machine already knows is used. Aliases also travel with `rel sessions export`, `import` and `sync`. Messaging a session still requires its owning host to be configured here.
 
 ### Workers
 

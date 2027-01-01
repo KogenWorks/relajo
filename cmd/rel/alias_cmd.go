@@ -64,6 +64,9 @@ func sessionAliasCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("sessions", err.Error())
 			}
 			defer store.Close()
+			if err := store.RefreshAliases(cmd.Context()); err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			aliases, err := store.ListAliases(cmd.Context())
 			if err != nil {
 				return opts.fail("sessions", err.Error())

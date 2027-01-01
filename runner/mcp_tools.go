@@ -107,7 +107,7 @@ func (m *MCPServer) tools() []mcpTool {
 		},
 		{
 			name:        toolAlias,
-			description: "Name a session with a short alias usable wherever a session id is accepted, and synced across hosts with the session catalog. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.",
+			description: "Name a session with a short alias usable wherever a session id is accepted, and shared with configured hosts. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.",
 			parameters: []toolParameter{
 				{name: "name", kind: "string", description: "Alias such as outreach or factory-manager", required: true},
 				{name: "session", kind: "string", description: "Session UUID, alias or worker job id to name; omit to clear the alias"},
@@ -619,6 +619,9 @@ func lastSeen(sess Session) int64 {
 }
 
 func (m *MCPServer) sessions(ctx context.Context, args map[string]any) (string, error) {
+	if err := m.Store.RefreshAliases(ctx); err != nil {
+		return "", err
+	}
 	var sessions []Session
 	var err error
 	if query := stringArgument(args, "query"); query != "" {

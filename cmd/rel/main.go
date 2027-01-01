@@ -81,6 +81,7 @@ func (o *appOpts) openEnv() (runner.Config, string, *runner.Store, error) {
 	if err != nil {
 		return cfg, "", nil, err
 	}
+	store.AliasPeers = &runner.AliasPeers{Hosts: cfg.Hosts, SSH: runner.ExecSSHRunner{}, Warnings: o.errOut}
 	return cfg, dbPath, store, nil
 }
 

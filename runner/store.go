@@ -66,6 +66,8 @@ type Promise struct {
 type Store struct {
 	DB  *sql.DB
 	Now func() time.Time
+
+	AliasPeers *AliasPeers
 }
 
 type Capability struct {

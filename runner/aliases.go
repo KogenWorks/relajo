@@ -106,6 +106,9 @@ func (s *Store) ResolveAlias(ctx context.Context, target string) (string, error)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return target, err
 	}
+	if err := s.RefreshAliases(ctx); err != nil {
+		return target, err
+	}
 	alias, err := s.lookupAlias(ctx, target)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
 		return target, nil
@@ -120,14 +123,23 @@ func (s *Store) SetAlias(ctx context.Context, name, sessionID string) error {
 	if _, err := s.GetSession(ctx, sessionID); err != nil {
 		return fmt.Errorf("alias %q: session %q: %w", name, sessionID, err)
 	}
+	if err := s.RefreshAliases(ctx); err != nil {
+		return err
+	}
 	previous, err := s.lookupAlias(ctx, name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return s.writeAlias(ctx, SessionAlias{Name: name, SessionID: sessionID, UpdatedAt: s.aliasStampAfter(previous)})
+	if err := s.writeAlias(ctx, SessionAlias{Name: name, SessionID: sessionID, UpdatedAt: s.aliasStampAfter(previous)}); err != nil {
+		return err
+	}
+	return s.publishAliases(ctx)
 }
 
 func (s *Store) ClearAlias(ctx context.Context, name string) error {
+	if err := s.RefreshAliases(ctx); err != nil {
+		return err
+	}
 	alias, err := s.lookupAlias(ctx, name)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
 		return fmt.Errorf("unknown alias %q", name)
@@ -137,7 +149,10 @@ func (s *Store) ClearAlias(ctx context.Context, name string) error {
 	}
 	alias.Cleared = true
 	alias.UpdatedAt = s.aliasStampAfter(alias)
-	return s.writeAlias(ctx, alias)
+	if err := s.writeAlias(ctx, alias); err != nil {
+		return err
+	}
+	return s.publishAliases(ctx)
 }
 
 func (s *Store) aliasStampAfter(previous SessionAlias) int64 {

@@ -50,6 +50,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if filter.ParentID, err = store.ResolveAlias(cmd.Context(), filter.ParentID); err != nil {
 				return opts.fail("sessions", err.Error())
 			}
+			if err := store.RefreshAliases(cmd.Context()); err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			now := time.Now()
 			sessions, err := store.ListSessionsFiltered(cmd.Context(), filter, cfg, now)
 			if err != nil {
@@ -344,6 +347,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	retryCmd.Flags().BoolVar(&retryPrint, "print", false, "print retry decision and command without running")
 
 	var exportSince, exportID string
+	var exportAliases, importAliasesOnly bool
 	exportCmd := &cobra.Command{
 		Use:   "export",
 		Short: "Export redacted compact session catalog rows as JSON",
@@ -358,7 +362,12 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if cmd.Flags().Changed("namespace") {
 				ns = opts.namespace
 			}
-			rows, err := store.ExportCatalogRows(cmd.Context(), ns)
+			var rows []runner.CatalogRow
+			if exportAliases {
+				rows, err = store.ExportAliasRows(cmd.Context())
+			} else {
+				rows, err = store.ExportCatalogRows(cmd.Context(), ns)
+			}
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
@@ -389,6 +398,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	exportCmd.Flags().StringVar(&exportSince, "since", "", "only rows updated at or after this time (RFC 3339 or Unix seconds)")
 	exportCmd.Flags().StringVar(&exportID, "id", "", "only this session, if this machine owns it")
 
+	exportCmd.Flags().BoolVar(&exportAliases, "aliases", false, "only sessions that have or had an alias")
+
 	importCmd := &cobra.Command{
 		Use:   "import",
 		Short: "Import redacted compact session catalog rows from stdin JSON",
@@ -407,7 +418,11 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("sessions", err.Error())
 			}
 			defer store.Close()
-			count, err := store.ImportCatalogRows(cmd.Context(), rows)
+			importRows := store.ImportCatalogRows
+			if importAliasesOnly {
+				importRows = store.MergeAliasRows
+			}
+			count, err := importRows(cmd.Context(), rows)
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
@@ -416,6 +431,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			return r.Flush()
 		},
 	}
+
+	importCmd.Flags().BoolVar(&importAliasesOnly, "aliases", false, "apply aliases, adding only sessions this machine does not have")
 
 	var syncPush, syncPull bool
 	syncCmd := &cobra.Command{
