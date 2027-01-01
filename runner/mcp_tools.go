@@ -24,7 +24,7 @@ const (
 	toolFleet            = "relajo_fleet"
 	toolAlias            = "relajo_alias"
 	defaultSessionsLimit = DefaultListLimit
-	promptPreviewRunes   = 80
+	promptPreviewRunes   = 60
 	recentJobsLimit      = 10
 )
 
@@ -46,7 +46,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 	return []mcpTool{
 		{
 			name:        toolSpawn,
-			description: "Example: {\"task\":\"test\",\"tier\":\"cheap\"}. Avoid: task|brief_file only.",
+			description: "Example: {\"task\":\"test\",\"tier\":\"cheap\"}. Avoid: two briefs.",
 			parameters: []toolParameter{
 				{name: "task", kind: "string"},
 				{name: "brief_file", kind: "string"},
@@ -63,7 +63,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolStatus,
-			description: "Example: {\"ids\":[\"j1\"]}. Avoid: not job_id.",
+			description: "Example: {\"ids\":[\"j1\"]}. Avoid: job_id.",
 			parameters: []toolParameter{
 				{name: "id", kind: "string"},
 				{name: "ids", kind: "array"},
@@ -73,7 +73,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolWait,
-			description: "Example: {\"ids\":[\"j1\"],\"timeout\":\"5m\"}. Avoid: need id|ids.",
+			description: "Example: {\"ids\":[\"j1\"],\"timeout\":\"5m\"}. Avoid: no ids.",
 			parameters: []toolParameter{
 				{name: "id", kind: "string"},
 				{name: "ids", kind: "array"},
@@ -85,7 +85,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolStop,
-			description: "Example: {\"id\":\"j1\"}. Avoid: job id only.",
+			description: "Example: {\"id\":\"j1\"}. Avoid: alias.",
 			parameters: []toolParameter{
 				{name: "id", kind: "string", required: true},
 			},
@@ -93,7 +93,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolMessage,
-			description: "Example: {\"session\":\"a\",\"message\":\"hi\"}. Avoid: non-empty.",
+			description: "Example: {\"session\":\"a\",\"message\":\"hi\"}. Avoid: empty.",
 			parameters: []toolParameter{
 				{name: "session", kind: "string", required: true},
 				{name: "message", kind: "string", required: true},
@@ -104,7 +104,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolSessions,
-			description: "Example: {\"query\":\"x\",\"limit\":10}. Avoid: limit>=1.",
+			description: "Example: {\"query\":\"x\",\"limit\":10}. Avoid: limit 0.",
 			parameters: []toolParameter{
 				{name: "query", kind: "string"},
 				{name: "limit", kind: "integer"},
@@ -114,7 +114,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolFleet,
-			description: "Example: {}. Avoid: needless refresh.",
+			description: "Example: {}. Avoid: refresh.",
 			parameters: []toolParameter{
 				{name: "refresh", kind: "boolean"},
 			},
@@ -122,7 +122,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolAlias,
-			description: "Example: {\"name\":\"a\",\"session\":\"j1\"}. Avoid: name req.",
+			description: "Example: {\"name\":\"a\",\"session\":\"j1\"}. Avoid: no name.",
 			parameters: []toolParameter{
 				{name: "name", kind: "string", required: true},
 				{name: "session", kind: "string"},
@@ -160,9 +160,8 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 			}
 		}
 		schema := map[string]any{
-			"type":                 "object",
-			"properties":           properties,
-			"additionalProperties": false,
+			"type":       "object",
+			"properties": properties,
 		}
 		if len(required) > 0 {
 			schema["required"] = required
@@ -879,14 +878,31 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 			return "", err
 		}
 	}
+	localHost, err := os.Hostname()
+	if err != nil {
+		return "", err
+	}
 	var lines []string
 	for _, sess := range sessions {
 		alias, err := m.Store.AliasField(ctx, "alias", sess.ID)
 		if err != nil {
 			return "", err
 		}
-		lines = append(lines, fmt.Sprintf("%s harness=%s state=%s host=%s cwd=%s%s prompt=%q",
-			sess.ID, sess.Harness, cmp.Or(sess.State, "unknown"), sess.Host, sess.Cwd, alias, singleLinePreview(sess.FirstPrompt, promptPreviewRunes)))
+		line := sess.ID + " harness=" + sess.Harness
+		if sess.State != "" {
+			line += " state=" + sess.State
+		}
+		if sess.Host != "" && sess.Host != localHost {
+			line += " host=" + sess.Host
+		}
+		if sess.Cwd != "" {
+			line += " cwd=" + ShortenHome(sess.Cwd)
+		}
+		line += alias
+		if preview := singleLinePreview(sess.FirstPrompt, promptPreviewRunes); preview != "" {
+			line += fmt.Sprintf(" prompt=%q", preview)
+		}
+		lines = append(lines, line)
 	}
 	if explicitLimit {
 		return strings.Join(lines, "\n"), nil

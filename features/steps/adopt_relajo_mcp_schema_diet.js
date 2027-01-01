@@ -12,7 +12,7 @@ const flag = { type: 'boolean' };
 const list = { type: 'array', items: { type: 'string' } };
 
 function objectSchema(properties, required) {
-  const schema = { type: 'object', properties, additionalProperties: false };
+  const schema = { type: 'object', properties };
   return required ? { ...schema, required } : schema;
 }
 

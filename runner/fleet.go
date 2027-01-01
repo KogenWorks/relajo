@@ -35,7 +35,7 @@ const (
 	fleetMaxRecordBytes      = 4 * 1024 * 1024
 	fleetMaxOutputBytes      = DefaultOutputMaxBytes
 	fleetDescriptionRunes    = 40
-	fleetHostErrorRunes      = 120
+	fleetHostErrorRunes      = 60
 	fleetUnknown             = "unknown"
 )
 
@@ -78,7 +78,7 @@ type FleetTier struct {
 	Effort          string       `json:"effort"`
 	Capability      string       `json:"capability"`
 	Description     string       `json:"description,omitempty"`
-	Meters          []FleetMeter `json:"meters"`
+	Meters          []FleetMeter `json:"meters,omitempty"`
 	SelectedAccount string       `json:"selected_account,omitempty"`
 	SelectionReason string       `json:"selection_reason,omitempty"`
 
@@ -90,7 +90,7 @@ type FleetCandidate struct {
 	Model           string       `json:"model"`
 	Effort          string       `json:"effort"`
 	Capability      string       `json:"capability"`
-	Meters          []FleetMeter `json:"meters"`
+	Meters          []FleetMeter `json:"meters,omitempty"`
 	SelectedAccount string       `json:"selected_account,omitempty"`
 	SelectionReason string       `json:"selection_reason,omitempty"`
 }
@@ -206,9 +206,18 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	}
 	if !q.Full {
 		snapshot.OmittedNodes = len(all) - len(selected)
+		omitDefaultNamespaces(snapshot.Nodes)
 		boundFleetNodes(&snapshot, fleetMaxOutputBytes)
 	}
 	return snapshot, nil
+}
+
+func omitDefaultNamespaces(nodes []FleetNode) {
+	for i := range nodes {
+		if nodes[i].Namespace == DefaultNamespace {
+			nodes[i].Namespace = ""
+		}
+	}
 }
 
 func probeFailed(hosts []FleetHost, name string) bool {
@@ -825,9 +834,21 @@ func shortenFleetPreviews(s *FleetSnapshot) {
 	}
 }
 
+func dropFleetHostHardware(s *FleetSnapshot) {
+	if len(s.Tiers) == 0 {
+		return
+	}
+	for i, host := range s.Hosts {
+		s.Hosts[i] = FleetHost{
+			Name: host.Name, Location: host.Location, SSH: host.SSH, Reachable: host.Reachable,
+			Error: host.Error, Capabilities: host.Capabilities, ActiveWorkers: host.ActiveWorkers,
+		}
+	}
+}
+
 func dropFleetTierQuotas(s *FleetSnapshot) {
 	for i, tier := range s.Tiers {
-		s.Tiers[i].Meters, s.Tiers[i].SelectedAccount, s.Tiers[i].SelectionReason = []FleetMeter{}, "", ""
+		s.Tiers[i].Meters, s.Tiers[i].SelectedAccount, s.Tiers[i].SelectionReason = nil, "", ""
 		s.Tiers[i].Candidates = nil
 		if len(tier.Candidates) > 0 {
 			s.Tiers[i].Harness, s.Tiers[i].Model = tier.Candidates[0].Harness, tier.Candidates[0].Model
@@ -842,9 +863,9 @@ func dropFleetTierDescriptions(s *FleetSnapshot) {
 }
 
 func compactFleetHeader(snapshot *FleetSnapshot, maxBytes int) {
-	for _, compact := range []func(*FleetSnapshot){shortenFleetPreviews, dropFleetTierQuotas, dropFleetTierDescriptions} {
+	for _, compact := range []func(*FleetSnapshot){shortenFleetPreviews, dropFleetHostHardware, dropFleetTierQuotas, dropFleetTierDescriptions} {
 		header := FleetSnapshot{Hosts: snapshot.Hosts, Tiers: snapshot.Tiers, OmittedNodes: len(snapshot.Nodes)}
-		if fleetFits(header, maxBytes/2) {
+		if fleetFits(header, maxBytes*2/3) {
 			return
 		}
 		compact(snapshot)

@@ -819,7 +819,7 @@ func ScanAndIndexSessions(ctx context.Context, store *Store, home, namespace, ho
 
 type CatalogRow struct {
 	ID              string   `json:"id"`
-	Namespace       string   `json:"namespace"`
+	Namespace       string   `json:"namespace,omitempty"`
 	Harness         string   `json:"harness"`
 	Kind            string   `json:"kind,omitempty"`
 	Host            string   `json:"host,omitempty"`

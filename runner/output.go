@@ -16,9 +16,10 @@ const (
 	LevelNote    = "note"
 
 	DefaultListLimit           = 20
-	DefaultOutputMaxBytes      = 4096
+	DefaultOutputMaxBytes      = 1500
 	JobResultPreviewRunes      = 400
 	SessionSnippetPreviewRunes = 200
+	ListPreviewRunes           = 80
 	MaxJobSummaryRunes         = 2500
 	JobAnswerFileName          = "answer.txt"
 	JobErrorFileName           = "error.txt"
@@ -100,6 +101,20 @@ func (r *Report) Flush() error {
 	}
 	_, err := fmt.Fprintf(r.Out, "%d errors, %d warnings, %d notes\n", c.Errors, c.Warnings, c.Notes)
 	return err
+}
+
+func ShortenHome(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || home == string(filepath.Separator) {
+		return path
+	}
+	if path == home {
+		return "~"
+	}
+	if rest, inside := strings.CutPrefix(path, home+string(filepath.Separator)); inside {
+		return "~" + string(filepath.Separator) + rest
+	}
+	return path
 }
 
 func FitRows(total int, fits func(shown int) (bool, error)) (int, error) {

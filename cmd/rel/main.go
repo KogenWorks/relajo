@@ -456,9 +456,9 @@ func jobCmd(opts *appOpts) *cobra.Command {
 					ID                string `json:"id"`
 					Status            string `json:"status"`
 					Capability        string `json:"capability"`
-					Namespace         string `json:"namespace"`
+					Namespace         string `json:"namespace,omitempty"`
 					Cwd               string `json:"cwd,omitempty"`
-					CheckStatus       string `json:"check"`
+					CheckStatus       string `json:"check,omitempty"`
 					Host              string `json:"host,omitempty"`
 					Account           string `json:"account,omitempty"`
 					WaitReason        string `json:"reason,omitempty"`
@@ -475,10 +475,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				}
 				entries := make([]jobListEntry, 0, len(jobs))
 				for _, j := range jobs {
-					checkStatus := j.CheckStatus
-					if checkStatus == "" {
-						checkStatus = runner.JobCheckUnchecked
-					}
+					shown := jobListFields(j, byteBounded)
 					sessionID, err := store.JobSessionID(cmd.Context(), j)
 					if err != nil {
 						return opts.fail(j.ID, err.Error())
@@ -487,9 +484,9 @@ func jobCmd(opts *appOpts) *cobra.Command {
 						ID:                j.ID,
 						Status:            j.Status,
 						Capability:        j.Capability,
-						Namespace:         j.Namespace,
-						Cwd:               j.Cwd,
-						CheckStatus:       checkStatus,
+						Namespace:         shown.namespace,
+						Cwd:               shown.cwd,
+						CheckStatus:       shown.check,
 						Host:              j.Host,
 						Account:           j.Account,
 						Tier:              j.Tier,
@@ -504,7 +501,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 						entry.ExitCode = &code
 					}
 					if j.Result != "" {
-						preview, truncated, resultPath, err := runner.FormatJobResult(store.Path, j.ID, j.Result, listFull)
+						preview, truncated, resultPath, err := jobListResult(store.Path, j, listFull, byteBounded)
 						if err != nil {
 							return opts.fail(j.ID, err.Error())
 						}
@@ -521,19 +518,8 @@ func jobCmd(opts *appOpts) *cobra.Command {
 					entries = append(entries, entry)
 				}
 				if byteBounded {
-					shown, err := runner.FitRows(len(entries), func(n int) (bool, error) {
-						var buf bytes.Buffer
-						err := writeJSON(&buf, entries[:n])
-						return buf.Len() <= runner.DefaultOutputMaxBytes, err
-					})
-					if err != nil {
+					if entries, err = fitJSONRows(opts.errOut, entries, total, "jobs"); err != nil {
 						return opts.fail("job", err.Error())
-					}
-					entries = entries[:shown]
-					if shown < total {
-						if _, err := fmt.Fprintln(opts.errOut, truncationMessage(shown, total, "jobs")); err != nil {
-							return err
-						}
 					}
 				}
 				return writeJSON(opts.out, entries)
@@ -541,11 +527,17 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			r := opts.report(opts.out)
 			var rowEnds []int
 			for _, j := range jobs {
-				checkStatus := j.CheckStatus
-				if checkStatus == "" {
-					checkStatus = runner.JobCheckUnchecked
+				shown := jobListFields(j, byteBounded)
+				msg := fmt.Sprintf("status=%s capability=%s", j.Status, j.Capability)
+				if shown.namespace != "" {
+					msg += " namespace=" + shown.namespace
 				}
-				msg := fmt.Sprintf("status=%s capability=%s namespace=%s cwd=%s check=%s", j.Status, j.Capability, j.Namespace, j.Cwd, checkStatus)
+				if shown.cwd != "" || !byteBounded {
+					msg += " cwd=" + shown.cwd
+				}
+				if shown.check != "" {
+					msg += " check=" + shown.check
+				}
 				if j.Host != "" {
 					msg += " host=" + j.Host
 				}
@@ -572,7 +564,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 					msg += " session_id=" + sessionID
 				}
 				if j.Result != "" {
-					preview, truncated, resultPath, err := runner.FormatJobResult(store.Path, j.ID, j.Result, listFull)
+					preview, truncated, resultPath, err := jobListResult(store.Path, j, listFull, byteBounded)
 					if err != nil {
 						return opts.fail(j.ID, err.Error())
 					}
@@ -759,6 +751,39 @@ func jobCmd(opts *appOpts) *cobra.Command {
 
 	jc.AddCommand(addCmd, listCmd, stopCmd, artifactCmd, waitCmd, runCmd, retryCmd)
 	return jc
+}
+
+type jobListShownFields struct {
+	namespace, cwd, check string
+}
+
+func jobListFields(job runner.Job, compact bool) jobListShownFields {
+	fields := jobListShownFields{namespace: job.Namespace, cwd: job.Cwd, check: cmp.Or(job.CheckStatus, runner.JobCheckUnchecked)}
+	if !compact {
+		return fields
+	}
+	fields.cwd = runner.ShortenHome(fields.cwd)
+	if fields.namespace == runner.DefaultNamespace {
+		fields.namespace = ""
+	}
+	if fields.check == runner.JobCheckUnchecked {
+		fields.check = ""
+	}
+	return fields
+}
+
+func jobListResult(dbPath string, job runner.Job, full, compact bool) (preview string, truncated bool, path string, err error) {
+	preview, truncated, path, err = runner.FormatJobResult(dbPath, job.ID, job.Result, full)
+	if err != nil || !compact {
+		return preview, truncated, path, err
+	}
+	if short, cut := runner.TruncateRunes(strings.Join(strings.Fields(preview), " "), runner.ListPreviewRunes); cut {
+		preview, truncated = short, true
+		if path == "" {
+			path, err = runner.WriteJobResultFile(dbPath, job.ID, job.Result)
+		}
+	}
+	return preview, truncated, runner.ShortenHome(path), err
 }
 
 func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {

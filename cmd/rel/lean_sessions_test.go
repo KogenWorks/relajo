@@ -164,8 +164,8 @@ func TestCLIPromisesAndChecks(t *testing.T) {
 	if code := run([]string{"--db", dbPath, "job", "list"}, &out, &errOut); code != 0 {
 		t.Fatalf("job list exit=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "check=unchecked") {
-		t.Fatalf("expected check=unchecked before stop hook: %s", out.String())
+	if !strings.Contains(out.String(), failJobID+":") || strings.Contains(out.String(), "check=") {
+		t.Fatalf("got %s, want the job listed without a default check field before the stop hook", out.String())
 	}
 
 	transcript := filepath.Join(t.TempDir(), "t.jsonl")

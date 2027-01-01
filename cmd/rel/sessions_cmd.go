@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -65,6 +66,11 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
+			compact := !listFull && !cmd.Flags().Changed("limit")
+			localHost, err := os.Hostname()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			truncatedMsg := ""
 			if !listFull && listLimit > 0 && total > listLimit {
 				truncatedMsg = truncationMessage(listLimit, total, "sessions")
@@ -87,6 +93,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					view := runner.ViewListedSession(cmd.Context(), store, s, now)
 					row := runner.SessionToCatalogRow(s)
 					row.State = view.State
+					if compact {
+						compactCatalogRow(&row, localHost)
+					}
 					lastActionAt := ""
 					if view.LastEntryAt > 0 {
 						lastActionAt = time.Unix(view.LastEntryAt, 0).UTC().Format(time.RFC3339)
@@ -100,13 +109,30 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 						LiveRuntimeState:  runner.EffectiveRuntimeState(s),
 					})
 				}
+				if compact {
+					if entries, err = fitJSONRows(opts.errOut, entries, total, "sessions"); err != nil {
+						return opts.fail("sessions", err.Error())
+					}
+				}
 				return writeJSON(opts.out, entries)
 			}
 			r := opts.report(opts.out)
 			for _, s := range sessions {
 				view := runner.ViewListedSession(cmd.Context(), store, s, now)
-				msg := fmt.Sprintf("harness=%s namespace=%s host=%s state=%s started_at=%d runtime_state=%s cache_state=%s",
-					s.Harness, s.Namespace, s.Host, view.State, s.StartedAt, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
+				msg := "harness=" + s.Harness
+				if !compact || s.Namespace != runner.DefaultNamespace {
+					msg += " namespace=" + s.Namespace
+				}
+				if !compact || s.Host != "" && s.Host != localHost {
+					msg += " host=" + s.Host
+				}
+				if !compact || view.State != "" {
+					msg += " state=" + view.State
+				}
+				if !compact || s.StartedAt != 0 {
+					msg += fmt.Sprintf(" started_at=%d", s.StartedAt)
+				}
+				msg += fmt.Sprintf(" runtime_state=%s cache_state=%s", runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
 				if view.LastAction != "" {
 					msg += " last_action=" + view.LastAction
 				}
@@ -132,7 +158,11 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					msg += " outcome=" + s.Outcome
 				}
 				if s.Cwd != "" {
-					msg += " cwd=" + s.Cwd
+					cwd := s.Cwd
+					if compact {
+						cwd = runner.ShortenHome(cwd)
+					}
+					msg += " cwd=" + cwd
 				}
 				if s.ParentSessionID != "" {
 					msg += " parent=" + s.ParentSessionID
@@ -147,14 +177,33 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					msg += fmt.Sprintf(" compactions=%d", s.CompactionCount)
 				}
 				if s.Summary != "" {
-					msg += " " + formatFindSnippet("summary", s.Summary, listFull)
+					msg += " " + formatFindSnippet("summary", s.Summary, listFull, snippetRunes(compact))
 				}
 				r.Note(s.ID, msg)
 			}
-			if truncatedMsg != "" {
-				r.Warning("truncated", truncatedMsg)
+			render := func(shown int, notice string) *runner.Report {
+				out := opts.report(opts.out)
+				out.Findings = r.Findings[:shown:shown]
+				if notice != "" {
+					out.Warning("truncated", notice)
+				}
+				return out
 			}
-			return r.Flush()
+			shown := len(sessions)
+			if compact {
+				notice := func(n int) string {
+					if n < total {
+						return truncationMessage(n, total, "sessions")
+					}
+					return ""
+				}
+				shown, err = runner.FitRows(shown, func(n int) (bool, error) { return render(n, notice(n)).FitsDefaultOutput() })
+				if err != nil {
+					return opts.fail("sessions", err.Error())
+				}
+				truncatedMsg = notice(shown)
+			}
+			return render(shown, truncatedMsg).Flush()
 		},
 	}
 	listCmd.Flags().StringVar(&fHarness, "harness", "", "filter by harness")
@@ -214,18 +263,26 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				return opts.fail("sessions", err.Error())
 			}
 			now := time.Now()
+			compact := !findFull && !cmd.Flags().Changed("limit")
+			localHost, err := os.Hostname()
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
 			render := func(shown int) *runner.Report {
 				r := opts.report(opts.out)
 				for _, s := range sessions[:shown] {
-					msg := fmt.Sprintf("harness=%s host=%s runtime_state=%s cache_state=%s",
-						s.Harness, s.Host, runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
+					msg := "harness=" + s.Harness
+					if !compact || s.Host != "" && s.Host != localHost {
+						msg += " host=" + s.Host
+					}
+					msg += fmt.Sprintf(" runtime_state=%s cache_state=%s", runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
 					if s.Outcome != "" {
 						msg += " outcome=" + s.Outcome
 					}
 					if s.Summary != "" {
-						msg += " " + formatFindSnippet("summary", s.Summary, findFull)
+						msg += " " + formatFindSnippet("summary", s.Summary, findFull, snippetRunes(compact))
 					} else if s.FirstPrompt != "" {
-						msg += " " + formatFindSnippet("first_prompt", s.FirstPrompt, findFull)
+						msg += " " + formatFindSnippet("first_prompt", s.FirstPrompt, findFull, snippetRunes(compact))
 					}
 					r.Note(s.ID, msg)
 				}
@@ -235,7 +292,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				return r
 			}
 			shown := len(sessions)
-			if !findFull && !cmd.Flags().Changed("limit") {
+			if compact {
 				shown, err = runner.FitRows(shown, func(n int) (bool, error) { return render(n).FitsDefaultOutput() })
 				if err != nil {
 					return opts.fail("sessions", err.Error())
@@ -571,11 +628,48 @@ func truncationMessage(shown, total int, label string) string {
 	return fmt.Sprintf("showing %d of %d %s; pass --limit %d or --full for more", shown, total, label, total)
 }
 
-func formatFindSnippet(field, text string, full bool) string {
+func compactCatalogRow(row *runner.CatalogRow, localHost string) {
+	if row.Namespace == runner.DefaultNamespace {
+		row.Namespace = ""
+	}
+	if row.Host == localHost {
+		row.Host = ""
+	}
+	row.Cwd = runner.ShortenHome(row.Cwd)
+	row.Summary, _ = runner.TruncateRunes(row.Summary, runner.ListPreviewRunes)
+	row.FirstPrompt, _ = runner.TruncateRunes(row.FirstPrompt, runner.ListPreviewRunes)
+	row.Pointers = nil
+}
+
+func fitJSONRows[T any](errOut io.Writer, rows []T, total int, label string) ([]T, error) {
+	shown, err := runner.FitRows(len(rows), func(n int) (bool, error) {
+		var buf bytes.Buffer
+		err := writeJSON(&buf, rows[:n])
+		return buf.Len() <= runner.DefaultOutputMaxBytes, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if shown < total {
+		if _, err := fmt.Fprintln(errOut, truncationMessage(shown, total, label)); err != nil {
+			return nil, err
+		}
+	}
+	return rows[:shown], nil
+}
+
+func snippetRunes(compact bool) int {
+	if compact {
+		return runner.ListPreviewRunes
+	}
+	return runner.SessionSnippetPreviewRunes
+}
+
+func formatFindSnippet(field, text string, full bool, limit int) string {
 	if full {
 		return fmt.Sprintf("%s=%q", field, text)
 	}
-	preview, truncated := runner.TruncateRunes(text, runner.SessionSnippetPreviewRunes)
+	preview, truncated := runner.TruncateRunes(text, limit)
 	if !truncated {
 		return fmt.Sprintf("%s=%q", field, text)
 	}
