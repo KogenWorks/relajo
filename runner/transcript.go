@@ -21,6 +21,8 @@ const (
 	StateEnded   = "ended"
 )
 
+const taskNoticeTag = "<task-notification>"
+
 const (
 	HarnessClaude = "claude"
 	HarnessCodex  = "codex"
@@ -112,7 +114,7 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 			sum.LastActionAt = ev.Time
 		}
 		toolSeen = toolSeen || isTool
-		if sum.FirstPrompt == "" && ev.UserText != "" {
+		if sum.FirstPrompt == "" && !isTaskNotice(ev.UserText) {
 			sum.FirstPrompt = ev.UserText
 		}
 		if ev.SuccessResult {
@@ -245,6 +247,10 @@ func ParseTranscript(harness, path string, now time.Time, clearedCount int, prev
 	}
 	sum.State = StateIdle
 	return sum, nil
+}
+
+func isTaskNotice(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), taskNoticeTag)
 }
 
 func extractEvent(harness string, raw map[string]any) transcriptEvent {

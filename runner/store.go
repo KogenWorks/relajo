@@ -1821,6 +1821,9 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 	if sess.Namespace == "" {
 		sess.Namespace = DefaultNamespace
 	}
+	if isTaskNotice(sess.FirstPrompt) {
+		sess.FirstPrompt = ""
+	}
 	now := s.nowUnix()
 	if sess.Host != "" {
 		if err := s.UpsertHost(ctx, sess.Host); err != nil {
@@ -1880,7 +1883,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			pgid = CASE WHEN excluded.pgid IS NOT NULL THEN excluded.pgid ELSE sessions.pgid END,
 			proc_start_time = CASE WHEN excluded.proc_start_time != '' THEN excluded.proc_start_time ELSE sessions.proc_start_time END,
 			cwd = CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END,
-			first_prompt = CASE WHEN excluded.first_prompt != '' THEN excluded.first_prompt ELSE sessions.first_prompt END,
+			first_prompt = CASE WHEN sessions.first_prompt != '' AND sessions.first_prompt NOT LIKE '<task-notification>%' THEN sessions.first_prompt ELSE excluded.first_prompt END,
 			exited_at = CASE WHEN excluded.exited_at IS NOT NULL THEN excluded.exited_at ELSE sessions.exited_at END,
 			last_compacted_at = CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END,
 			is_base = CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END,
