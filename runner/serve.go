@@ -262,7 +262,7 @@ func (s *Server) refuseForHeadroom(ctx context.Context, job Job, host, cause, re
 	})
 }
 
-func (s *Server) Run(ctx context.Context) error {
+func (s *Server) Run(ctx context.Context) (err error) {
 	if err := s.recoverAtStartup(ctx); err != nil {
 		return err
 	}
@@ -270,6 +270,14 @@ func (s *Server) Run(ctx context.Context) error {
 	defer wg.Wait()
 	ctx, stopJobs := context.WithCancel(ctx)
 	defer stopJobs()
+
+	var jobQueued <-chan struct{}
+	if listener, listenErr := listenForQueuedJobs(s.Store.Path, s.logf); listenErr != nil {
+		s.logf("wake socket unavailable, polling only: %v", listenErr)
+	} else {
+		defer func() { err = errors.Join(err, listener.close()) }()
+		jobQueued = listener.queued
+	}
 
 	s.logf("started host=%s poll=%s", s.localHost(), s.pollInterval())
 
@@ -319,6 +327,10 @@ func (s *Server) Run(ctx context.Context) error {
 			return nil
 		case err := <-pollFailed:
 			return err
+		case <-jobQueued:
+			if err := scheduleUntilStopped(); err != nil {
+				return err
+			}
 		case <-ticker.C:
 			if err := scheduleUntilStopped(); err != nil {
 				return err

@@ -82,6 +82,16 @@ Feature: Worker run lifecycle
     When the runner tries to dispatch them many times
     Then one meter wait event is recorded until the reason changes or a job of the tier is dispatched
 
+  Scenario: Queueing a local job wakes the running service
+    Given a running service
+    When a local job is queued
+    Then the job is dispatched without waiting for the next poll
+
+  Scenario: The service polls for queued jobs when its wake socket is unavailable
+    Given a running service whose wake socket cannot be created
+    When a local job is queued
+    Then the job is dispatched at a following poll
+
   Scenario: A slow meter or remote host does not hold up dispatch
     Given a meter command and a remote host that do not answer
     When the service runs with a queued local job

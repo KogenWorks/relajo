@@ -1300,6 +1300,9 @@ func (s *Store) AddJob(ctx context.Context, p AddJobParams) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	if p.Host == "" {
+		signalJobQueued(s.Path)
+	}
 	return Job{
 		ID:                id,
 		Namespace:         ns,
