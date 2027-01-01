@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -15,6 +16,32 @@ type HarnessCommand struct {
 	Warnings []string
 	Notes    []string
 	Session  string
+
+	UsesLeanAgent bool
+}
+
+type StartOption func(*startOptions)
+
+type startOptions struct {
+	relajoMCP *relajoMCPServer
+}
+
+type relajoMCPServer struct {
+	relBinary string
+	dbPath    string
+}
+
+func WithRelajoMCP(relBinary, dbPath string) StartOption {
+	return func(options *startOptions) {
+		options.relajoMCP = &relajoMCPServer{relBinary: relBinary, dbPath: dbPath}
+	}
+}
+
+func (s relajoMCPServer) claudeConfig() (string, error) {
+	config, err := json.Marshal(map[string]any{mcpServersKey: map[string]any{
+		relNamedHook: map[string]any{"type": "stdio", "command": s.relBinary, "args": mcpArguments(s.dbPath)},
+	}})
+	return string(config), err
 }
 
 func (hc HarnessCommand) Format() string {
@@ -215,13 +242,17 @@ func BuildForkCommand(harness, sessionID, newSessionID string) (HarnessCommand, 
 	}
 }
 
-func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Config) (HarnessCommand, error) {
+func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Config, opts ...StartOption) (HarnessCommand, error) {
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
 	}
 	level, err := ValidateEffort(effort)
 	if err != nil {
 		return HarnessCommand{}, err
+	}
+	var options startOptions
+	for _, apply := range opts {
+		apply(&options)
 	}
 	hc := HarnessCommand{
 		Env: []string{"RELAJO_ROLE=worker"},
@@ -243,10 +274,19 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"--verbose",
 			"--tools", DefaultWorkerTools,
 			"--strict-mcp-config",
+		}
+		if options.relajoMCP != nil {
+			config, err := options.relajoMCP.claudeConfig()
+			if err != nil {
+				return HarnessCommand{}, err
+			}
+			hc.Args = append(hc.Args, "--mcp-config", config)
+		}
+		hc.Args = append(hc.Args,
 			"--disable-slash-commands",
 			"--system-prompt", DefaultWorkerSystemPrompt,
 			"--disallowedTools", "Agent",
-		}
+		)
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--permission-mode", "bypassPermissions")
 		} else {
@@ -266,6 +306,12 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"-c", "features.multi_agent=false",
 			"-c", "model_reasoning_effort=" + level,
 		}
+		if options.relajoMCP == nil {
+			hc.Args = append(hc.Args,
+				"-c", "mcp_servers.relajo.enabled=false",
+				"-c", `mcp_servers.relajo.command="rel"`,
+			)
+		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-bypass-approvals-and-sandbox")
 		} else {
@@ -277,6 +323,10 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		hc.Args = append(hc.Args, prompt)
 	case HarnessAgy:
 		hc.Args = []string{"agy", "--print", prompt, "--output-format", "stream-json"}
+		if options.relajoMCP == nil {
+			hc.UsesLeanAgent = true
+			hc.Args = append(hc.Args, "--agent", leanAgentName)
+		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-skip-permissions")
 		} else {

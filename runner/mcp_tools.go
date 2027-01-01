@@ -57,6 +57,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 				{name: "alias", kind: "string"},
 				{name: "env", kind: "object"},
 				{name: "timeout", kind: "string"},
+				{name: "mcp", kind: "boolean"},
 			},
 			call: m.spawn,
 		},
@@ -364,6 +365,7 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	if err != nil {
 		return "", err
 	}
+	withMCP, _ := args["mcp"].(bool)
 	spawner := Spawner{
 		Store:           m.Store,
 		Config:          cfg,
@@ -382,6 +384,7 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 		Alias:   stringArgument(args, "alias"),
 		Env:     envArgument(args),
 		Timeout: jobTimeout,
+		MCP:     withMCP,
 	}
 	var route Route
 	if tier.IsPool() {

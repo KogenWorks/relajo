@@ -18,6 +18,7 @@ const (
 	DefaultLocalCapability = "local"
 	JobEnvKey              = "RELAJO_JOB"
 	executorLogSuffix      = ".executor.log"
+	mcpFlag                = "--mcp"
 )
 
 type Spawner struct {
@@ -47,6 +48,7 @@ type SpawnRequest struct {
 	Alias   string
 	Env     map[string]string
 	Timeout time.Duration
+	MCP     bool
 
 	PoolHarness    string
 	PoolCapability string
@@ -263,6 +265,9 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 	}
 	if req.Alias != "" {
 		command = append(command, "--alias", req.Alias)
+	}
+	if req.MCP {
+		command = append(command, mcpFlag)
 	}
 	command = append(command, "--", req.Task)
 

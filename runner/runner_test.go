@@ -472,6 +472,22 @@ func TestResumeAndStartCommands(t *testing.T) {
 	if !strings.Contains(gotCHaiku, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000") || !strings.Contains(gotCHaiku, "--effort medium") {
 		t.Fatalf("claude haiku command = %q", gotCHaiku)
 	}
+	if strings.Contains(gotCSafe, "--mcp-config") {
+		t.Fatalf("got %q, want no MCP server for an unrequested claude worker", gotCSafe)
+	}
+	cWithMCP, err := runner.BuildStartCommand(runner.HarnessClaude, "m1", "", "hi", "sid-1", safeCfg, runner.WithRelajoMCP("/opt/rel", "/data/rel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotCWithMCP := cWithMCP.Format()
+	for _, part := range []string{
+		"--strict-mcp-config",
+		`--mcp-config '{"mcpServers":{"relajo":{"args":["--db","/data/rel.db","mcp"],"command":"/opt/rel","type":"stdio"}}}' --disable-slash-commands`,
+	} {
+		if !strings.Contains(gotCWithMCP, part) {
+			t.Fatalf("got %q, want it to contain %q", gotCWithMCP, part)
+		}
+	}
 	cBypass, err := runner.BuildStartCommand(runner.HarnessClaude, "", "", "hi", "sid-1", bypassCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +501,7 @@ func TestResumeAndStartCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotXSafe := xSafe.Format()
-	for _, part := range []string{"codex exec --json", "features.multi_agent=false", "model_reasoning_effort=low", "--approve-for-me"} {
+	for _, part := range []string{"codex exec --json", "features.multi_agent=false", "model_reasoning_effort=low", "--approve-for-me", "-c mcp_servers.relajo.enabled=false", `-c 'mcp_servers.relajo.command="rel"'`} {
 		if !strings.Contains(gotXSafe, part) {
 			t.Fatalf("codex safe command %q missing %q", gotXSafe, part)
 		}
@@ -494,6 +510,13 @@ func TestResumeAndStartCommands(t *testing.T) {
 		if strings.Contains(gotXSafe, forbidden) {
 			t.Fatalf("codex command should not contain lean flag %q: %q", forbidden, gotXSafe)
 		}
+	}
+	xWithMCP, err := runner.BuildStartCommand(runner.HarnessCodex, "", "", "hi", "", safeCfg, runner.WithRelajoMCP("/opt/rel", "/data/rel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(xWithMCP.Format(), "mcp_servers") {
+		t.Fatalf("got %q, want no MCP override for a requested codex worker", xWithMCP.Format())
 	}
 	xBypass, err := runner.BuildStartCommand(runner.HarnessCodex, "", "high", "hi", "", bypassCfg)
 	if err != nil {

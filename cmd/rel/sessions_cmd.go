@@ -399,6 +399,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			}
 			execCmd := exec.CommandContext(cmd.Context(), dec.Command.Args[0], dec.Command.Args[1:]...)
 			execCmd.Env = slices.Concat(os.Environ(), accountEnv, dec.Command.Env)
+			if err := dec.Command.PrepareLeanAgent(execCmd.Environ()); err != nil {
+				return opts.fail(id, err.Error())
+			}
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut

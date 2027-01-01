@@ -70,6 +70,14 @@ The MCP server gives agents seven tools: `relajo_spawn`, `relajo_status`, `relaj
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
 ```
 
+Spawned leaf workers do not load the Relajo MCP server by default. Leaf workers are the headless sessions `rel` starts anew: `rel sessions start`, `relajo_spawn` jobs, and `rel`'s own fresh starts and reviews. Resumed and interactive sessions keep their MCP setup. To give one worker the server, ask for it at launch with `rel sessions start --mcp` or with `"mcp": true` in `relajo_spawn`:
+
+```sh
+rel sessions start codex --mcp -- "delegate the parts of this task"
+```
+
+A `claude` worker loads no other configured MCP server either way; a requested one gets the `relajo` server of the running `rel` binary and its database. A `codex` worker is started with `mcp_servers.relajo` disabled; a requested one uses the server that `rel init` registered. An `agy` worker runs as the custom agent `relajo-worker`, which `rel` writes to `~/.gemini/config/agents/relajo-worker.md` before the worker starts and which loads no configured MCP server; a requested one selects no agent.
+
 Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs; the call without an id shows the stored state of remote jobs without SSH. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
 `rel mcp` works out which conversation makes each call and uses it as the sender of `relajo_message`, as the session that `notify-me` notifies, and as the parent session of `relajo_spawn`, where job notifications go. It reads the thread id Codex sends, the conversation id Antigravity sends, or, under Claude Code, the current session of the parent process (which follows `/clear`). A subagent with its own conversation id is the sender under that id; Claude Code subagents are identified as their session. A `RELAJO_SESSION` you set yourself wins over detection. One that only repeats the Claude Code session at server start, or the parent session of the worker's own job, is used only when nothing is detected. A client that gives none of these signals sends as `RELAJO_SESSION`, or with no sender.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -107,6 +108,21 @@ func (o *appOpts) openStore(cfg runner.Config) (string, *runner.Store, error) {
 	}
 	store.AliasPeers = &runner.AliasPeers{Hosts: cfg.Hosts, SSH: runner.ExecSSHRunner{}, Warnings: o.errOut}
 	return dbPath, store, nil
+}
+
+func (o *appOpts) relajoMCPOption(cfg runner.Config) (runner.StartOption, error) {
+	relBinary, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	dbPath, err := runner.ResolveDBPath(o.dbPath, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if dbPath, err = filepath.Abs(dbPath); err != nil {
+		return nil, err
+	}
+	return runner.WithRelajoMCP(relBinary, dbPath), nil
 }
 
 func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ...string) (runner.LaunchSelection, error) {
@@ -977,6 +993,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
 	var startBackground bool
 	var startAlias string
+	var startMCP bool
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
@@ -1067,6 +1084,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					Cwd:     workDir,
 					Route:   route,
 					Alias:   startAlias,
+					MCP:     startMCP,
 				}
 				if tier.IsPool() {
 					request = pooled.SpawnRequest(pool, request)
@@ -1091,7 +1109,15 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					return opts.fail(h, err.Error())
 				}
 			}
-			hc, err := runner.BuildStartCommand(h, launch.Model, startEffort, prompt, "", cfg)
+			var startOptions []runner.StartOption
+			if startMCP {
+				option, err := opts.relajoMCPOption(cfg)
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+				startOptions = append(startOptions, option)
+			}
+			hc, err := runner.BuildStartCommand(h, launch.Model, startEffort, prompt, "", cfg, startOptions...)
 			if err != nil {
 				return opts.fail(h, err.Error())
 			}
@@ -1185,6 +1211,9 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			execCmd := exec.CommandContext(harnessCtx, hc.Args[0], hc.Args[1:]...)
 			execCmd.Env = slices.Concat(os.Environ(), accountEnv, hc.Env)
 			execCmd.Dir = cwd
+			if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
+				return opts.fail(h, err.Error())
+			}
 			execCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			execCmd.Cancel = func() error { return syscall.Kill(-execCmd.Process.Pid, syscall.SIGKILL) }
 			execCmd.Stdin = os.Stdin
@@ -1320,6 +1349,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	startCmd.Flags().StringVar(&startModel, "model", "", "model name (default: the [tiers.cheap] model)")
 	startCmd.Flags().StringVar(&startEffort, "effort", "", "reasoning effort (low, medium, high)")
 	startCmd.Flags().BoolVar(&startPrint, "print", false, "print command without running")
+	startCmd.Flags().BoolVar(&startMCP, "mcp", false, "load the Relajo MCP server in the worker")
 	startCmd.Flags().BoolVar(&startBypass, "bypass", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSandbox, "dangerously-bypass-approvals-and-sandbox", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSkip, "dangerously-skip-permissions", false, "refused; use allow_bypass in config.toml")
@@ -2176,6 +2206,9 @@ func reviewCmd(opts *appOpts) *cobra.Command {
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
 			execCmd.Dir = reviewDir
 			execCmd.Env = runner.BlindReviewEnviron(slices.Concat(os.Environ(), accountEnv), hc.Env)
+			if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
+				return opts.fail(jobID, errors.Join(err, os.RemoveAll(reviewDir)).Error())
+			}
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut

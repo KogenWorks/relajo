@@ -48,6 +48,9 @@ func (ExecResumeRunner) RunResume(ctx context.Context, hc HarnessCommand) error 
 	if len(hc.Env) > 0 {
 		cmd.Env = append(os.Environ(), hc.Env...)
 	}
+	if err := hc.PrepareLeanAgent(cmd.Environ()); err != nil {
+		return err
+	}
 	return cmd.Run()
 }
 

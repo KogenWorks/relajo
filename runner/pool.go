@@ -158,6 +158,7 @@ type poolCommand struct {
 	prefix []string
 	flags  map[string]string
 	task   []string
+	mcp    bool
 }
 
 func parsePoolCommand(command []string) (poolCommand, bool) {
@@ -168,6 +169,11 @@ func parsePoolCommand(command []string) (poolCommand, bool) {
 		parsed := poolCommand{prefix: command[:i+2], flags: map[string]string{}}
 		rest := command[i+3:]
 		for len(rest) >= 2 && rest[0] != "--" {
+			if rest[0] == mcpFlag {
+				parsed.mcp = true
+				rest = rest[1:]
+				continue
+			}
 			parsed.flags[rest[0]] = rest[1]
 			rest = rest[2:]
 		}
@@ -182,6 +188,9 @@ func (p poolCommand) resolve(candidate Candidate) []string {
 		"--effort", cmp.Or(p.flags["--effort"], candidate.Effort), "--model", candidate.Model)
 	if alias := p.flags["--alias"]; alias != "" {
 		command = append(command, "--alias", alias)
+	}
+	if p.mcp {
+		command = append(command, mcpFlag)
 	}
 	return append(command, p.task...)
 }
