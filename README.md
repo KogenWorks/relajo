@@ -70,7 +70,7 @@ The MCP server gives agents seven tools: `relajo_spawn`, `relajo_status`, `relaj
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
 ```
 
-Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs. A job's result is the worker's final answer, or its plain output when there is no structured answer.
+Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs; the call without an id shows the stored state of remote jobs without SSH. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
 The runner that started a job terminates it and marks it failed when it writes no output for 2 hours; `rel serve --hang-timeout 4h` changes that for the jobs the service runs. When `rel serve` starts, a local running job whose process is gone is marked failed at once (an `--idempotent` job is queued again). When `rel serve` is stopped it sends its running jobs SIGTERM, waits up to 5 seconds and then kills their process groups; an interrupted `--idempotent` job is queued again.
 

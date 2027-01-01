@@ -504,7 +504,7 @@ func (m *MCPServer) status(ctx context.Context, cfg Config, args map[string]any)
 		return m.batchStatus(ctx, cfg, wanted, full)
 	}
 	if id == "" {
-		return m.recentStatus(ctx, cfg)
+		return m.recentStatus(ctx)
 	}
 	job, err := m.Store.GetJob(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -603,12 +603,8 @@ func (m *MCPServer) batchStatus(ctx context.Context, cfg Config, ids []string, f
 	return strings.Join(append(lines, problems...), "\n"), nil
 }
 
-func (m *MCPServer) recentStatus(ctx context.Context, cfg Config) (string, error) {
+func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
 	all, err := m.Store.ListJobs(ctx, cmp.Or(m.Namespace, DefaultNamespace))
-	if err != nil {
-		return "", err
-	}
-	problems, err := m.refreshRemoteJobs(ctx, cfg, all)
 	if err != nil {
 		return "", err
 	}
@@ -633,7 +629,7 @@ func (m *MCPServer) recentStatus(ctx context.Context, cfg Config) (string, error
 	if len(lines) == 0 {
 		lines = append(lines, "no jobs found")
 	}
-	return strings.Join(append(lines, problems...), "\n"), nil
+	return strings.Join(lines, "\n"), nil
 }
 
 func (m *MCPServer) refreshRemoteJobs(ctx context.Context, cfg Config, jobs []Job) ([]string, error) {
