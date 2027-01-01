@@ -407,6 +407,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
+			slices.Reverse(jobs)
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
 			if err != nil {
 				return opts.fail("job", err.Error())

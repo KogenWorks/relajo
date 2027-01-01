@@ -313,7 +313,7 @@ func PollRemoteHostJobs(ctx context.Context, sshRunner SSHRunner, host HostConfi
 	if host.SSH == "" {
 		return nil, fmt.Errorf("host %q has no ssh destination", host.Name)
 	}
-	out, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "--jsonl", "job", "list"}, nil)
+	out, err := sshRunner.RunSSH(ctx, host.SSH, []string{"rel", "--jsonl", "job", "list", "--limit", "0"}, nil)
 	if err != nil {
 		return nil, err
 	}
