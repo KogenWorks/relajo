@@ -364,6 +364,8 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringVar(&sessionID, "session", "", "session id")
 	_ = addCmd.MarkFlagRequired("capability")
 
+	var listLimit int
+	var listFull bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List jobs",
@@ -380,6 +382,10 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				filterNS = opts.namespace
 			}
 			jobs, err := store.ListJobs(cmd.Context(), filterNS)
+			if err != nil {
+				return opts.fail("job", err.Error())
+			}
+			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
 			if err != nil {
 				return opts.fail("job", err.Error())
 			}
@@ -416,16 +422,32 @@ func jobCmd(opts *appOpts) *cobra.Command {
 					msg += " session_id=" + sessionID
 				}
 				if j.Result != "" {
-					msg += fmt.Sprintf(" result=%q", j.Result)
+					preview, truncated, resultPath, err := runner.FormatJobResult(store.Path, j.ID, j.Result, listFull)
+					if err != nil {
+						return opts.fail(j.ID, err.Error())
+					}
+					if truncated {
+						msg += fmt.Sprintf(" result=%q result_truncated=true result_bytes=%d", strings.Join(strings.Fields(preview), " "), len(j.Result))
+						if resultPath != "" {
+							msg += " result_path=" + resultPath
+						}
+					} else {
+						msg += fmt.Sprintf(" result=%q", j.Result)
+					}
 				}
 				r.Note(j.ID, msg)
 				if j.WarnDepthExceeded {
 					r.Warning(j.ID, fmt.Sprintf("spawn depth %d exceeded warn_depth", j.Depth))
 				}
 			}
+			if truncatedMsg != "" {
+				r.Warning("truncated", truncatedMsg)
+			}
 			return r.Flush()
 		},
 	}
+	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum jobs to return (0 for unlimited)")
+	listCmd.Flags().BoolVar(&listFull, "full", false, "return all jobs and full inline results without truncation")
 
 	stopCmd := &cobra.Command{
 		Use:   "stop <id>",
@@ -475,7 +497,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
-	var waitAny bool
+	var waitAny, waitFull bool
 	var waitTimeout time.Duration
 	waitCmd := &cobra.Command{
 		Use:   "wait <id>...",
@@ -496,7 +518,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			if timeout < 0 {
 				return opts.fail("job", fmt.Sprintf("invalid timeout %s: must not be negative", timeout))
 			}
-			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout}
+			wait := runner.JobWait{Store: store, Config: cfg, IDs: args, Any: waitAny, Timeout: timeout, Full: waitFull}
 			summary, err := wait.Run(cmd.Context())
 			if err != nil {
 				return opts.fail("job", err.Error())
@@ -507,6 +529,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	}
 	waitCmd.Flags().BoolVar(&waitAny, "any", false, "return when any listed job ends instead of all")
 	waitCmd.Flags().DurationVar(&waitTimeout, "timeout", 0, "longest time to wait, for example 90s (default: the caller's provider cache window minus 1 minute)")
+	waitCmd.Flags().BoolVar(&waitFull, "full", false, "return full untruncated job results inline")
 
 	runCmd := &cobra.Command{
 		Use:    "run <id>",

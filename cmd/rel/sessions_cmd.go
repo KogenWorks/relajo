@@ -24,6 +24,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	}
 
 	var fHarness, fHost, fKind, fOutcome, fRuntime, fCache, fCwd, fParent string
+	var listLimit int
+	var listFull bool
 	listCmd := &cobra.Command{
 		Use:   "list",
 		Short: "List and filter indexed sessions",
@@ -55,6 +57,10 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			}
 			now := time.Now()
 			sessions, err := store.ListSessionsFiltered(cmd.Context(), filter, cfg, now)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			sessions, truncatedMsg, err := applyListLimit(sessions, listLimit, listFull, "sessions")
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
@@ -111,6 +117,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				r.Note(s.ID, msg)
 			}
+			if truncatedMsg != "" {
+				r.Warning("truncated", truncatedMsg)
+			}
 			return r.Flush()
 		},
 	}
@@ -122,6 +131,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	listCmd.Flags().StringVar(&fCache, "cache-state", "", "filter by derived cache state")
 	listCmd.Flags().StringVar(&fCwd, "cwd", "", "filter by workspace folder")
 	listCmd.Flags().StringVar(&fParent, "parent", "", "filter by parent session id")
+	listCmd.Flags().IntVar(&listLimit, "limit", runner.DefaultListLimit, "maximum sessions to return (0 for unlimited)")
+	listCmd.Flags().BoolVar(&listFull, "full", false, "return all matching sessions without truncation")
 
 	var scanHome string
 	scanCmd := &cobra.Command{
@@ -146,6 +157,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	}
 	scanCmd.Flags().StringVar(&scanHome, "home", "", "home directory to scan")
 
+	var findLimit int
+	var findFull bool
 	findCmd := &cobra.Command{
 		Use:   "find <query>",
 		Short: "Full-text search indexed sessions with zero model tokens",
@@ -158,6 +171,10 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			}
 			defer store.Close()
 			sessions, err := store.SearchSessionsFTS(cmd.Context(), query)
+			if err != nil {
+				return opts.fail("sessions", err.Error())
+			}
+			sessions, truncatedMsg, err := applyListLimit(sessions, findLimit, findFull, "sessions")
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
@@ -176,9 +193,14 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				r.Note(s.ID, msg)
 			}
+			if truncatedMsg != "" {
+				r.Warning("truncated", truncatedMsg)
+			}
 			return r.Flush()
 		},
 	}
+	findCmd.Flags().IntVar(&findLimit, "limit", runner.DefaultListLimit, "maximum sessions to return (0 for unlimited)")
+	findCmd.Flags().BoolVar(&findFull, "full", false, "return all matching sessions without truncation")
 
 	showCmd := &cobra.Command{
 		Use:   "show <session>",
@@ -485,6 +507,16 @@ func parseSince(value string) (int64, error) {
 		seconds++
 	}
 	return seconds, nil
+}
+
+func applyListLimit[T any](items []T, limit int, full bool, label string) ([]T, string, error) {
+	if limit < 0 {
+		return nil, "", fmt.Errorf("invalid --limit %d: must not be negative", limit)
+	}
+	if full || limit == 0 || len(items) <= limit {
+		return items, "", nil
+	}
+	return items[:limit], fmt.Sprintf("showing %d of %d %s; pass --limit %d or --full for more", limit, len(items), label, len(items)), nil
 }
 
 func ownedRows(rows []runner.CatalogRow, id string) ([]runner.CatalogRow, error) {

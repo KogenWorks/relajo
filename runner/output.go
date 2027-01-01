@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"unicode/utf8"
 )
 
 const (
 	LevelError   = "error"
 	LevelWarning = "warning"
 	LevelNote    = "note"
+
+	DefaultListLimit      = 20
+	JobResultPreviewRunes = 400
 )
 
 type Finding struct {
@@ -88,4 +94,45 @@ func (r *Report) Flush() error {
 	}
 	_, err := fmt.Fprintf(r.Out, "%d errors, %d warnings, %d notes\n", c.Errors, c.Warnings, c.Notes)
 	return err
+}
+
+func JobResultPath(dbPath, jobID string) string {
+	return filepath.Join(filepath.Dir(dbPath), "results", filepath.Base(jobID)+".txt")
+}
+
+func WriteJobResultFile(dbPath, jobID, result string) (string, error) {
+	if dbPath == "" || jobID == "" {
+		return "", nil
+	}
+	path := JobResultPath(dbPath, jobID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(result), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func TruncateRunes(text string, limit int) (string, bool) {
+	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
+		return text, false
+	}
+	runes := []rune(text)
+	return string(runes[:limit]) + "...", true
+}
+
+func FormatJobResult(dbPath, jobID, result string, full bool) (string, bool, string, error) {
+	if full {
+		return result, false, "", nil
+	}
+	preview, truncated := TruncateRunes(result, JobResultPreviewRunes)
+	if !truncated {
+		return result, false, "", nil
+	}
+	path, err := WriteJobResultFile(dbPath, jobID, result)
+	if err != nil {
+		return "", false, "", err
+	}
+	return preview, true, path, nil
 }

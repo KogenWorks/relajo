@@ -20,7 +20,7 @@ const (
 	toolSessions         = "relajo_sessions"
 	toolFleet            = "relajo_fleet"
 	toolAlias            = "relajo_alias"
-	defaultSessionsLimit = 20
+	defaultSessionsLimit = DefaultListLimit
 	promptPreviewRunes   = 80
 	recentJobsLimit      = 10
 )
@@ -68,6 +68,7 @@ func (m *MCPServer) tools() []mcpTool {
 			parameters: []toolParameter{
 				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, a session UUID or a session alias"},
 				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn, checked in one call"},
+				{name: "full", kind: "boolean", description: "Return full untruncated job result inline"},
 			},
 			call: m.status,
 		},
@@ -225,6 +226,10 @@ func (m *MCPServer) checkArguments(tool mcpTool, args map[string]any) error {
 			if !ok || number < 1 || number != float64(int(number)) {
 				return fmt.Errorf("%s must be a positive integer", parameter.name)
 			}
+		case "boolean":
+			if _, ok := value.(bool); !ok {
+				return fmt.Errorf("%s must be a boolean", parameter.name)
+			}
 		}
 	}
 	return nil
@@ -302,16 +307,27 @@ func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, err
 	return result.Text(), nil
 }
 
+func (m *MCPServer) dbPath() string {
+	if m.DBPath != "" {
+		return m.DBPath
+	}
+	if m.Store != nil {
+		return m.Store.Path
+	}
+	return ""
+}
+
 func (m *MCPServer) stop(ctx context.Context, args map[string]any) (string, error) {
 	job, err := StopJobAnywhere(ctx, m.Store, m.Config, m.SSHRunner, stringArgument(args, "id"))
 	if err != nil {
 		return "", err
 	}
-	return describeJob(job), nil
+	return describeJob(m.dbPath(), job, false)
 }
 
 func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, error) {
 	id := stringArgument(args, "id")
+	full, _ := args["full"].(bool)
 	if _, err := m.Store.ReapExpiredLeases(ctx); err != nil {
 		return "", err
 	}
@@ -324,7 +340,7 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 			text, _ := item.(string)
 			wanted = append(wanted, strings.TrimSpace(text))
 		}
-		return m.batchStatus(ctx, wanted)
+		return m.batchStatus(ctx, wanted, full)
 	}
 	if id == "" {
 		return m.recentStatus(ctx)
@@ -347,7 +363,11 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 		}
 		if sess.JobID != "" {
 			if job, err := m.Store.GetJob(ctx, sess.JobID); err == nil {
-				text += "\n" + describeJob(job)
+				desc, descErr := describeJob(m.dbPath(), job, full)
+				if descErr != nil {
+					return "", descErr
+				}
+				text += "\n" + desc
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return "", err
 			}
@@ -395,10 +415,14 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	if pollProblem != "" {
 		lines = append(lines, "remote_poll_error="+pollProblem)
 	}
-	return strings.Join(append(lines, describeJob(job)), "\n"), nil
+	desc, err := describeJob(m.dbPath(), job, full)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(append(lines, desc), "\n"), nil
 }
 
-func (m *MCPServer) batchStatus(ctx context.Context, ids []string) (string, error) {
+func (m *MCPServer) batchStatus(ctx context.Context, ids []string, full bool) (string, error) {
 	jobs, err := m.Store.getJobs(ctx, ids)
 	if err != nil {
 		return "", err
@@ -409,7 +433,11 @@ func (m *MCPServer) batchStatus(ctx context.Context, ids []string) (string, erro
 	}
 	var lines []string
 	for _, job := range jobs {
-		lines = append(lines, describeCompactJob(job))
+		line, err := describeCompactJob(m.dbPath(), job, full)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, line)
 	}
 	return strings.Join(append(lines, problems...), "\n"), nil
 }
@@ -504,7 +532,7 @@ func (m *MCPServer) pollRemoteJob(ctx context.Context, job Job) (Job, string, er
 	return updated, "", err
 }
 
-func describeJob(job Job) string {
+func describeJob(dbPath string, job Job, full bool) (string, error) {
 	text := fmt.Sprintf("job=%s status=%s tier=%s capability=%s cwd=%s", job.ID, job.Status, job.Tier, job.Capability, job.Cwd)
 	if job.Host != "" {
 		text += " host=" + job.Host
@@ -518,10 +546,7 @@ func describeJob(job Job) string {
 	if job.Status == JobStatusQueued && job.WaitReason != "" {
 		text += fmt.Sprintf(" reason=%q", job.WaitReason)
 	}
-	if job.Result != "" {
-		text += "\nresult:\n" + job.Result
-	}
-	return text
+	return appendFormattedJobResult(text, dbPath, job, full)
 }
 
 func (m *MCPServer) describeSession(ctx context.Context, sess Session) (string, error) {

@@ -24,6 +24,7 @@ type JobWait struct {
 	IDs     []string
 	Any     bool
 	Timeout time.Duration
+	Full    bool
 }
 
 func DefaultWaitTimeout(ctx context.Context, store *Store, cfg Config, lookupEnv func(string) (string, bool)) (time.Duration, error) {
@@ -65,7 +66,11 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 		}
 		var lines, pending []string
 		for _, job := range jobs {
-			lines = append(lines, describeCompactJob(job))
+			line, err := describeCompactJob(w.Store.Path, job, w.Full)
+			if err != nil {
+				return "", err
+			}
+			lines = append(lines, line)
 			if !jobEnded(job) {
 				pending = append(pending, job.ID)
 			}
@@ -153,10 +158,24 @@ func compactJobHeader(job Job) string {
 	return text
 }
 
-func describeCompactJob(job Job) string {
-	text := compactJobHeader(job)
-	if job.Result != "" {
-		text += "\nresult:\n" + job.Result
+func appendFormattedJobResult(text, dbPath string, job Job, full bool) (string, error) {
+	if job.Result == "" {
+		return text, nil
 	}
-	return text
+	preview, truncated, path, err := FormatJobResult(dbPath, job.ID, job.Result, full)
+	if err != nil {
+		return "", err
+	}
+	text += "\nresult:\n" + preview
+	if truncated {
+		text += fmt.Sprintf("\nresult_truncated=true result_bytes=%d", len(job.Result))
+		if path != "" {
+			text += " result_path=" + path
+		}
+	}
+	return text, nil
+}
+
+func describeCompactJob(dbPath string, job Job, full bool) (string, error) {
+	return appendFormattedJobResult(compactJobHeader(job), dbPath, job, full)
 }
