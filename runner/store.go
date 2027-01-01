@@ -38,7 +38,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 1
+	schemaVersion = 2
 )
 
 type CheckResult struct {
@@ -652,6 +652,7 @@ func ensureQueryIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_session_delivered ON messages(session_id, delivered_at)`,
 	}
 	for _, stmt := range stmts {

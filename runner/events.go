@@ -618,6 +618,26 @@ func ParseWindowSince(spec string, now time.Time) (int64, error) {
 	return 0, fmt.Errorf("invalid window %q (expected duration like 24h, 7d, 30d, RFC3339 timestamp, or all)", spec)
 }
 
+type usageColumns struct {
+	input, output, cacheRead, cacheWrite, reasoning sql.NullInt64
+	cost                                            sql.NullFloat64
+}
+
+func (c *usageColumns) scanTargets() []any {
+	return []any{&c.input, &c.output, &c.cacheRead, &c.cacheWrite, &c.reasoning, &c.cost}
+}
+
+func (c usageColumns) tokenUsage() TokenUsage {
+	return TokenUsage{
+		InputTokens:      ptrFromNullInt64(c.input),
+		OutputTokens:     ptrFromNullInt64(c.output),
+		CacheReadTokens:  ptrFromNullInt64(c.cacheRead),
+		CacheWriteTokens: ptrFromNullInt64(c.cacheWrite),
+		ReasoningTokens:  ptrFromNullInt64(c.reasoning),
+		CostUSD:          ptrFromNullFloat64(c.cost),
+	}
+}
+
 func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, error) {
 	now := s.nowUnix()
 	until := q.UntilUnix
@@ -646,72 +666,62 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 		return b
 	}
 
-	jobTierByID := map[string]string{}
-	jobQuery := `SELECT id, namespace, tier, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd, created_at FROM jobs`
-	var jobClauses []string
-	var jobArgs []any
-	if q.Namespace != "" {
-		jobClauses = append(jobClauses, "namespace = ?")
-		jobArgs = append(jobArgs, q.Namespace)
-	}
-	if q.Tier != "" {
-		jobClauses = append(jobClauses, "tier = ?")
-		jobArgs = append(jobArgs, q.Tier)
-	}
-	if q.SinceUnix > 0 {
-		jobClauses = append(jobClauses, "created_at >= ?")
-		jobArgs = append(jobArgs, q.SinceUnix)
-	}
-	if until > 0 {
-		jobClauses = append(jobClauses, "created_at <= ?")
-		jobArgs = append(jobArgs, until)
-	}
-	if len(jobClauses) > 0 {
-		jobQuery += " WHERE " + strings.Join(jobClauses, " AND ")
-	}
-	jRows, err := s.DB.QueryContext(ctx, jobQuery, jobArgs...)
-	if err != nil {
-		return StatsReport{}, err
-	}
-	defer jRows.Close()
-	for jRows.Next() {
-		var id, ns, tier string
-		var createdAt int64
-		var inVal, outVal, crVal, cwVal, rsVal sql.NullInt64
-		var costVal sql.NullFloat64
-		if err := jRows.Scan(&id, &ns, &tier, &inVal, &outVal, &crVal, &cwVal, &rsVal, &costVal, &createdAt); err != nil {
+	if q.Harness == "" {
+		jobQuery := `SELECT namespace, tier, COUNT(*),
+			SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(reasoning_tokens), SUM(cost_usd)
+			FROM jobs`
+		var jobClauses []string
+		var jobArgs []any
+		if q.Namespace != "" {
+			jobClauses = append(jobClauses, "namespace = ?")
+			jobArgs = append(jobArgs, q.Namespace)
+		}
+		if q.Tier != "" {
+			jobClauses = append(jobClauses, "tier = ?")
+			jobArgs = append(jobArgs, q.Tier)
+		}
+		if q.SinceUnix > 0 {
+			jobClauses = append(jobClauses, "created_at >= ?")
+			jobArgs = append(jobArgs, q.SinceUnix)
+		}
+		if until > 0 {
+			jobClauses = append(jobClauses, "created_at <= ?")
+			jobArgs = append(jobArgs, until)
+		}
+		if len(jobClauses) > 0 {
+			jobQuery += " WHERE " + strings.Join(jobClauses, " AND ")
+		}
+		jobQuery += " GROUP BY namespace, tier"
+		jRows, err := s.DB.QueryContext(ctx, jobQuery, jobArgs...)
+		if err != nil {
 			return StatsReport{}, err
 		}
-		jobTierByID[id] = tier
-		if q.Harness != "" {
-			continue
+		defer jRows.Close()
+		for jRows.Next() {
+			var ns, tier string
+			var jobs int
+			var sums usageColumns
+			if err := jRows.Scan(append([]any{&ns, &tier, &jobs}, sums.scanTargets()...)...); err != nil {
+				return StatsReport{}, err
+			}
+			u := sums.tokenUsage()
+			rep.Jobs += jobs
+			rep.Usage.Add(u)
+			tb := getBucket(byTier, "tier", tier)
+			tb.Jobs += jobs
+			tb.Usage.Add(u)
+			nb := getBucket(byNS, "namespace", ns)
+			nb.Jobs += jobs
+			nb.Usage.Add(u)
 		}
-		u := TokenUsage{
-			InputTokens:      ptrFromNullInt64(inVal),
-			OutputTokens:     ptrFromNullInt64(outVal),
-			CacheReadTokens:  ptrFromNullInt64(crVal),
-			CacheWriteTokens: ptrFromNullInt64(cwVal),
-			ReasoningTokens:  ptrFromNullInt64(rsVal),
-			CostUSD:          ptrFromNullFloat64(costVal),
+		if err := jRows.Err(); err != nil {
+			return StatsReport{}, err
 		}
-		rep.Jobs++
-		rep.Usage.Add(u)
-		tb := getBucket(byTier, "tier", tier)
-		tb.Jobs++
-		tb.Usage.Add(u)
-		nb := getBucket(byNS, "namespace", ns)
-		nb.Jobs++
-		nb.Usage.Add(u)
-	}
-	if err := jRows.Err(); err != nil {
-		return StatsReport{}, err
 	}
 
 	sessQuery := `
-		SELECT s.id, s.namespace, s.harness, s.job_id, COALESCE(j.tier, ''),
-		       s.compaction_count,
-		       s.usage_input_tokens, s.usage_output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.reasoning_tokens, s.cost_usd,
-		       s.created_at
+		SELECT s.namespace, s.harness, COALESCE(j.tier, ''), COUNT(*), SUM(s.compaction_count),
+		       SUM(s.usage_input_tokens), SUM(s.usage_output_tokens), SUM(s.cache_read_tokens), SUM(s.cache_write_tokens), SUM(s.reasoning_tokens), SUM(s.cost_usd)
 		FROM sessions s
 		LEFT JOIN jobs j ON j.id = s.job_id`
 	var sessClauses []string
@@ -739,6 +749,7 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 	if len(sessClauses) > 0 {
 		sessQuery += " WHERE " + strings.Join(sessClauses, " AND ")
 	}
+	sessQuery += " GROUP BY s.namespace, s.harness, COALESCE(j.tier, '')"
 	sRows, err := s.DB.QueryContext(ctx, sessQuery, sessArgs...)
 	if err != nil {
 		return StatsReport{}, err
@@ -746,36 +757,24 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 	defer sRows.Close()
 	sessionCompactions := 0
 	for sRows.Next() {
-		var id, ns, harness, jobID, tier string
-		var compactions int
-		var createdAt int64
-		var inVal, outVal, crVal, cwVal, rsVal sql.NullInt64
-		var costVal sql.NullFloat64
-		if err := sRows.Scan(&id, &ns, &harness, &jobID, &tier, &compactions, &inVal, &outVal, &crVal, &cwVal, &rsVal, &costVal, &createdAt); err != nil {
+		var ns, harness, tier string
+		var sessions, compactions int
+		var sums usageColumns
+		if err := sRows.Scan(append([]any{&ns, &harness, &tier, &sessions, &compactions}, sums.scanTargets()...)...); err != nil {
 			return StatsReport{}, err
 		}
-		if tier == "" && jobID != "" {
-			tier = jobTierByID[jobID]
-		}
-		u := TokenUsage{
-			InputTokens:      ptrFromNullInt64(inVal),
-			OutputTokens:     ptrFromNullInt64(outVal),
-			CacheReadTokens:  ptrFromNullInt64(crVal),
-			CacheWriteTokens: ptrFromNullInt64(cwVal),
-			ReasoningTokens:  ptrFromNullInt64(rsVal),
-			CostUSD:          ptrFromNullFloat64(costVal),
-		}
-		rep.Sessions++
+		u := sums.tokenUsage()
+		rep.Sessions += sessions
 		sessionCompactions += compactions
 		rep.Usage.Add(u)
 		tb := getBucket(byTier, "tier", tier)
-		tb.Sessions++
+		tb.Sessions += sessions
 		tb.Usage.Add(u)
 		hb := getBucket(byHarness, "harness", harness)
-		hb.Sessions++
+		hb.Sessions += sessions
 		hb.Usage.Add(u)
 		nb := getBucket(byNS, "namespace", ns)
-		nb.Sessions++
+		nb.Sessions += sessions
 		nb.Usage.Add(u)
 	}
 	if err := sRows.Err(); err != nil {
