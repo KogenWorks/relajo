@@ -47,10 +47,12 @@ func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, se
 			return HarnessCommand{}, err
 		}
 		if installed {
+			resume = resume.withEnvInArgs()
 			resume.Args = TmuxAttachOrCreateArgs(tmux, tmuxName, resume.Args)
 		}
 		return resume, nil
 	}
+	resume = resume.withEnvInArgs()
 	script := resume.Format()
 	if tmuxName != "" {
 		script = tmuxAttachOrRunScript(tmuxName, resume)

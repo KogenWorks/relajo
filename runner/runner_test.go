@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -410,6 +411,121 @@ func TestResumeCommandModelSelection(t *testing.T) {
 			}
 			if got := hc.Format(); got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeCommandBypass(t *testing.T) {
+	const claudeEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1 "
+	cases := []struct {
+		name    string
+		harness string
+		message string
+		allow   bool
+		want    string
+	}{
+		{"claude interactive allowed", runner.HarnessClaude, "", true, claudeEnv + "claude --model m1 --permission-mode bypassPermissions --resume s1"},
+		{"claude interactive refused", runner.HarnessClaude, "", false, "claude --model m1 --resume s1"},
+		{"claude headless allowed", runner.HarnessClaude, "go", true, claudeEnv + "claude --print --resume s1 go --model m1 --effort low --permission-mode bypassPermissions"},
+		{"claude headless refused", runner.HarnessClaude, "go", false, "claude --print --resume s1 go --model m1 --effort low"},
+		{"codex interactive allowed", runner.HarnessCodex, "", true, "codex resume --model m1 --dangerously-bypass-approvals-and-sandbox s1"},
+		{"codex interactive refused", runner.HarnessCodex, "", false, "codex resume --model m1 s1"},
+		{"codex headless allowed", runner.HarnessCodex, "go", true, "codex exec resume --skip-git-repo-check --model m1 -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox s1 go"},
+		{"codex headless refused", runner.HarnessCodex, "go", false, "codex exec resume --skip-git-repo-check --model m1 -c model_reasoning_effort=low s1 go"},
+		{"agy interactive allowed", runner.HarnessAgy, "", true, "agy --conversation s1 --model m1"},
+		{"agy headless allowed", runner.HarnessAgy, "go", true, "agy --print go --conversation s1 --model m1 --effort low --dangerously-skip-permissions"},
+		{"agy headless refused", runner.HarnessAgy, "go", false, "agy --print go --conversation s1 --model m1 --effort low"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := runner.Session{ID: "s1", Harness: tc.harness, Model: "m1", Kind: runner.KindWorker, RelajoMCP: true}
+			hc, err := runner.BuildResumeCommand(runner.Config{AllowBypass: tc.allow}, sess, tc.message, "")
+			if err != nil {
+				t.Fatalf("BuildResumeCommand error = %v", err)
+			}
+			if got := hc.Format(); got != tc.want {
+				t.Fatalf("command: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStartCommandClaudeBypassEnv(t *testing.T) {
+	cases := []struct {
+		name  string
+		allow bool
+		want  bool
+	}{
+		{"allowed", true, true},
+		{"refused", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hc, err := runner.BuildStartCommand(runner.HarnessClaude, "m1", "", "hi", "sid-1", runner.Config{AllowBypass: tc.allow})
+			if err != nil {
+				t.Fatalf("BuildStartCommand error = %v", err)
+			}
+			if got := slices.Contains(hc.Env, "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1"); got != tc.want {
+				t.Fatalf("bypass environment flag: got %t, want %t (%v)", got, tc.want, hc.Env)
+			}
+		})
+	}
+}
+
+func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
+	cases := []struct {
+		name    string
+		hasTmux bool
+	}{
+		{"with tmux", true},
+		{"without tmux", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			seen := filepath.Join(t.TempDir(), "seen")
+			tmuxSeen := filepath.Join(t.TempDir(), "tmux")
+			if err := os.Symlink("/usr/bin/env", filepath.Join(bin, "env")); err != nil {
+				t.Fatal(err)
+			}
+			scripts := map[string]string{
+				"claude":      `printf '%s' "$CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS" > ` + seen,
+				"login-shell": `exec /bin/sh -c "$2"`,
+			}
+			if tc.hasTmux {
+				scripts["tmux"] = ": > " + tmuxSeen + "\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\""
+			}
+			for name, body := range scripts {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := runner.Config{AllowBypass: true, Hosts: map[string]runner.HostConfig{"studio": {Name: "studio", SSH: "studio-ssh"}}}
+			sess := runner.Session{ID: "s1", Harness: runner.HarnessClaude, Host: "studio"}
+			resume, err := runner.BuildResumeCommand(cfg, sess, "", "")
+			if err != nil {
+				t.Fatalf("BuildResumeCommand error = %v", err)
+			}
+			hc, err := runner.ResumeOnOwningHost(t.Context(), nil, cfg, sess, resume, "rel-claude-s1")
+			if err != nil {
+				t.Fatalf("ResumeOnOwningHost error = %v", err)
+			}
+			remote := exec.CommandContext(t.Context(), "/bin/sh", "-c", hc.Args[len(hc.Args)-1])
+			remote.Env = []string{"PATH=" + bin, "SHELL=" + filepath.Join(bin, "login-shell")}
+			if out, err := remote.CombinedOutput(); err != nil {
+				t.Fatalf("remote script error = %v: %s", err, out)
+			}
+			got, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatalf("claude was not run: %v", err)
+			}
+			if string(got) != "1" {
+				t.Errorf("bypass environment flag: got %q, want %q", got, "1")
+			}
+			_, err = os.Stat(tmuxSeen)
+			if usedTmux := err == nil; usedTmux != tc.hasTmux {
+				t.Errorf("ran through tmux: got %t, want %t", usedTmux, tc.hasTmux)
 			}
 		})
 	}

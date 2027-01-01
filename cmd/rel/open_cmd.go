@@ -38,6 +38,11 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 					return opts.fail(launch.Harness, err.Error())
 				}
 			}
+			cfg, err := runner.LoadConfig("")
+			if err != nil {
+				return opts.fail(launch.Harness, err.Error())
+			}
+			launch.AllowBypass = cfg.AllowBypass
 			hc, err := runner.BuildInteractiveCommand(launch)
 			if err != nil {
 				return opts.fail(launch.Harness, err.Error())

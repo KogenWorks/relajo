@@ -19,6 +19,8 @@ type InteractiveLaunch struct {
 	Effort  string
 	RelBin  string
 	DBPath  string
+
+	AllowBypass bool
 }
 
 func BuildInteractiveCommand(launch InteractiveLaunch) (HarnessCommand, error) {
@@ -49,10 +51,17 @@ func BuildInteractiveCommand(launch InteractiveLaunch) (HarnessCommand, error) {
 		if orchestrator {
 			hc.Args = append(hc.Args, "--disallowedTools", "Agent")
 		}
+		if launch.AllowBypass {
+			hc.Env = append(hc.Env, claudeBypassEnv)
+			hc.Args = append(hc.Args, claudeBypassArgs()...)
+		}
 		hc.Args = append(hc.Args, "--settings", settings, "--session-id", hc.Session)
 	case HarnessCodex:
 		if orchestrator {
 			hc.Args = append(hc.Args, "-c", "features.multi_agent=false")
+		}
+		if launch.AllowBypass {
+			hc.Args = append(hc.Args, codexBypassFlag)
 		}
 	case HarnessAgy:
 		if orchestrator {

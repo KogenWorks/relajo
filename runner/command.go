@@ -21,6 +21,42 @@ type HarnessCommand struct {
 	UsesLeanAgent bool
 }
 
+const (
+	claudeBypassEnv      = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1"
+	claudeBypassModeName = "bypassPermissions"
+	codexBypassFlag      = "--dangerously-bypass-approvals-and-sandbox"
+	agyHeadlessSkipFlag  = "--dangerously-skip-permissions"
+)
+
+func claudeBypassArgs() []string {
+	return []string{"--permission-mode", claudeBypassModeName}
+}
+
+func resumeBypass(cfg Config, harness string, headless bool) (args, env []string) {
+	if !cfg.AllowBypass {
+		return nil, nil
+	}
+	switch harness {
+	case HarnessClaude:
+		return claudeBypassArgs(), []string{claudeBypassEnv}
+	case HarnessCodex:
+		return []string{codexBypassFlag}, nil
+	case HarnessAgy:
+		if headless {
+			return []string{agyHeadlessSkipFlag}, nil
+		}
+	}
+	return nil, nil
+}
+
+func (hc HarnessCommand) withEnvInArgs() HarnessCommand {
+	if len(hc.Env) > 0 {
+		hc.Args = slices.Concat([]string{"env"}, hc.Env, hc.Args)
+		hc.Env = nil
+	}
+	return hc
+}
+
 type StartOption func(*startOptions)
 
 type startOptions struct {
@@ -164,7 +200,13 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 		if err != nil {
 			return HarnessCommand{}, err
 		}
-		return buildHeadlessResumeCommand(sess, sess.ID, message, modelSelectionArgs(sess.Harness, model, level))
+		bypassArgs, bypassEnv := resumeBypass(cfg, sess.Harness, true)
+		hc, err := buildHeadlessResumeCommand(sess, sess.ID, message, append(modelSelectionArgs(sess.Harness, model, level), bypassArgs...))
+		if err != nil {
+			return HarnessCommand{}, err
+		}
+		hc.Env = append(hc.Env, bypassEnv...)
+		return hc, nil
 	}
 	if !ValidHarness(sess.Harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", sess.Harness)
@@ -178,7 +220,8 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 	if err != nil {
 		return HarnessCommand{}, err
 	}
-	selection := modelSelectionArgs(sess.Harness, sess.Model, effort)
+	bypassArgs, bypassEnv := resumeBypass(cfg, sess.Harness, false)
+	selection := append(modelSelectionArgs(sess.Harness, sess.Model, effort), bypassArgs...)
 	var args []string
 	switch sess.Harness {
 	case HarnessClaude:
@@ -190,7 +233,7 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 	case HarnessAgy:
 		args = append([]string{"agy", "--conversation", sessionID}, selection...)
 	}
-	return HarnessCommand{Args: args, Session: sessionID}, nil
+	return HarnessCommand{Args: args, Env: bypassEnv, Session: sessionID}, nil
 }
 
 func buildCodexQueueCommand(sess Session, message string) (HarnessCommand, error) {
@@ -326,7 +369,8 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"--disallowedTools", "Agent",
 		)
 		if cfg.AllowBypass {
-			hc.Args = append(hc.Args, "--permission-mode", "bypassPermissions")
+			hc.Env = append(hc.Env, claudeBypassEnv)
+			hc.Args = append(hc.Args, claudeBypassArgs()...)
 		} else {
 			hc.Args = append(hc.Args, "--permission-mode", "auto")
 		}
@@ -348,7 +392,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			hc.disableRelajoMCP(harness)
 		}
 		if cfg.AllowBypass {
-			hc.Args = append(hc.Args, "--dangerously-bypass-approvals-and-sandbox")
+			hc.Args = append(hc.Args, codexBypassFlag)
 		} else {
 			hc.Args = append(hc.Args, "--approve-for-me")
 		}
@@ -362,7 +406,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			hc.disableRelajoMCP(harness)
 		}
 		if cfg.AllowBypass {
-			hc.Args = append(hc.Args, "--dangerously-skip-permissions")
+			hc.Args = append(hc.Args, agyHeadlessSkipFlag)
 		} else {
 			hc.Args = append(hc.Args, "--mode", "auto")
 		}

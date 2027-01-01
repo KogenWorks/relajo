@@ -1034,6 +1034,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 			}
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+			execCmd.Env = append(execCmd.Environ(), hc.Env...)
 			if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
 				return opts.fail(sessID, err.Error())
 			}
