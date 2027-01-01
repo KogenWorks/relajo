@@ -417,6 +417,16 @@ func (s *Store) ListSessionsFilteredBounded(ctx context.Context, f SessionFilter
 	return out, total, nil
 }
 
+func (s *Store) setMissingSessionKind(ctx context.Context, id, kind string) error {
+	if kind == "" {
+		return nil
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE sessions SET kind = ?, updated_at = ? WHERE id = ? AND kind = ''`, kind, s.nowUnix(), id); err != nil {
+		return err
+	}
+	return s.syncSessionFTS(ctx, id)
+}
+
 func (s *Store) IncrementSessionWakeup(ctx context.Context, id string) error {
 	if id == "" {
 		return nil
@@ -750,9 +760,18 @@ func ScanAndIndexSessions(ctx context.Context, store *Store, home, namespace, ho
 	found := ScanTranscriptsInHome(home)
 	indexed := 0
 	for _, item := range found {
-		if _, err := store.GetSession(ctx, item.ID); err == nil {
+		if existing, err := store.GetSession(ctx, item.ID); err == nil {
+			if existing.Kind == "" {
+				origin, err := readTranscriptOrigin(item.Transcript)
+				if err != nil {
+					return indexed, err
+				}
+				if err := store.setMissingSessionKind(ctx, item.ID, origin.sessionKind()); err != nil {
+					return indexed, err
+				}
+			}
 			continue
-		} else if err != sql.ErrNoRows {
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			return indexed, err
 		}
 		data, err := os.ReadFile(item.Transcript)
@@ -760,7 +779,12 @@ func ScanAndIndexSessions(ctx context.Context, store *Store, home, namespace, ho
 			continue
 		}
 		userTurns := CountUserTurnsInSlice(item.Harness, string(data))
+		origin, err := readTranscriptOrigin(item.Transcript)
+		if err != nil {
+			return indexed, err
+		}
 		sess := Session{
+			Kind:          origin.sessionKind(),
 			ID:            item.ID,
 			Namespace:     namespace,
 			Harness:       item.Harness,

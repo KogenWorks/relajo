@@ -36,6 +36,7 @@ type OriginSignals struct {
 type transcriptOrigin struct {
 	subagent   bool
 	headless   bool
+	originator string
 	entrypoint string
 }
 
@@ -91,6 +92,16 @@ func KindForRole(role string) string {
 		return KindInteractive
 	}
 	return KindWorker
+}
+
+func (origin transcriptOrigin) sessionKind() string {
+	switch {
+	case origin.subagent || origin.headless || headlessEntrypoint(origin.entrypoint):
+		return KindWorker
+	case origin.originator != "" || origin.entrypoint != "":
+		return KindInteractive
+	}
+	return ""
 }
 
 func readTranscriptOrigin(path string) (origin transcriptOrigin, err error) {
@@ -162,6 +173,7 @@ func (origin *transcriptOrigin) readHeadLine(line []byte) {
 	if json.Unmarshal(entry.Payload.Source, &source) == nil && source["subagent"] != nil {
 		origin.subagent = true
 	}
+	origin.originator = entry.Payload.Originator
 	if entry.Payload.Originator == "codex_exec" || string(entry.Payload.Source) == `"exec"` {
 		origin.headless = true
 	}

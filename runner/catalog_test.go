@@ -653,6 +653,55 @@ func TestScanAndIndexSessions(t *testing.T) {
 	}
 }
 
+func TestScanAndIndexSessionsClassifiesKind(t *testing.T) {
+	cases := []struct {
+		name       string
+		path       string
+		transcript string
+		indexed    string
+		want       string
+	}{
+		{name: "claude subagent", path: ".claude/projects/p/s/subagents/kind-sess.jsonl", transcript: `{"isSidechain":true,"entrypoint":"cli"}`, want: runner.KindWorker},
+		{name: "claude headless", path: ".claude/projects/p/kind-sess.jsonl", transcript: `{"entrypoint":"sdk-cli"}`, want: runner.KindWorker},
+		{name: "claude human", path: ".claude/projects/p/kind-sess.jsonl", transcript: `{"entrypoint":"cli"}`, want: runner.KindInteractive},
+		{name: "codex exec", path: ".codex/sessions/kind-sess.jsonl", transcript: `{"type":"session_meta","payload":{"originator":"codex_exec","source":"exec"}}`, want: runner.KindWorker},
+		{name: "codex human", path: ".codex/sessions/kind-sess.jsonl", transcript: `{"type":"session_meta","payload":{"originator":"codex-tui","source":"cli"}}`, want: runner.KindInteractive},
+		{name: "no origin signal", path: ".claude/projects/p/kind-sess.jsonl", transcript: `{"type":"user"}`, want: ""},
+		{name: "indexed without kind", path: ".claude/projects/p/kind-sess.jsonl", transcript: `{"entrypoint":"sdk-cli"}`, indexed: "blank", want: runner.KindWorker},
+		{name: "indexed with kind", path: ".claude/projects/p/kind-sess.jsonl", transcript: `{"entrypoint":"sdk-cli"}`, indexed: runner.KindLoop, want: runner.KindLoop},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			home := t.TempDir()
+			path := filepath.Join(home, filepath.FromSlash(tc.path))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.transcript+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.indexed != "" {
+				existing := runner.Session{ID: "kind-sess", Harness: runner.HarnessClaude, Kind: strings.TrimPrefix(tc.indexed, "blank")}
+				if err := store.UpsertSession(ctx, existing); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := runner.ScanAndIndexSessions(ctx, store, home, runner.DefaultNamespace, "test-host", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			sess, err := store.GetSession(ctx, "kind-sess")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sess.Kind != tc.want {
+				t.Fatalf("got kind %q, want %q", sess.Kind, tc.want)
+			}
+		})
+	}
+}
+
 func TestHooksRecordZeroTokenRuntimeStates(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
