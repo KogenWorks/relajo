@@ -80,6 +80,17 @@ A `claude` worker loads no other configured MCP server either way; a requested o
 
 Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end (`--any`: until the first one does) and prints each status and final answer. `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs; the call without an id shows the stored state of remote jobs without SSH. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
+The MCP instructions ask callers to request this reply shape in each task, and ask a worker that reads them to answer that way. `rel` does not rewrite task text, so a leaf worker without the MCP server only knows the shape if its task says so:
+
+```
+status: done
+summary: the failing test passes
+artifact: /path/to/full-report.md
+unknown: whether the fix is needed on other branches
+```
+
+Bulky output goes in a file that `artifact:` points to. A message body over 1500 bytes is also kept out of the receiver's context: when a hook or a wake injects it, the receiving machine writes the whole body to `spilled-messages/<message id>.txt` next to its database and injects a short preview with that path. The stored message stays whole, so `rel message list` and `rel message inbox` show all of it. If the file cannot be written, the delivery fails with the error and the message stays undelivered.
+
 `rel mcp` works out which conversation makes each call and uses it as the sender of `relajo_message`, as the session that `notify-me` notifies, and as the parent session of `relajo_spawn`, where job notifications go. It reads the thread id Codex sends, the conversation id Antigravity sends, or, under Claude Code, the current session of the parent process (which follows `/clear`). A subagent with its own conversation id is the sender under that id; Claude Code subagents are identified as their session. A `RELAJO_SESSION` you set yourself wins over detection. One that only repeats the Claude Code session at server start, or the parent session of the worker's own job, is used only when nothing is detected. A client that gives none of these signals sends as `RELAJO_SESSION`, or with no sender.
 
 The runner that started a job terminates it and marks it failed when it writes no output for 2 hours; `rel serve --hang-timeout 4h` changes that for the jobs the service runs. When `rel serve` starts, a local running job whose process is gone is marked failed at once (an `--idempotent` job is queued again). When `rel serve` is stopped it sends its running jobs SIGTERM, waits up to 5 seconds and then kills their process groups; an interrupted `--idempotent` job is queued again.

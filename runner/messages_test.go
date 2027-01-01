@@ -3,6 +3,7 @@ package runner_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -384,6 +385,172 @@ func TestServerCheckRunningWorkersInspectsOnlyActiveChildren(t *testing.T) {
 			if got := sess.LastCheckedAt != 0; got != tc.want {
 				t.Fatalf("checked got %v want %v", got, tc.want)
 			}
+		})
+	}
+}
+
+func bulkyBody(size int) string {
+	const head, tail = "status: done\n", "end-of-body"
+	return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
+}
+
+func idleClaudeSession(t *testing.T, store *runner.Store) runner.Session {
+	t.Helper()
+	sess := runner.Session{ID: "receiver", Harness: runner.HarnessClaude, State: runner.StateIdle}
+	if err := store.UpsertSession(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+func sendToReceiver(t *testing.T, store *runner.Store, body string) runner.Message {
+	t.Helper()
+	msg, err := store.SendMessage(context.Background(), runner.DefaultNamespace, "parent", "receiver", "", "message", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+func spillFile(store *runner.Store, msg runner.Message) string {
+	return filepath.Join(filepath.Dir(store.Path), "spilled-messages", msg.ID+".txt")
+}
+
+func blockSpillDirectory(t *testing.T, store *runner.Store) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(store.Path), "spilled-messages"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertStored(t *testing.T, store *runner.Store, body string, delivered bool) {
+	t.Helper()
+	msgs, err := store.ListMessages(context.Background(), "receiver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].Body != body || msgs[0].DeliveredAt.Valid != delivered {
+		t.Fatalf("got %+v, want one whole message with delivered=%t", msgs, delivered)
+	}
+}
+
+func TestInjectedMessageIsSpilledAboveTheLimit(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		size    int
+		spilled bool
+	}{
+		{"at the limit", 1500, false},
+		{"above the limit", 1501, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			body := bulkyBody(tc.size)
+			msg := sendToReceiver(t, store, body)
+
+			taken, err := store.TakeUndeliveredMessages(context.Background(), "receiver")
+			if err != nil || len(taken) != 1 {
+				t.Fatalf("got %d messages and error %v, want 1 and nil", len(taken), err)
+			}
+
+			if got := taken[0].Body != body; got != tc.spilled {
+				t.Errorf("got spilled=%t, want %t", got, tc.spilled)
+			}
+			_, statErr := os.Stat(spillFile(store, msg))
+			if got := statErr == nil; got != tc.spilled {
+				t.Errorf("got spill file=%t, want %t", got, tc.spilled)
+			}
+		})
+	}
+}
+
+func TestHookDeliveryOfBulkyMessageInjectsPreviewAndPath(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	body := bulkyBody(4000)
+	msg := sendToReceiver(t, store, body)
+
+	out, err := runner.HandleUserPromptSubmit(context.Background(), store, runner.HookInput{SessionID: "receiver"}, "")
+	if err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+
+	text := string(out)
+	for _, want := range []string{"status: done", spillFile(store, msg)} {
+		if !strings.Contains(text, want) {
+			t.Errorf("got %q, want it to hold %q", text, want)
+		}
+	}
+	if strings.Contains(text, "end-of-body") {
+		t.Errorf("got %q, want the end of the body left out", text)
+	}
+	spilled, err := os.ReadFile(spillFile(store, msg))
+	if err != nil || string(spilled) != body {
+		t.Fatalf("got %d bytes and error %v, want the whole body", len(spilled), err)
+	}
+	assertStored(t, store, body, true)
+}
+
+func TestWakingBulkyMessageResumesWithPreviewAndPath(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	sess := idleClaudeSession(t, store)
+	body := bulkyBody(4000)
+	msg := sendToReceiver(t, store, body)
+	fake := &stubWakeRunner{}
+
+	if err := runner.WakeSessionForMessage(context.Background(), store, runner.Config{Tiers: cheapClaudeTiers()}, fake, sess, msg, time.Now()); err != nil {
+		t.Fatalf("got %v, want nil", err)
+	}
+
+	calls := fake.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("got %d resume calls, want 1", len(calls))
+	}
+	got := calls[0].Format()
+	if !strings.Contains(got, spillFile(store, msg)) || !strings.Contains(got, "status: done") || strings.Contains(got, "end-of-body") {
+		t.Errorf("got %q, want a preview and the spill file path", got)
+	}
+	assertStored(t, store, body, true)
+}
+
+func TestSpillWriteFailureLeavesMessageUndelivered(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		deliver func(*runner.Store, runner.Session, runner.Message, *stubWakeRunner) error
+	}{
+		{"hook", func(store *runner.Store, sess runner.Session, _ runner.Message, _ *stubWakeRunner) error {
+			_, err := runner.HandleUserPromptSubmit(context.Background(), store, runner.HookInput{SessionID: sess.ID}, "")
+			return err
+		}},
+		{"wake", func(store *runner.Store, sess runner.Session, msg runner.Message, fake *stubWakeRunner) error {
+			return runner.WakeSessionForMessage(context.Background(), store, runner.Config{Tiers: cheapClaudeTiers()}, fake, sess, msg, time.Now())
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := openTestStore(t)
+			sess := idleClaudeSession(t, store)
+			body := bulkyBody(4000)
+			msg := sendToReceiver(t, store, body)
+			blockSpillDirectory(t, store)
+			fake := &stubWakeRunner{}
+
+			err := tc.deliver(store, sess, msg, fake)
+
+			var pathErr *os.PathError
+			if !errors.As(err, &pathErr) {
+				t.Fatalf("got %v, want a path error", err)
+			}
+			if got := len(fake.Calls()); got != 0 {
+				t.Errorf("got %d resume calls, want 0", got)
+			}
+			assertStored(t, store, body, false)
 		})
 	}
 }

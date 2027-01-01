@@ -159,9 +159,18 @@ func WakeSessionWithAdapter(ctx context.Context, store *Store, cfg Config, wr Re
 	if wr == nil {
 		wr = ExecResumeRunner{}
 	}
-	payload := FormatWakePayload(msg)
 	gone, _ := SessionCacheGone(sess, now)
 	transport := SelectWakeTransport(sess, adapter, gone)
+	var payload string
+	if transport != WakeTransportHookInbox {
+		injected := msg
+		body, err := injectedMessageBody(store.Path, msg)
+		if err != nil {
+			return WakeResult{Transport: transport}, err
+		}
+		injected.Body = body
+		payload = FormatWakePayload(injected)
+	}
 
 	switch transport {
 	case WakeTransportNativeLive:

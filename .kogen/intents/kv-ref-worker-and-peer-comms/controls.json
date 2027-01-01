@@ -1,0 +1,58 @@
+{
+ "correct": {
+  "files": {
+   "runner/message_spill.go": "package runner\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"path/filepath\"\n)\n\nconst (\n\tmessageSpillBytes   = 1536\n\tmessagePreviewRunes = 200\n)\n\nfunc spillBulkyMessage(storePath string, msg Message) (Message, error) {\n\tif len(msg.Body) <= messageSpillBytes {\n\t\treturn msg, nil\n\t}\n\tdir, err := filepath.Abs(filepath.Join(filepath.Dir(storePath), \"spool\"))\n\tif err != nil {\n\t\treturn msg, err\n\t}\n\tif err := os.MkdirAll(dir, 0o755); err != nil {\n\t\treturn msg, err\n\t}\n\tpath := filepath.Join(dir, msg.ID+\".txt\")\n\tif err := writeFileAtomically(path, []byte(msg.Body)); err != nil {\n\t\treturn msg, fmt.Errorf(\"spill message %s: %w\", msg.ID, err)\n\t}\n\tmsg.Body = fmt.Sprintf(\"%s ... (%d bytes; full message in %s )\", singleLinePreview(msg.Body, messagePreviewRunes), len(msg.Body), path)\n\treturn msg, nil\n}\n",
+   "runner/handoffs.go": {
+    "patch": "diff --git a/runner/handoffs.go b/runner/handoffs.go\nindex f197a85..c85ced0 100644\n--- a/runner/handoffs.go\n+++ b/runner/handoffs.go\n@@ -159,7 +159,11 @@ func WakeSessionWithAdapter(ctx context.Context, store *Store, cfg Config, wr Re\n \tif wr == nil {\n \t\twr = ExecResumeRunner{}\n \t}\n-\tpayload := FormatWakePayload(msg)\n+\tcompact, err := spillBulkyMessage(store.Path, msg)\n+\tif err != nil {\n+\t\treturn WakeResult{}, err\n+\t}\n+\tpayload := FormatWakePayload(compact)\n \tgone, _ := SessionCacheGone(sess, now)\n \ttransport := SelectWakeTransport(sess, adapter, gone)\n \n"
+   },
+   "runner/mcp.go": {
+    "patch": "diff --git a/runner/mcp.go b/runner/mcp.go\nindex 43cf5c1..1504f81 100644\n--- a/runner/mcp.go\n+++ b/runner/mcp.go\n@@ -20,7 +20,8 @@ const staleBinaryNotice = \"warning: rel binary was updated on disk; restart the\n const mcpInstructions = \"Delegate bounded, self-contained tasks with relajo_spawn: state the goal, the directory and the expected final answer, and pick the cheapest tier that can do the job. \" +\n \t\"Do not poll on a timer. After spawning, run `rel job wait <job id>...` as a background command: it exits as soon as all listed jobs end (--any: the first one) and prints their final answers. \" +\n \t\"To check progress, make one relajo_status call with several ids, or with none for active and recent jobs. \" +\n-\t\"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call.\"\n+\t\"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call. \" +\n+\t\"Ask each worker in its task (and answer so if you are one) for flat `key: value` lines: status, summary, artifact: /path to a file holding bulky output, unknown.\"\n \n type MCPServer struct {\n \tStore         *Store\n"
+   },
+   "runner/store.go": {
+    "patch": "diff --git a/runner/store.go b/runner/store.go\nindex 690b2b0..16ce12f 100644\n--- a/runner/store.go\n+++ b/runner/store.go\n@@ -2231,6 +2231,9 @@ func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) (\n \t\t\treturn nil, err\n \t\t}\n \t\tout[i].DeliveredAt = sql.NullInt64{Int64: now, Valid: true}\n+\t\tif out[i], err = spillBulkyMessage(s.Path, out[i]); err != nil {\n+\t\t\treturn nil, err\n+\t\t}\n \t}\n \tif err := tx.Commit(); err != nil {\n \t\treturn nil, err\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "reply contract omits unknown",
+   "scenario": "MCP instructions state the reply contract for callers and workers",
+   "step": "And kv-ref-worker-and-peer-comms: the instructions mention \"unknown\"",
+   "files": {
+    "runner/mcp.go": {
+     "patch": "diff --git a/runner/mcp.go b/runner/mcp.go\nindex 1504f81..5c401cd 100644\n--- a/runner/mcp.go\n+++ b/runner/mcp.go\n@@ -21,7 +21,7 @@ const mcpInstructions = \"Delegate bounded, self-contained tasks with relajo_spaw\n \t\"Do not poll on a timer. After spawning, run `rel job wait <job id>...` as a background command: it exits as soon as all listed jobs end (--any: the first one) and prints their final answers. \" +\n \t\"To check progress, make one relajo_status call with several ids, or with none for active and recent jobs. \" +\n \t\"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call. \" +\n-\t\"Ask each worker in its task (and answer so if you are one) for flat `key: value` lines: status, summary, artifact: /path to a file holding bulky output, unknown.\"\n+\t\"Ask each worker in its task (and answer so if you are one) for flat `key: value` lines: status, summary, artifact: /path to a file holding bulky output.\"\n \n type MCPServer struct {\n \tStore         *Store\n"
+    }
+   }
+  },
+  {
+   "name": "waking messages are sent whole",
+   "scenario": "A waking bulky message resumes the session with a preview and a file path",
+   "step": "Then kv-ref-worker-and-peer-comms: the resumed prompt names a file holding the whole 4000 byte message",
+   "files": {
+    "runner/handoffs.go": {
+     "patch": "diff --git a/runner/handoffs.go b/runner/handoffs.go\nindex c85ced0..92adf4a 100644\n--- a/runner/handoffs.go\n+++ b/runner/handoffs.go\n@@ -163,7 +163,8 @@ func WakeSessionWithAdapter(ctx context.Context, store *Store, cfg Config, wr Re\n \tif err != nil {\n \t\treturn WakeResult{}, err\n \t}\n-\tpayload := FormatWakePayload(compact)\n+\t_ = compact\n+\tpayload := FormatWakePayload(msg)\n \tgone, _ := SessionCacheGone(sess, now)\n \ttransport := SelectWakeTransport(sess, adapter, gone)\n \n"
+    }
+   }
+  },
+  {
+   "name": "small messages are spilled too",
+   "scenario": "A hook injects a bulky message as a preview and a file path",
+   "step": "And kv-ref-worker-and-peer-comms: the injected context holds the whole 1200 byte message",
+   "files": {
+    "runner/message_spill.go": {
+     "patch": "diff --git a/runner/message_spill.go b/runner/message_spill.go\nindex 2890796..e2cf043 100644\n--- a/runner/message_spill.go\n+++ b/runner/message_spill.go\n@@ -7,7 +7,7 @@ import (\n )\n \n const (\n-\tmessageSpillBytes   = 1536\n+\tmessageSpillBytes   = 512\n \tmessagePreviewRunes = 200\n )\n \n"
+    }
+   }
+  },
+  {
+   "name": "preview is the whole message",
+   "scenario": "A hook injects a bulky message as a preview and a file path",
+   "step": "And kv-ref-worker-and-peer-comms: the injected context previews the 4000 byte message without its end",
+   "files": {
+    "runner/message_spill.go": {
+     "patch": "diff --git a/runner/message_spill.go b/runner/message_spill.go\nindex 2890796..8bbae8b 100644\n--- a/runner/message_spill.go\n+++ b/runner/message_spill.go\n@@ -8,7 +8,7 @@ import (\n \n const (\n \tmessageSpillBytes   = 1536\n-\tmessagePreviewRunes = 200\n+\tmessagePreviewRunes = 100000\n )\n \n func spillBulkyMessage(storePath string, msg Message) (Message, error) {\n"
+    }
+   }
+  }
+ ]
+}

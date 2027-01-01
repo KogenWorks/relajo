@@ -2225,6 +2225,10 @@ func (s *Store) TakeUndeliveredMessages(ctx context.Context, sessionID string) (
 		return nil, nil
 	}
 	for i := range out {
+		out[i].Body, err = injectedMessageBody(s.Path, out[i])
+		if err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE messages SET delivered_at = ?
 			WHERE id = ? AND delivered_at IS NULL`, now, out[i].ID); err != nil {

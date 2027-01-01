@@ -20,7 +20,8 @@ const staleBinaryNotice = "warning: rel binary was updated on disk; restart the 
 const mcpInstructions = "Delegate bounded, self-contained tasks with relajo_spawn: state the goal, the directory and the expected final answer, and pick the cheapest tier that can do the job. " +
 	"Do not poll on a timer. After spawning, run `rel job wait <job id>...` as a background command: it exits as soon as all listed jobs end (--any: the first one) and prints their final answers. " +
 	"To check progress, make one relajo_status call with several ids, or with none for active and recent jobs. " +
-	"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call."
+	"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call. " +
+	"Ask each worker in its task to answer, and as a spawned worker answer, in flat key: value lines (status, summary, artifact: /path, unknown), putting bulky output in a file."
 
 type MCPServer struct {
 	Store         *Store
