@@ -719,11 +719,6 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 		}
 	}
 
-	sessQuery := `
-		SELECT s.namespace, s.harness, COALESCE(j.tier, ''), COUNT(*), SUM(s.compaction_count),
-		       SUM(s.usage_input_tokens), SUM(s.usage_output_tokens), SUM(s.cache_read_tokens), SUM(s.cache_write_tokens), SUM(s.reasoning_tokens), SUM(s.cost_usd)
-		FROM sessions s
-		LEFT JOIN jobs j ON j.id = s.job_id`
 	var sessClauses []string
 	var sessArgs []any
 	if q.Namespace != "" {
@@ -734,10 +729,6 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 		sessClauses = append(sessClauses, "s.harness = ?")
 		sessArgs = append(sessArgs, q.Harness)
 	}
-	if q.Tier != "" {
-		sessClauses = append(sessClauses, "COALESCE(j.tier, '') = ?")
-		sessArgs = append(sessArgs, q.Tier)
-	}
 	if q.SinceUnix > 0 {
 		sessClauses = append(sessClauses, "s.created_at >= ?")
 		sessArgs = append(sessArgs, q.SinceUnix)
@@ -746,38 +737,63 @@ func (s *Store) ComputeStats(ctx context.Context, q StatsQuery) (StatsReport, er
 		sessClauses = append(sessClauses, "s.created_at <= ?")
 		sessArgs = append(sessArgs, until)
 	}
-	if len(sessClauses) > 0 {
-		sessQuery += " WHERE " + strings.Join(sessClauses, " AND ")
-	}
-	sessQuery += " GROUP BY s.namespace, s.harness, COALESCE(j.tier, '')"
-	sRows, err := s.DB.QueryContext(ctx, sessQuery, sessArgs...)
-	if err != nil {
-		return StatsReport{}, err
-	}
-	defer sRows.Close()
 	sessionCompactions := 0
-	for sRows.Next() {
-		var ns, harness, tier string
-		var sessions, compactions int
-		var sums usageColumns
-		if err := sRows.Scan(append([]any{&ns, &harness, &tier, &sessions, &compactions}, sums.scanTargets()...)...); err != nil {
+	addSessionRows := func(query string, args []any) (err error) {
+		sRows, err := s.DB.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, sRows.Close()) }()
+		for sRows.Next() {
+			var ns, harness, tier string
+			var sessions, compactions int
+			var sums usageColumns
+			if err := sRows.Scan(append([]any{&ns, &harness, &tier, &sessions, &compactions}, sums.scanTargets()...)...); err != nil {
+				return err
+			}
+			u := sums.tokenUsage()
+			rep.Sessions += sessions
+			sessionCompactions += compactions
+			rep.Usage.Add(u)
+			tb := getBucket(byTier, "tier", tier)
+			tb.Sessions += sessions
+			tb.Usage.Add(u)
+			hb := getBucket(byHarness, "harness", harness)
+			hb.Sessions += sessions
+			hb.Usage.Add(u)
+			nb := getBucket(byNS, "namespace", ns)
+			nb.Sessions += sessions
+			nb.Usage.Add(u)
+		}
+		return sRows.Err()
+	}
+
+	if q.Tier == "" {
+		unlinkedQuery := `
+			SELECT s.namespace, s.harness, '', COUNT(*), SUM(s.compaction_count),
+			       SUM(s.usage_input_tokens), SUM(s.usage_output_tokens), SUM(s.cache_read_tokens), SUM(s.cache_write_tokens), SUM(s.reasoning_tokens), SUM(s.cost_usd)
+			FROM sessions s
+			WHERE ` + strings.Join(append([]string{"s.job_id = ''"}, sessClauses...), " AND ") + `
+			GROUP BY s.namespace, s.harness`
+		if err := addSessionRows(unlinkedQuery, sessArgs); err != nil {
 			return StatsReport{}, err
 		}
-		u := sums.tokenUsage()
-		rep.Sessions += sessions
-		sessionCompactions += compactions
-		rep.Usage.Add(u)
-		tb := getBucket(byTier, "tier", tier)
-		tb.Sessions += sessions
-		tb.Usage.Add(u)
-		hb := getBucket(byHarness, "harness", harness)
-		hb.Sessions += sessions
-		hb.Usage.Add(u)
-		nb := getBucket(byNS, "namespace", ns)
-		nb.Sessions += sessions
-		nb.Usage.Add(u)
 	}
-	if err := sRows.Err(); err != nil {
+
+	linkedClauses := append([]string{"s.job_id > ''"}, sessClauses...)
+	linkedArgs := sessArgs
+	if q.Tier != "" {
+		linkedClauses = append(linkedClauses, "COALESCE(j.tier, '') = ?")
+		linkedArgs = append(linkedArgs, q.Tier)
+	}
+	linkedQuery := `
+		SELECT s.namespace, s.harness, COALESCE(j.tier, ''), COUNT(*), SUM(s.compaction_count),
+		       SUM(s.usage_input_tokens), SUM(s.usage_output_tokens), SUM(s.cache_read_tokens), SUM(s.cache_write_tokens), SUM(s.reasoning_tokens), SUM(s.cost_usd)
+		FROM sessions s INDEXED BY idx_sessions_stats
+		LEFT JOIN jobs j ON j.id = s.job_id
+		WHERE ` + strings.Join(linkedClauses, " AND ") + `
+		GROUP BY s.namespace, s.harness, COALESCE(j.tier, '')`
+	if err := addSessionRows(linkedQuery, linkedArgs); err != nil {
 		return StatsReport{}, err
 	}
 
