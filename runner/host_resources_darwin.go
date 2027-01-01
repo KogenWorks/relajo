@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -16,17 +17,25 @@ func readHostResources(ctx context.Context, workDir string) (HostResources, erro
 	if err := syscall.Statfs(workDir, &st); err == nil {
 		res.FreeDiskBytes = int64(st.Bavail) * int64(st.Bsize)
 	}
-	if out, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output(); err == nil {
-		if n, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); parseErr == nil && n > 0 {
-			res.TotalMemoryBytes = n
+	var probes sync.WaitGroup
+	probes.Go(func() {
+		if out, err := exec.CommandContext(ctx, "sysctl", "-n", "hw.memsize").Output(); err == nil {
+			if n, parseErr := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); parseErr == nil && n > 0 {
+				res.TotalMemoryBytes = n
+			}
 		}
-	}
-	if out, err := exec.CommandContext(ctx, "vm_stat").Output(); err == nil {
-		res.FreeMemoryBytes = parseDarwinVMStatFreeBytes(string(out))
-	}
-	if out, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
-		res.LoadAverage = parseDarwinLoadavg(string(out))
-	}
+	})
+	probes.Go(func() {
+		if out, err := exec.CommandContext(ctx, "vm_stat").Output(); err == nil {
+			res.FreeMemoryBytes = parseDarwinVMStatFreeBytes(string(out))
+		}
+	})
+	probes.Go(func() {
+		if out, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
+			res.LoadAverage = parseDarwinLoadavg(string(out))
+		}
+	})
+	probes.Wait()
 	return res, nil
 }
 

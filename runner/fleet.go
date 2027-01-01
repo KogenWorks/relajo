@@ -37,6 +37,7 @@ const (
 	fleetDescriptionRunes    = 40
 	fleetHostErrorRunes      = 60
 	fleetUnknown             = "unknown"
+	fleetMinNodeJSONBytes    = 64
 )
 
 type FleetCapability struct {
@@ -138,11 +139,12 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	if err != nil {
 		return FleetSnapshot{}, err
 	}
-	jobs, err := q.Store.ListJobs(ctx, "")
+	resources := q.startResourceReading(ctx)
+	jobs, err := q.Store.listFleetJobs(ctx)
 	if err != nil {
 		return FleetSnapshot{}, err
 	}
-	hosts, remoteNodes, err := q.hosts(ctx, localName, jobs)
+	hosts, remoteNodes, err := q.hosts(ctx, localName, jobs, resources)
 	if err != nil {
 		return FleetSnapshot{}, err
 	}
@@ -153,10 +155,7 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 		if q.Namespace != "" && job.Namespace != q.Namespace || q.LocalOnly && job.Host != "" {
 			continue
 		}
-		node, err := q.jobNode(ctx, job, localName, now)
-		if err != nil {
-			return FleetSnapshot{}, err
-		}
+		node := jobNode(job, localName, now)
 		if q.Refresh && node.Status == JobStatusRunning && probeFailed(hosts, job.Host) {
 			node.Status = JobStatusUnreachable
 		}
@@ -187,6 +186,9 @@ func (q FleetQuery) Snapshot(ctx context.Context) (FleetSnapshot, error) {
 	selected := all
 	if !q.Full {
 		selected = activeAndRecentNodes(all)
+	}
+	if err := q.describeJobNodes(ctx, selected); err != nil {
+		return FleetSnapshot{}, err
 	}
 	sessions, err := q.sessionNodes(ctx, localName, selected, remoteSessions, now)
 	if err != nil {
@@ -231,16 +233,17 @@ func (q FleetQuery) Hosts(ctx context.Context) ([]FleetHost, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobs, err := q.Store.ListJobs(ctx, "")
+	resources := q.startResourceReading(ctx)
+	jobs, err := q.Store.listFleetJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	hosts, _, err := q.hosts(ctx, localName, jobs)
+	hosts, _, err := q.hosts(ctx, localName, jobs, resources)
 	return hosts, err
 }
 
-func (q FleetQuery) hosts(ctx context.Context, localName string, jobs []Job) ([]FleetHost, []FleetNode, error) {
-	local, err := q.localHost(ctx, localName, jobs)
+func (q FleetQuery) hosts(ctx context.Context, localName string, jobs []Job, resources <-chan HostResources) ([]FleetHost, []FleetNode, error) {
+	local, err := q.localHost(ctx, localName, jobs, resources)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -262,7 +265,7 @@ func (q FleetQuery) hosts(ctx context.Context, localName string, jobs []Job) ([]
 	return hosts, nodes, nil
 }
 
-func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job) (FleetHost, error) {
+func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job, resources <-chan HostResources) (FleetHost, error) {
 	limits := map[string]int{}
 	for _, scope := range []string{"", localName} {
 		capabilities, err := q.Store.ListHostCapabilities(ctx, scope)
@@ -281,7 +284,7 @@ func (q FleetQuery) localHost(ctx context.Context, localName string, jobs []Job)
 			activeWorkers++
 		}
 	}
-	res, _ := DefaultResourceReader{}.ReadResources(ctx, ".")
+	res := <-resources
 	host := FleetHost{
 		Name:             localName,
 		Location:         FleetLocationLocal,
@@ -503,30 +506,43 @@ func mergeRemoteJob(recorded, remote FleetNode) FleetNode {
 	return remote
 }
 
-func (q FleetQuery) jobNode(ctx context.Context, job Job, localName string, now time.Time) (FleetNode, error) {
-	sessionID, err := q.Store.JobSessionID(ctx, job)
-	if err != nil {
-		return FleetNode{}, err
-	}
-	harness, model := JobHarnessAndModel(job, q.Config)
-	node := FleetNode{
+func jobNode(job Job, localName string, now time.Time) FleetNode {
+	return FleetNode{
 		Kind:       fleetKindJob,
 		ID:         job.ID,
 		Parent:     job.ParentSessionID,
 		Role:       RoleWorker,
 		Namespace:  job.Namespace,
 		Host:       cmp.Or(job.Host, localName),
-		Harness:    harness,
 		Tier:       job.Tier,
-		Model:      model,
 		Capability: job.Capability,
 		Status:     job.Status,
+		WaitReason: job.PendingReason(),
 		AgeSeconds: ageSeconds(job.CreatedAt, now),
-		SessionID:  sessionID,
 		FinishedAt: job.FinishedAt.Int64,
 	}
-	node.WaitReason = job.PendingReason()
-	return node, nil
+}
+
+func (q FleetQuery) describeJobNodes(ctx context.Context, nodes []FleetNode) error {
+	ids := make([]string, len(nodes))
+	for i, node := range nodes {
+		ids[i] = node.ID
+	}
+	details, err := q.Store.fleetJobDetails(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i, node := range nodes {
+		job, recorded := details[node.ID]
+		if !recorded {
+			continue
+		}
+		harness, model := JobHarnessAndModel(job, q.Config)
+		nodes[i].Harness = cmp.Or(node.Harness, harness)
+		nodes[i].Model = cmp.Or(node.Model, model)
+		nodes[i].SessionID = cmp.Or(node.SessionID, job.SessionID)
+	}
+	return nil
 }
 
 func ageSeconds(since int64, now time.Time) int64 {
@@ -818,6 +834,9 @@ func fleetJSONLSize(s FleetSnapshot) int {
 }
 
 func fleetFits(s FleetSnapshot, maxBytes int) bool {
+	if len(s.Nodes)*fleetMinNodeJSONBytes >= maxBytes {
+		return false
+	}
 	var object bytes.Buffer
 	if err := s.WriteJSON(&object); err != nil {
 		return false

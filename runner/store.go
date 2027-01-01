@@ -1410,6 +1410,59 @@ func (s *Store) ListJobs(ctx context.Context, namespace string) ([]Job, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) listFleetJobs(ctx context.Context) (jobs []Job, err error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, namespace, capability, status, parent_session_id, tier, host, wait_reason, created_at, finished_at
+		FROM jobs ORDER BY created_at ASC, rowid ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var j Job
+		if err := rows.Scan(
+			&j.ID, &j.Namespace, &j.Capability, &j.Status, &j.ParentSessionID, &j.Tier, &j.Host, &j.WaitReason,
+			&j.CreatedAt, &j.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+const fleetJobDetailsQuery = `
+	SELECT id, command_json, tier, COALESCE(NULLIF(session_id, ''), (
+		SELECT sessions.id FROM sessions WHERE sessions.job_id = jobs.id
+		ORDER BY +sessions.created_at DESC, sessions.rowid DESC LIMIT 1
+	), '')
+	FROM jobs WHERE id IN (SELECT value FROM json_each(?))`
+
+func (s *Store) fleetJobDetails(ctx context.Context, ids []string) (details map[string]Job, err error) {
+	wanted, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, fleetJobDetailsQuery, string(wanted))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	details = make(map[string]Job, len(ids))
+	for rows.Next() {
+		var j Job
+		var commandJSON string
+		if err := rows.Scan(&j.ID, &commandJSON, &j.Tier, &j.SessionID); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(commandJSON), &j.Command); err != nil {
+			return nil, err
+		}
+		details[j.ID] = j
+	}
+	return details, rows.Err()
+}
+
 func (s *Store) ReapExpiredLeases(ctx context.Context) (int, error) {
 	now := s.nowUnix()
 	expired, err := s.runningLocalJobs(ctx, `lease_expires_at IS NOT NULL AND lease_expires_at < ?`, now)
@@ -1950,7 +2003,7 @@ const fleetSessionsQuery = `
 		SELECT id FROM seeds
 		UNION SELECT sessions.parent_session_id FROM fleet CROSS JOIN sessions ON sessions.id = fleet.id
 	)
-	SELECT ` + sessionColumns + ` FROM sessions
+	SELECT ` + fleetSessionColumns + ` FROM sessions
 	WHERE id IN (SELECT id FROM fleet)
 	ORDER BY +created_at ASC, rowid ASC`
 
@@ -1963,7 +2016,31 @@ func (s *Store) ListFleetSessions(ctx context.Context, activeSince time.Time, jo
 	if err != nil {
 		return nil, err
 	}
-	return s.querySessions(ctx, fleetSessionsQuery, activeSince.Unix(), string(jobs), string(sessions))
+	return s.queryFleetSessions(ctx, activeSince.Unix(), string(jobs), string(sessions))
+}
+
+const fleetSessionColumns = `id, namespace, harness, transcript, job_id, parent_session_id, model, host,
+	started_at, state, last_action, last_entry_at, stuck_cleared_count, started_by_rel, pid, proc_start_time,
+	exited_at, kind, runtime_state, last_tool_at, last_turn_stop_at, last_activity_at, created_at`
+
+func (s *Store) queryFleetSessions(ctx context.Context, args ...any) (out []Session, err error) {
+	rows, err := s.DB.QueryContext(ctx, fleetSessionsQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var sess Session
+		if err := rows.Scan(
+			&sess.ID, &sess.Namespace, &sess.Harness, &sess.Transcript, &sess.JobID, &sess.ParentSessionID, &sess.Model, &sess.Host,
+			&sess.StartedAt, &sess.State, &sess.LastAction, &sess.LastEntryAt, &sess.StuckClearedCount, &sess.StartedByRel, &sess.PID, &sess.ProcStartTime,
+			&sess.ExitedAt, &sess.Kind, &sess.RuntimeState, &sess.LastToolAt, &sess.LastTurnStopAt, &sess.LastActivityAt, &sess.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ListRecentSessions(ctx context.Context, limit int) ([]Session, error) {
