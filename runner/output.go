@@ -186,6 +186,9 @@ func extractTextFromAny(v any) string {
 		}
 		return strings.Join(parts, "")
 	case map[string]any:
+		if r, ok := val["response"].(string); ok && r != "" {
+			return r
+		}
 		if t, ok := val["text"].(string); ok && t != "" {
 			return t
 		}

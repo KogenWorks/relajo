@@ -1,11 +1,15 @@
 package runner
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 func harnessFinalAnswer(harness, line string) (string, bool) {
 	var event struct {
+		Event  string `json:"event"`
 		Type   string `json:"type"`
-		Result string `json:"result"`
+		Result any    `json:"result"`
 		Item   struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -14,9 +18,14 @@ func harnessFinalAnswer(harness, line string) (string, bool) {
 	if err := json.Unmarshal([]byte(line), &event); err != nil {
 		return "", false
 	}
+	result, _ := event.Result.(string)
+	nested, isNested := event.Result.(map[string]any)
 	switch {
-	case (harness == HarnessClaude || harness == HarnessAgy) && event.Type == "result" && event.Result != "":
-		return event.Result, true
+	case (harness == HarnessClaude || harness == HarnessAgy) && event.Type == "result" && result != "":
+		return result, true
+	case harness == HarnessAgy && event.Event == "result" && isNested:
+		answer := strings.TrimSpace(extractTextFromAny(nested))
+		return answer, answer != ""
 	case harness == HarnessCodex && event.Type == "item.completed" && event.Item.Type == "agent_message" && event.Item.Text != "":
 		return event.Item.Text, true
 	}

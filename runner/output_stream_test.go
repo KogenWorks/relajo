@@ -33,6 +33,12 @@ func TestExtractStreamJSONAnswer(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "nested result response",
+			raw:    "{\"event\":\"init\",\"tools\":[\"a\"]}\n{\"event\":\"result\",\"result\":{\"response\":\"CLEAN_OK\\n\"}}\n",
+			want:   "CLEAN_OK",
+			wantOK: true,
+		},
+		{
 			name:   "plain text unchanged",
 			raw:    "OK1\n",
 			want:   "OK1\n",
@@ -83,5 +89,12 @@ func TestFormatJobResultExtractsStreamJSONAndWritesRawFile(t *testing.T) {
 	}
 	if string(data) != raw {
 		t.Fatalf("got raw file %q, want %q", string(data), raw)
+	}
+}
+
+func TestHarnessFinalAnswerReadsAgyNestedResponse(t *testing.T) {
+	got, ok := harnessFinalAnswer(HarnessAgy, `{"event":"result","result":{"response":"CLEAN_OK\n"}}`)
+	if !ok || got != "CLEAN_OK" {
+		t.Fatalf("got (%q, %v), want (%q, true)", got, ok, "CLEAN_OK")
 	}
 }
