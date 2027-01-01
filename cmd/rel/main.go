@@ -1345,11 +1345,15 @@ func serveCmd(opts *appOpts) *cobra.Command {
 }
 
 func mcpCmd(opts *appOpts) *cobra.Command {
-	return &cobra.Command{
+	var toolTimeout time.Duration
+	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "Run stdio MCP server exposing relajo_spawn, relajo_status, relajo_stop, relajo_message, relajo_sessions, relajo_fleet and relajo_alias",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if toolTimeout < 0 {
+				return opts.fail("mcp", fmt.Sprintf("invalid tool timeout %s: must not be negative", toolTimeout))
+			}
 			cfg, dbPath, store, err := opts.openEnv()
 			if err != nil {
 				return opts.fail("mcp", err.Error())
@@ -1357,11 +1361,12 @@ func mcpCmd(opts *appOpts) *cobra.Command {
 			defer store.Close()
 
 			srv := &runner.MCPServer{
-				Store:     store,
-				Config:    cfg,
-				DBPath:    dbPath,
-				Namespace: opts.namespace,
-				Version:   version,
+				Store:       store,
+				Config:      cfg,
+				DBPath:      dbPath,
+				Namespace:   opts.namespace,
+				Version:     version,
+				ToolTimeout: toolTimeout,
 			}
 			if err := srv.Serve(cmd.Context(), os.Stdin, opts.out); err != nil {
 				return opts.fail("mcp", err.Error())
@@ -1369,6 +1374,8 @@ func mcpCmd(opts *appOpts) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().DurationVar(&toolTimeout, "tool-timeout", runner.DefaultToolTimeout, "maximum duration for a single tool call")
+	return cmd
 }
 
 func hookCmd(opts *appOpts) *cobra.Command {

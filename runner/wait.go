@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	waitPollInterval       = 250 * time.Millisecond
-	waitRemotePollInterval = 5 * time.Second
-	waitTimeoutMargin      = time.Minute
-	claudeSessionEnvKey    = "CLAUDE_CODE_SESSION_ID"
+	waitInitialBackoff  = 250 * time.Millisecond
+	waitMaxBackoff      = 5 * time.Second
+	waitSignalInterval  = 50 * time.Millisecond
+	waitTimeoutMargin   = time.Minute
+	claudeSessionEnvKey = "CLAUDE_CODE_SESSION_ID"
 )
 
 type JobWait struct {
@@ -46,19 +47,18 @@ func DefaultWaitTimeout(ctx context.Context, store *Store, cfg Config, lookupEnv
 }
 
 func (w JobWait) Run(ctx context.Context) (string, error) {
-	remote := Server{Store: w.Store, Config: w.Config, RemotePollInterval: waitRemotePollInterval}
 	deadline := time.NewTimer(w.Timeout)
 	defer deadline.Stop()
-	ticker := time.NewTicker(waitPollInterval)
-	defer ticker.Stop()
+	backoff := waitInitialBackoff
+	backoffTimer := time.NewTimer(backoff)
+	defer backoffTimer.Stop()
+	signalTicker := time.NewTicker(waitSignalInterval)
+	defer signalTicker.Stop()
+	hasWakeFile := w.Store.wakePath() != ""
 	timedOut := false
 	for {
-		if _, err := w.Store.ReapExpiredLeases(ctx); err != nil {
-			return "", err
-		}
-		if err := remote.PollRemoteHosts(ctx); err != nil {
-			return "", err
-		}
+		changed := w.Store.JobChanged()
+		wakeToken := w.Store.readWakeToken()
 		jobs, err := w.Store.getJobs(ctx, w.IDs)
 		if err != nil {
 			return "", err
@@ -79,12 +79,35 @@ func (w JobWait) Run(ctx context.Context) (string, error) {
 				w.Timeout, ended, len(jobs), strings.Join(pending, " "))
 			return strings.Join(append([]string{summary}, lines...), "\n"), nil
 		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-deadline.C:
-			timedOut = true
-		case <-ticker.C:
+		if !backoffTimer.Stop() {
+			select {
+			case <-backoffTimer.C:
+			default:
+			}
+		}
+		backoffTimer.Reset(backoff)
+	waitLoop:
+		for {
+			var signalCh <-chan time.Time
+			if hasWakeFile {
+				signalCh = signalTicker.C
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-deadline.C:
+				timedOut = true
+				break waitLoop
+			case <-changed:
+				break waitLoop
+			case <-backoffTimer.C:
+				backoff = min(backoff*2, waitMaxBackoff)
+				break waitLoop
+			case <-signalCh:
+				if w.Store.readWakeToken() != wakeToken {
+					break waitLoop
+				}
+			}
 		}
 	}
 }

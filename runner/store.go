@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -64,10 +65,57 @@ type Promise struct {
 }
 
 type Store struct {
-	DB  *sql.DB
-	Now func() time.Time
+	DB   *sql.DB
+	Now  func() time.Time
+	Path string
 
 	AliasPeers *AliasPeers
+
+	notifyMu sync.Mutex
+	notifyCh chan struct{}
+}
+
+func (s *Store) JobChanged() <-chan struct{} {
+	s.notifyMu.Lock()
+	defer s.notifyMu.Unlock()
+	if s.notifyCh == nil {
+		s.notifyCh = make(chan struct{})
+	}
+	return s.notifyCh
+}
+
+func (s *Store) wakePath() string {
+	if s.Path == "" {
+		return ""
+	}
+	return s.Path + ".wake"
+}
+
+func (s *Store) readWakeToken() string {
+	path := s.wakePath()
+	if path == "" {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func (s *Store) notifyJobChanged() {
+	s.notifyMu.Lock()
+	ch := s.notifyCh
+	s.notifyCh = nil
+	s.notifyMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	if path := s.wakePath(); path != "" {
+		var token [8]byte
+		_, _ = rand.Read(token[:])
+		_ = os.WriteFile(path, token[:], 0o644)
+	}
 }
 
 type Capability struct {
@@ -195,8 +243,9 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{
-		DB:  db,
-		Now: time.Now,
+		DB:   db,
+		Now:  time.Now,
+		Path: path,
 	}, nil
 }
 
@@ -1233,6 +1282,9 @@ func (s *Store) releaseLostJob(ctx context.Context, j Job, reason string, now in
 			WHERE id = ? AND status = ?`,
 			JobStatusQueued, now, j.ID, JobStatusRunning,
 		)
+		if err == nil {
+			s.notifyJobChanged()
+		}
 		return err
 	}
 	_, err := s.DB.ExecContext(ctx, `
@@ -1242,6 +1294,9 @@ func (s *Store) releaseLostJob(ctx context.Context, j Job, reason string, now in
 		WHERE id = ? AND status = ?`,
 		JobStatusFailed, reason, now, now, j.ID, JobStatusRunning,
 	)
+	if err == nil {
+		s.notifyJobChanged()
+	}
 	return err
 }
 
@@ -1260,6 +1315,7 @@ func (s *Store) StopJob(ctx context.Context, id string) (Job, error) {
 		if err != nil {
 			return Job{}, err
 		}
+		s.notifyJobChanged()
 		return s.GetJob(ctx, id)
 	}
 	if j.Status == JobStatusRunning {
@@ -1281,6 +1337,7 @@ func (s *Store) StopJob(ctx context.Context, id string) (Job, error) {
 		if err != nil {
 			return Job{}, err
 		}
+		s.notifyJobChanged()
 	}
 	return s.GetJob(ctx, id)
 }
@@ -1372,12 +1429,17 @@ func (s *Store) FinishJob(ctx context.Context, id string, exitCode int, result s
 	if exitCode == 0 {
 		status = JobStatusFinished
 	}
-	_, err := s.DB.ExecContext(ctx, `
+	res, err := s.DB.ExecContext(ctx, `
 		UPDATE jobs
 		SET status = ?, exit_code = ?, result = ?, lease_expires_at = NULL, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = ?`,
 		status, exitCode, result, now, now, id, JobStatusRunning,
 	)
+	if err == nil {
+		if rows, _ := res.RowsAffected(); rows > 0 {
+			s.notifyJobChanged()
+		}
+	}
 	return err
 }
 
@@ -1410,12 +1472,17 @@ func (s *Store) UpdateRemoteJob(ctx context.Context, id string, state RemoteJobS
 		exitCode = sql.NullInt64{Int64: int64(state.ExitCode), Valid: true}
 	}
 	if state.Status == JobStatusFinished || state.Status == JobStatusFailed {
-		_, err := s.DB.ExecContext(ctx, `
+		res, err := s.DB.ExecContext(ctx, `
 			UPDATE jobs
 			SET status = ?, exit_code = ?, result = ?, session_id = COALESCE(NULLIF(?, ''), session_id), finished_at = COALESCE(finished_at, ?), updated_at = ?
 			WHERE id = ? AND status IN (?, ?)`,
 			state.Status, exitCode, state.Result, state.SessionID, now, now, id, JobStatusQueued, JobStatusRunning,
 		)
+		if err == nil {
+			if rows, _ := res.RowsAffected(); rows > 0 {
+				s.notifyJobChanged()
+			}
+		}
 		return err
 	}
 	_, err := s.DB.ExecContext(ctx, `
