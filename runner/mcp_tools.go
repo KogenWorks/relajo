@@ -52,7 +52,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 	return []mcpTool{
 		{
 			name: toolSpawn,
-			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.",
+			description: fmt.Sprintf("Spawn a worker agent for a task. Available tiers: %s (default %s). Asynchronous: returns as soon as the job is queued, while the worker keeps running even if this agent exits. Do not poll on a timer: run `rel job wait <job id>...` as a background command to be told when workers end, and check several jobs with one relajo_status call. Returns the job id on the first line, followed by any warning.\nExample: {\"task\":\"run tests and report failures\",\"tier\":\"cheap\",\"cwd\":\"/path/to/repo\"}. Avoid: pass either task or brief_file, not both; do not pass permission/bypass flags or poll on a timer.",
 				spawnTiers, TierCheap),
 			parameters: []toolParameter{
 				{name: "task", kind: "string", description: "Prompt for the spawned worker"},
@@ -69,7 +69,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name: toolStatus,
-			description: fmt.Sprintf("Show the live status of worker jobs or a session, including workers of any tier (%s). Synchronous: with one id returns key=value lines with status, exit_code, session, last_action, followed by the output or result. With several ids returns one compact entry per job with its final answer. Without any id returns active and recent jobs, one line each.",
+			description: fmt.Sprintf("Show the live status of worker jobs or a session, including workers of any tier (%s). Synchronous: with one id returns key=value lines with status, exit_code, session, last_action, followed by the output or result. With several ids returns one compact entry per job with its final answer. Without any id returns active and recent jobs, one line each.\nExample: {\"ids\":[\"job-1\",\"job-2\"]} or {} for recent jobs. Avoid: use id or ids (not job_id); batch multiple jobs in one ids call instead of separate calls.",
 				tiers),
 			parameters: []toolParameter{
 				{name: "id", kind: "string", description: "Job id returned by relajo_spawn, a session UUID or a session alias"},
@@ -80,7 +80,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolWait,
-			description: "Wait for one or more worker jobs to finish and return their compact status and final answers. Exempt from the default tool timeout so it can wait up to the requested timeout duration. Returns a clean timeout summary with still-pending jobs if the wait expires before completion.",
+			description: "Wait for one or more worker jobs to finish and return their compact status and final answers. Exempt from the default tool timeout so it can wait up to the requested timeout duration. Returns a clean timeout summary with still-pending jobs if the wait expires before completion.\nExample: {\"ids\":[\"job-1\",\"job-2\"],\"timeout\":\"5m\",\"any\":false}. Avoid: pass id or ids (not empty); timeout must be a non-negative duration string like 45s or 5m, not a number.",
 			parameters: []toolParameter{
 				{name: "id", kind: "string", description: "Job id returned by relajo_spawn"},
 				{name: "ids", kind: "array", description: "Several job ids returned by relajo_spawn"},
@@ -92,7 +92,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name: toolStop,
-			description: fmt.Sprintf("Stop a running or queued worker of any tier (%s), like `rel job stop`. Synchronous: ends its processes and returns the job id with its status.",
+			description: fmt.Sprintf("Stop a running or queued worker of any tier (%s), like `rel job stop`. Synchronous: ends its processes and returns the job id with its status.\nExample: {\"id\":\"job-1\"}. Avoid: requires a job id returned by relajo_spawn (use key id, not job_id or a session UUID).",
 				tiers),
 			parameters: []toolParameter{
 				{name: "id", kind: "string", description: "Job id returned by relajo_spawn", required: true},
@@ -101,7 +101,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name: toolMessage,
-			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.",
+			description: fmt.Sprintf("Send a message to another session, whatever its tier (%s). Asynchronous: the message is queued and delivered on the session's next turn. Returns the message id.\nExample: {\"session\":\"outreach\",\"message\":\"status update?\"}. Avoid: use keys session and message (not to, text, or body); both must be non-empty strings.",
 				tiers),
 			parameters: []toolParameter{
 				{name: "session", kind: "string", description: "Receiving session UUID or alias, or the job id of a worker", required: true},
@@ -111,7 +111,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name: toolSessions,
-			description: fmt.Sprintf("Search or list recent sessions of all tiers (%s). Synchronous: returns one line per session, newest first, starting with the session UUID and followed by key=value fields.",
+			description: fmt.Sprintf("Search or list recent sessions of all tiers (%s). Synchronous: returns one line per session, newest first, starting with the session UUID and followed by key=value fields.\nExample: {\"query\":\"deploy\",\"limit\":10} or {} for recent sessions. Avoid: use query (not search); limit must be a positive integer >= 1.",
 				tiers),
 			parameters: []toolParameter{
 				{name: "query", kind: "string", description: "Full-text search; omit to list recent sessions"},
@@ -121,12 +121,12 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolFleet,
-			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.",
+			description: "Show the fleet in one read-only call: local and configured remote hosts with reachability and used/max slots per capability, worker tiers with model and remaining quota, and the parent-to-child tree of active and recent sessions and jobs, newest first, with status, wait reason and age. Use it to diagnose stalls and to choose a host or tier. Synchronous: returns compact text.\nExample: {}. Avoid: takes no arguments; passing any key fails validation.",
 			call:        m.fleet,
 		},
 		{
 			name:        toolAlias,
-			description: "Name a session with a short alias usable wherever a session id is accepted, and shared with configured hosts. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.",
+			description: "Name a session with a short alias usable wherever a session id is accepted, and shared with configured hosts. A name already in use moves to the given session. Without a session the alias is cleared. Synchronous: returns the alias and its session.\nExample: {\"name\":\"outreach\",\"session\":\"job-1\"} (omit session to clear). Avoid: name is required and non-empty; use key session (not id).",
 			parameters: []toolParameter{
 				{name: "name", kind: "string", description: "Alias such as outreach or factory-manager", required: true},
 				{name: "session", kind: "string", description: "Session UUID, alias or worker job id to name; omit to clear the alias"},
