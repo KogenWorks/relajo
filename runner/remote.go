@@ -23,11 +23,28 @@ type SSHRunner interface {
 
 type ExecSSHRunner struct{}
 
-func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []string, stdin io.Reader) ([]byte, error) {
+func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []string, stdin io.Reader) (out []byte, err error) {
 	remoteCmd := FormatRemoteCommand(args)
 	options, err := sshMultiplexArgs()
 	if err != nil {
 		return nil, err
+	}
+	dir, err := sshControlDir()
+	if err != nil {
+		return nil, err
+	}
+	if !sshMasterRecent(dir, destination) {
+		unlock, lockErr := lockSSHMaster(dir, destination)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		if sshMasterRecent(dir, destination) {
+			if err := unlock(); err != nil {
+				return nil, err
+			}
+		} else {
+			defer func() { err = errors.Join(err, unlock()) }()
+		}
 	}
 	cmd := exec.CommandContext(ctx, "ssh", append(options, destination, remoteCmd)...)
 	cmd.Stdin = stdin
@@ -44,6 +61,9 @@ func (ExecSSHRunner) RunSSH(ctx context.Context, destination string, args []stri
 			return stdout.Bytes(), fmt.Errorf("ssh %s: %w: %s", destination, err, msg)
 		}
 		return stdout.Bytes(), fmt.Errorf("ssh %s: %w", destination, err)
+	}
+	if err := markSSHMaster(dir, destination); err != nil {
+		return stdout.Bytes(), err
 	}
 	return stdout.Bytes(), nil
 }

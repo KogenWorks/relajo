@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"syscall"
+	"time"
 )
 
 const (
@@ -71,4 +74,36 @@ func CloseSSHConnections(ctx context.Context, cfg Config) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func sshMasterMarkerPath(dir, destination string) string {
+	sum := sha256.Sum256([]byte(destination))
+	return filepath.Join(dir, "master-"+hex.EncodeToString(sum[:8]))
+}
+
+func sshMasterRecent(dir, destination string) bool {
+	info, err := os.Lstat(sshMasterMarkerPath(dir, destination))
+	return err == nil && time.Since(info.ModTime()) < sshControlPersistSeconds*time.Second
+}
+
+func markSSHMaster(dir, destination string) error {
+	path := sshMasterMarkerPath(dir, destination)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("mark ssh master: %w", err)
+	}
+	now := time.Now()
+	return errors.Join(file.Close(), os.Chtimes(path, now, now))
+}
+
+func lockSSHMaster(dir, destination string) (func() error, error) {
+	sum := sha256.Sum256([]byte(destination))
+	file, err := os.OpenFile(filepath.Join(dir, "lock-"+hex.EncodeToString(sum[:8])), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open ssh master lock: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock ssh master: %w", err), file.Close())
+	}
+	return file.Close, nil
 }
