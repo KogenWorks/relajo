@@ -554,18 +554,6 @@ func activeAndRecentNodes(jobs []FleetNode) []FleetNode {
 }
 
 func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []FleetNode, remote map[string]FleetNode, now time.Time) ([]FleetNode, error) {
-	stored, err := q.Store.ListSessions(ctx, q.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	if q.LocalOnly {
-		stored = slices.DeleteFunc(stored, func(s Session) bool { return s.Host != "" && s.Host != localName })
-	}
-	slices.SortStableFunc(stored, func(a, b Session) int { return cmp.Compare(sessionActivity(b), sessionActivity(a)) })
-	byID := map[string]Session{}
-	for _, sess := range stored {
-		byID[sess.ID] = sess
-	}
 	jobBySession, jobByID := map[string]FleetNode{}, map[string]FleetNode{}
 	var wanted []string
 	for _, job := range jobs {
@@ -576,9 +564,24 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 		}
 		wanted = append(wanted, job.Parent)
 	}
+	for _, node := range remote {
+		wanted = append(wanted, node.Parent)
+	}
 	aliasNames, err := q.Store.AliasNames(ctx)
 	if err != nil {
 		return nil, err
+	}
+	stored, err := q.candidateSessions(ctx, slices.Collect(maps.Keys(jobByID)), slices.AppendSeq(slices.Clone(wanted), maps.Keys(aliasNames)), now)
+	if err != nil {
+		return nil, err
+	}
+	if q.LocalOnly {
+		stored = slices.DeleteFunc(stored, func(s Session) bool { return s.Host != "" && s.Host != localName })
+	}
+	slices.SortStableFunc(stored, func(a, b Session) int { return cmp.Compare(sessionActivity(b), sessionActivity(a)) })
+	byID := map[string]Session{}
+	for _, sess := range stored {
+		byID[sess.ID] = sess
 	}
 	recent := 0
 	for _, sess := range stored {
@@ -596,9 +599,6 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 			recent++
 			wanted = append(wanted, sess.ID)
 		}
-	}
-	for _, node := range remote {
-		wanted = append(wanted, node.Parent)
 	}
 
 	nodes := maps.Clone(remote)
@@ -642,6 +642,17 @@ func (q FleetQuery) sessionNodes(ctx context.Context, localName string, jobs []F
 		wanted = append(wanted, sess.ParentSessionID)
 	}
 	return slices.Collect(maps.Values(nodes)), nil
+}
+
+func (q FleetQuery) candidateSessions(ctx context.Context, jobIDs, sessionIDs []string, now time.Time) ([]Session, error) {
+	if q.Full {
+		return q.Store.ListSessions(ctx, q.Namespace)
+	}
+	sessions, err := q.Store.ListFleetSessions(ctx, now.Add(-fleetActiveSessionWindow), jobIDs, sessionIDs)
+	if q.Namespace != "" {
+		sessions = slices.DeleteFunc(sessions, func(s Session) bool { return s.Namespace != q.Namespace })
+	}
+	return sessions, err
 }
 
 func linkFleetNodes(jobs, sessions []FleetNode) []FleetNode {

@@ -664,6 +664,7 @@ func ensureQueryIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_activity ON sessions(` + sessionActivitySQL + `)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_session_id ON jobs(session_id, created_at)`,
@@ -1933,6 +1934,33 @@ func (s *Store) ListSessions(ctx context.Context, namespace string) ([]Session, 
 		return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE namespace = ? ORDER BY created_at ASC, rowid ASC`, namespace)
 	}
 	return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions ORDER BY created_at ASC, rowid ASC`)
+}
+
+const sessionActivitySQL = `COALESCE(NULLIF(MAX(last_activity_at, last_entry_at, last_turn_stop_at, last_tool_at, started_at), 0), created_at)`
+
+const fleetSessionsQuery = `
+	WITH RECURSIVE seeds(id) AS (
+		SELECT id FROM sessions WHERE ` + sessionActivitySQL + ` >= ?
+		UNION ALL SELECT id FROM sessions WHERE job_id IN (SELECT value FROM json_each(?))
+		UNION ALL SELECT value FROM json_each(?)
+	), fleet(id) AS (
+		SELECT id FROM seeds
+		UNION SELECT sessions.parent_session_id FROM fleet CROSS JOIN sessions ON sessions.id = fleet.id
+	)
+	SELECT ` + sessionColumns + ` FROM sessions
+	WHERE id IN (SELECT id FROM fleet)
+	ORDER BY +created_at ASC, rowid ASC`
+
+func (s *Store) ListFleetSessions(ctx context.Context, activeSince time.Time, jobIDs, sessionIDs []string) ([]Session, error) {
+	jobs, err := json.Marshal(jobIDs)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := json.Marshal(sessionIDs)
+	if err != nil {
+		return nil, err
+	}
+	return s.querySessions(ctx, fleetSessionsQuery, activeSince.Unix(), string(jobs), string(sessions))
 }
 
 func (s *Store) ListRecentSessions(ctx context.Context, limit int) ([]Session, error) {
