@@ -15,22 +15,110 @@ import (
 
 const DefaultToolTimeout = 30 * time.Second
 
+const staleBinaryNotice = "warning: rel binary was updated on disk; restart the MCP server to use the new version"
+
 const mcpInstructions = "Delegate bounded, self-contained tasks with relajo_spawn: state the goal, the directory and the expected final answer, and pick the cheapest tier that can do the job. " +
 	"Do not poll on a timer. After spawning, run `rel job wait <job id>...` as a background command: it exits as soon as all listed jobs end (--any: the first one) and prints their final answers. " +
 	"To check progress, make one relajo_status call with several ids, or with none for active and recent jobs. " +
 	"When diagnosing a stall or choosing a host or tier, inspect fleet capacity and topology with one relajo_fleet call."
 
 type MCPServer struct {
-	Store       *Store
-	Config      Config
-	DBPath      string
-	Namespace   string
-	RelBinary   string
-	Version     string
-	ParentEnv   string
-	HasEnvFunc  func(string) (string, bool)
-	SSHRunner   SSHRunner
-	ToolTimeout time.Duration
+	Store         *Store
+	Config        Config
+	DBPath        string
+	Namespace     string
+	RelBinary     string
+	Version       string
+	ParentEnv     string
+	HasEnvFunc    func(string) (string, bool)
+	SSHRunner     SSHRunner
+	ToolTimeout   time.Duration
+	stateMu       sync.Mutex
+	stateReady    bool
+	configModTime time.Time
+	configExists  bool
+	binaryPath    string
+	binaryInfo    os.FileInfo
+}
+
+func (m *MCPServer) initRuntimeStateLocked() {
+	if m.stateReady {
+		return
+	}
+	m.stateReady = true
+	if m.Config.Path != "" {
+		if info, err := os.Stat(m.Config.Path); err == nil {
+			m.configModTime = info.ModTime()
+			m.configExists = true
+		}
+	}
+	exePath := m.RelBinary
+	if exePath == "" {
+		if resolved, err := os.Executable(); err == nil {
+			exePath = resolved
+		}
+	}
+	if exePath != "" {
+		if info, err := os.Stat(exePath); err == nil {
+			m.binaryPath = exePath
+			m.binaryInfo = info
+		}
+	}
+}
+
+func (m *MCPServer) currentConfig() (Config, error) {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	m.initRuntimeStateLocked()
+	path := m.Config.Path
+	if path == "" {
+		return m.Config, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if m.configExists {
+				reloaded, loadErr := LoadConfig(path)
+				if loadErr != nil {
+					return m.Config, fmt.Errorf("reload config %s: %w", path, loadErr)
+				}
+				m.Config = reloaded
+				m.configExists = false
+				m.configModTime = time.Time{}
+			}
+			return m.Config, nil
+		}
+		return m.Config, fmt.Errorf("stat config %s: %w", path, err)
+	}
+	if !m.configExists || !info.ModTime().Equal(m.configModTime) {
+		reloaded, loadErr := LoadConfig(path)
+		if loadErr != nil {
+			return m.Config, fmt.Errorf("reload config %s: %w", path, loadErr)
+		}
+		m.Config = reloaded
+		m.configExists = true
+		m.configModTime = info.ModTime()
+	}
+	return m.Config, nil
+}
+
+func (m *MCPServer) staleBinaryNotice() string {
+	m.stateMu.Lock()
+	m.initRuntimeStateLocked()
+	exePath := m.binaryPath
+	initial := m.binaryInfo
+	m.stateMu.Unlock()
+	if exePath == "" || initial == nil {
+		return ""
+	}
+	info, err := os.Stat(exePath)
+	if err != nil {
+		return ""
+	}
+	if info.ModTime().After(initial.ModTime()) || !os.SameFile(initial, info) {
+		return staleBinaryNotice
+	}
+	return ""
 }
 
 func (m *MCPServer) callTimeout(req rpcRequest) (time.Duration, bool) {
@@ -77,6 +165,10 @@ func (m *MCPServer) lookupEnv(key string) (string, bool) {
 }
 
 func (m *MCPServer) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	m.stateMu.Lock()
+	m.initRuntimeStateLocked()
+	m.stateMu.Unlock()
+
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	enc := json.NewEncoder(out)

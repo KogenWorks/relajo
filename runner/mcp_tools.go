@@ -37,14 +37,14 @@ type mcpTool struct {
 	name        string
 	description string
 	parameters  []toolParameter
-	call        func(context.Context, map[string]any) (string, error)
+	call        func(context.Context, Config, map[string]any) (string, error)
 }
 
-func (m *MCPServer) tools() []mcpTool {
-	tiers := strings.Join(m.Config.TierNames(), ", ")
-	spawnTiers := strings.Join(m.Config.tierNamesWithDescriptions(), ", ")
+func (m *MCPServer) tools(cfg Config) []mcpTool {
+	tiers := strings.Join(cfg.TierNames(), ", ")
+	spawnTiers := strings.Join(cfg.tierNamesWithDescriptions(), ", ")
 	if tiers == "" {
-		tiers = "none configured; add [tiers.<name>] tables to " + m.Config.Path
+		tiers = "none configured; add [tiers.<name>] tables to " + cfg.Path
 		spawnTiers = tiers
 	}
 	return []mcpTool{
@@ -54,7 +54,7 @@ func (m *MCPServer) tools() []mcpTool {
 				spawnTiers, TierCheap),
 			parameters: []toolParameter{
 				{name: "task", kind: "string", description: "Prompt for the spawned worker", required: true},
-				{name: "tier", kind: "string", description: "Worker tier configured in " + m.Config.Path},
+				{name: "tier", kind: "string", description: "Worker tier configured in " + cfg.Path},
 				{name: "cwd", kind: "string", description: "Existing directory the worker runs in (default: the tool server's directory)"},
 				{name: "capability", kind: "string", description: "Capability override; runs on the configured remote host offering it when this machine lacks it"},
 				{name: "host", kind: "string", description: "Configured [hosts.<name>] to run on"},
@@ -132,8 +132,9 @@ func (m *MCPServer) tools() []mcpTool {
 }
 
 func (m *MCPServer) toolDefinitions() []map[string]any {
+	cfg, _ := m.currentConfig()
 	var definitions []map[string]any
-	for _, tool := range m.tools() {
+	for _, tool := range m.tools(cfg) {
 		properties := map[string]any{}
 		required := []string{}
 		for _, parameter := range tool.parameters {
@@ -143,7 +144,7 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 			}
 			if parameter.name == "tier" {
 				property["default"] = TierCheap
-				if names := m.Config.TierNames(); len(names) > 0 {
+				if names := cfg.TierNames(); len(names) > 0 {
 					property["enum"] = names
 				}
 			}
@@ -166,19 +167,34 @@ func (m *MCPServer) toolDefinitions() []map[string]any {
 	return definitions
 }
 
+func appendNotice(text, notice string) string {
+	if notice == "" {
+		return text
+	}
+	if text == "" {
+		return notice
+	}
+	return text + "\n" + notice
+}
+
 func (m *MCPServer) callTool(ctx context.Context, name string, args map[string]any) (text string, isError, known bool) {
-	for _, tool := range m.tools() {
+	cfg, cfgErr := m.currentConfig()
+	for _, tool := range m.tools(cfg) {
 		if tool.name != name {
 			continue
 		}
-		if err := m.checkArguments(tool, args); err != nil {
-			return err.Error(), true, true
+		notice := m.staleBinaryNotice()
+		if cfgErr != nil {
+			return appendNotice(cfgErr.Error(), notice), true, true
 		}
-		text, err := tool.call(ctx, args)
+		if err := m.checkArguments(cfg, tool, args); err != nil {
+			return appendNotice(err.Error(), notice), true, true
+		}
+		text, err := tool.call(ctx, cfg, args)
 		if err != nil {
-			return err.Error(), true, true
+			return appendNotice(err.Error(), notice), true, true
 		}
-		return text, false, true
+		return appendNotice(text, notice), false, true
 	}
 	return "", true, false
 }
@@ -193,7 +209,7 @@ func isBypassName(name string) bool {
 	return strings.Contains(flat, "bypass") || strings.Contains(flat, "dangerously") || strings.Contains(flat, "permission")
 }
 
-func (m *MCPServer) checkArguments(tool mcpTool, args map[string]any) error {
+func (m *MCPServer) checkArguments(cfg Config, tool mcpTool, args map[string]any) error {
 	var names []string
 	for _, parameter := range tool.parameters {
 		names = append(names, parameter.name)
@@ -201,7 +217,7 @@ func (m *MCPServer) checkArguments(tool mcpTool, args map[string]any) error {
 	for key, value := range args {
 		text, _ := value.(string)
 		if isBypassName(key) || IsBypassArg(text) {
-			return fmt.Errorf("bypass argument %q is refused; configure permissions with allow_bypass = true in %s", key, m.Config.Path)
+			return fmt.Errorf("bypass argument %q is refused; configure permissions with allow_bypass = true in %s", key, cfg.Path)
 		}
 		if !slices.Contains(names, key) {
 			return fmt.Errorf("unknown argument %q for %s (allowed: %s)", key, tool.name, strings.Join(names, ", "))
@@ -261,22 +277,22 @@ func (m *MCPServer) parentSession() string {
 	return parent
 }
 
-func (m *MCPServer) spawn(ctx context.Context, args map[string]any) (string, error) {
+func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	if _, ok := m.lookupEnv("RELAJO_ALLOW_BYPASS"); ok {
-		return "", fmt.Errorf("RELAJO_ALLOW_BYPASS is refused; set allow_bypass = true in %s", m.Config.Path)
+		return "", fmt.Errorf("RELAJO_ALLOW_BYPASS is refused; set allow_bypass = true in %s", cfg.Path)
 	}
 	tierName := cmp.Or(stringArgument(args, "tier"), TierCheap)
-	tier, err := m.Config.LookupTier(tierName)
+	tier, err := cfg.LookupTier(tierName)
 	if err != nil {
 		return "", err
 	}
 	effort, err := ValidateEffort(tier.Effort)
 	if err != nil {
-		return "", fmt.Errorf("tier %q has invalid effort in %s: %w", tierName, m.Config.Path, err)
+		return "", fmt.Errorf("tier %q has invalid effort in %s: %w", tierName, cfg.Path, err)
 	}
 	spawner := Spawner{
 		Store:           m.Store,
-		Config:          m.Config,
+		Config:          cfg,
 		DBPath:          m.DBPath,
 		Namespace:       m.Namespace,
 		RelBinary:       m.RelBinary,
@@ -330,7 +346,7 @@ func (m *MCPServer) dbPath() string {
 	return ""
 }
 
-func (m *MCPServer) wait(ctx context.Context, args map[string]any) (string, error) {
+func (m *MCPServer) wait(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	var wanted []string
 	if id := stringArgument(args, "id"); id != "" {
 		wanted = append(wanted, id)
@@ -354,14 +370,14 @@ func (m *MCPServer) wait(ctx context.Context, args map[string]any) (string, erro
 		if timeout < 0 {
 			return "", fmt.Errorf("invalid timeout %s: must not be negative", timeout)
 		}
-	} else if timeout, err = DefaultWaitTimeout(ctx, m.Store, m.Config, m.lookupEnv); err != nil {
+	} else if timeout, err = DefaultWaitTimeout(ctx, m.Store, cfg, m.lookupEnv); err != nil {
 		return "", err
 	}
 	anyDone, _ := args["any"].(bool)
 	full, _ := args["full"].(bool)
 	waiter := JobWait{
 		Store:   m.Store,
-		Config:  m.Config,
+		Config:  cfg,
 		IDs:     wanted,
 		Any:     anyDone,
 		Timeout: timeout,
@@ -374,15 +390,15 @@ func (m *MCPServer) wait(ctx context.Context, args map[string]any) (string, erro
 	return summary, nil
 }
 
-func (m *MCPServer) stop(ctx context.Context, args map[string]any) (string, error) {
-	job, err := StopJobAnywhere(ctx, m.Store, m.Config, m.SSHRunner, stringArgument(args, "id"))
+func (m *MCPServer) stop(ctx context.Context, cfg Config, args map[string]any) (string, error) {
+	job, err := StopJobAnywhere(ctx, m.Store, cfg, m.SSHRunner, stringArgument(args, "id"))
 	if err != nil {
 		return "", err
 	}
 	return describeJob(m.dbPath(), job, false)
 }
 
-func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, error) {
+func (m *MCPServer) status(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	id := stringArgument(args, "id")
 	full, _ := args["full"].(bool)
 	if _, err := m.Store.ReapExpiredLeases(ctx); err != nil {
@@ -397,21 +413,21 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 			text, _ := item.(string)
 			wanted = append(wanted, strings.TrimSpace(text))
 		}
-		return m.batchStatus(ctx, wanted, full)
+		return m.batchStatus(ctx, cfg, wanted, full)
 	}
 	if id == "" {
-		return m.recentStatus(ctx)
+		return m.recentStatus(ctx, cfg)
 	}
 	job, err := m.Store.GetJob(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
-		sess, err := FindSession(ctx, m.Store, m.Config, m.SSHRunner, id)
+		sess, err := FindSession(ctx, m.Store, cfg, m.SSHRunner, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", errors.New(MissingSessionMessage(id, fmt.Sprintf("job or session %q not found", id)))
 		}
 		if err != nil {
 			return "", err
 		}
-		text, handled, err := m.describeOwningHost(ctx, sess)
+		text, handled, err := m.describeOwningHost(ctx, cfg, sess)
 		if handled || err != nil {
 			return text, err
 		}
@@ -439,7 +455,7 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	}
 	var pollProblem string
 	if job.Host != "" && (job.Status == JobStatusQueued || job.Status == JobStatusRunning) {
-		if job, pollProblem, err = m.pollRemoteJob(ctx, job); err != nil {
+		if job, pollProblem, err = m.pollRemoteJob(ctx, cfg, job); err != nil {
 			return "", err
 		}
 	}
@@ -459,7 +475,7 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 		lines = append(lines, line)
 	}
 	if len(sessions) == 0 && job.Host != "" && job.SessionID != "" {
-		text, _, err := m.describeOwningHost(ctx, Session{ID: job.SessionID, Host: job.Host})
+		text, _, err := m.describeOwningHost(ctx, cfg, Session{ID: job.SessionID, Host: job.Host})
 		if err != nil {
 			pollProblem = err.Error()
 		} else if text != "" {
@@ -479,12 +495,12 @@ func (m *MCPServer) status(ctx context.Context, args map[string]any) (string, er
 	return strings.Join(append(lines, desc), "\n"), nil
 }
 
-func (m *MCPServer) batchStatus(ctx context.Context, ids []string, full bool) (string, error) {
+func (m *MCPServer) batchStatus(ctx context.Context, cfg Config, ids []string, full bool) (string, error) {
 	jobs, err := m.Store.getJobs(ctx, ids)
 	if err != nil {
 		return "", err
 	}
-	problems, err := m.refreshRemoteJobs(ctx, jobs)
+	problems, err := m.refreshRemoteJobs(ctx, cfg, jobs)
 	if err != nil {
 		return "", err
 	}
@@ -499,12 +515,12 @@ func (m *MCPServer) batchStatus(ctx context.Context, ids []string, full bool) (s
 	return strings.Join(append(lines, problems...), "\n"), nil
 }
 
-func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
+func (m *MCPServer) recentStatus(ctx context.Context, cfg Config) (string, error) {
 	all, err := m.Store.ListJobs(ctx, cmp.Or(m.Namespace, DefaultNamespace))
 	if err != nil {
 		return "", err
 	}
-	problems, err := m.refreshRemoteJobs(ctx, all)
+	problems, err := m.refreshRemoteJobs(ctx, cfg, all)
 	if err != nil {
 		return "", err
 	}
@@ -532,7 +548,7 @@ func (m *MCPServer) recentStatus(ctx context.Context) (string, error) {
 	return strings.Join(append(lines, problems...), "\n"), nil
 }
 
-func (m *MCPServer) refreshRemoteJobs(ctx context.Context, jobs []Job) ([]string, error) {
+func (m *MCPServer) refreshRemoteJobs(ctx context.Context, cfg Config, jobs []Job) ([]string, error) {
 	states := map[string]map[string]RemoteJobState{}
 	var problems []string
 	for i, job := range jobs {
@@ -541,7 +557,7 @@ func (m *MCPServer) refreshRemoteJobs(ctx context.Context, jobs []Job) ([]string
 		}
 		if _, polled := states[job.Host]; !polled {
 			states[job.Host] = nil
-			host, ok := m.Config.Hosts[job.Host]
+			host, ok := cfg.Hosts[job.Host]
 			if !ok {
 				problems = append(problems, fmt.Sprintf("remote_poll_error=host %q is not configured", job.Host))
 				continue
@@ -569,8 +585,8 @@ func (m *MCPServer) refreshRemoteJobs(ctx context.Context, jobs []Job) ([]string
 	return problems, nil
 }
 
-func (m *MCPServer) pollRemoteJob(ctx context.Context, job Job) (Job, string, error) {
-	host, ok := m.Config.Hosts[job.Host]
+func (m *MCPServer) pollRemoteJob(ctx context.Context, cfg Config, job Job) (Job, string, error) {
+	host, ok := cfg.Hosts[job.Host]
 	if !ok {
 		return job, fmt.Sprintf("host %q is not configured", job.Host), nil
 	}
@@ -617,8 +633,8 @@ func (m *MCPServer) describeSession(ctx context.Context, sess Session) (string, 
 	return text + alias, err
 }
 
-func (m *MCPServer) describeOwningHost(ctx context.Context, sess Session) (string, bool, error) {
-	out, remote, err := InspectOnOwningHost(ctx, m.SSHRunner, m.Config, sess, []string{"sessions", "show", sess.ID})
+func (m *MCPServer) describeOwningHost(ctx context.Context, cfg Config, sess Session) (string, bool, error) {
+	out, remote, err := InspectOnOwningHost(ctx, m.SSHRunner, cfg, sess, []string{"sessions", "show", sess.ID})
 	if err != nil || !remote {
 		return "", false, err
 	}
@@ -642,8 +658,8 @@ func (m *MCPServer) describeOwningHost(ctx context.Context, sess Session) (strin
 	return text, true, nil
 }
 
-func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, error) {
-	result, err := SendPeerMessage(ctx, m.Store, m.Config, PeerMessageOptions{
+func (m *MCPServer) message(ctx context.Context, cfg Config, args map[string]any) (string, error) {
+	result, err := SendPeerMessage(ctx, m.Store, cfg, PeerMessageOptions{
 		DBPath:    m.DBPath,
 		Sender:    m.parentSession(),
 		Target:    stringArgument(args, "session"),
@@ -668,15 +684,15 @@ func (m *MCPServer) message(ctx context.Context, args map[string]any) (string, e
 	return text, nil
 }
 
-func (m *MCPServer) fleet(ctx context.Context, _ map[string]any) (string, error) {
-	snapshot, err := FleetQuery{Store: m.Store, Config: m.Config, SSHRunner: m.SSHRunner}.Snapshot(ctx)
+func (m *MCPServer) fleet(ctx context.Context, cfg Config, _ map[string]any) (string, error) {
+	snapshot, err := FleetQuery{Store: m.Store, Config: cfg, SSHRunner: m.SSHRunner}.Snapshot(ctx)
 	if err != nil {
 		return "", err
 	}
 	return snapshot.Text(), nil
 }
 
-func (m *MCPServer) alias(ctx context.Context, args map[string]any) (string, error) {
+func (m *MCPServer) alias(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	name, target := stringArgument(args, "name"), stringArgument(args, "session")
 	if target == "" {
 		if err := m.Store.ClearAlias(ctx, name); err != nil {
@@ -684,7 +700,7 @@ func (m *MCPServer) alias(ctx context.Context, args map[string]any) (string, err
 		}
 		return "alias=" + name + " cleared", nil
 	}
-	sess, err := AssignAlias(ctx, m.Store, m.Config, m.SSHRunner, name, target)
+	sess, err := AssignAlias(ctx, m.Store, cfg, m.SSHRunner, name, target)
 	if err != nil {
 		return "", err
 	}
@@ -700,7 +716,7 @@ func lastSeen(sess Session) int64 {
 	return max(sess.LastActivityAt, sess.LastEntryAt, sess.StartedAt, sess.CreatedAt)
 }
 
-func (m *MCPServer) sessions(ctx context.Context, args map[string]any) (string, error) {
+func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any) (string, error) {
 	if err := m.Store.RefreshAliases(ctx); err != nil {
 		return "", err
 	}
