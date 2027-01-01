@@ -74,6 +74,18 @@ func SessionNeedsKind(ctx context.Context, store *Store, in HookInput, envSessio
 	return err == nil && sess.Kind == ""
 }
 
+func KnownSessionKind(ctx context.Context, store *Store, in HookInput, envSession string) (string, error) {
+	id := in.EffectiveSessionID(envSession)
+	if in.Kind != "" || store == nil || id == "" {
+		return in.Kind, nil
+	}
+	sess, err := store.GetSession(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return sess.Kind, err
+}
+
 func KindForRole(role string) string {
 	if role == RoleCoordinator || role == RoleOrchestrator || role == RoleDirect {
 		return KindInteractive

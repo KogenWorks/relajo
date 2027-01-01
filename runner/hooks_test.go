@@ -414,7 +414,7 @@ func TestHandlePreCompactAndStop(t *testing.T) {
 	}
 
 	now := time.Now()
-	text, err := runner.HandlePreCompact(ctx, store, runner.HookInput{SessionID: "sess-fail"}, now)
+	text, err := runner.HandlePreCompact(ctx, store, runner.Config{}, runner.HookInput{SessionID: "sess-fail"}, now)
 	if err != nil {
 		t.Fatalf("HandlePreCompact() error = %v", err)
 	}

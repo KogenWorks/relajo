@@ -368,7 +368,7 @@ func TestPostToolUseSpoolAndPreCompactLogEvents(t *testing.T) {
 		t.Fatalf("expected spool response")
 	}
 
-	if _, err := runner.HandlePreCompact(ctx, store, runner.HookInput{
+	if _, err := runner.HandlePreCompact(ctx, store, runner.Config{}, runner.HookInput{
 		SessionID: "sess-ev",
 		Harness:   runner.HarnessClaude,
 	}, now); err != nil {

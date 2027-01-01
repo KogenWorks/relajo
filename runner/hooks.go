@@ -667,7 +667,7 @@ func HandlePostCompact(ctx context.Context, store *Store, cfg Config, extractor 
 	})
 }
 
-func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.Time) (string, error) {
+func HandlePreCompact(ctx context.Context, store *Store, cfg Config, in HookInput, now time.Time) (string, error) {
 	if in.SessionID != "" {
 		if err := store.IncrementSessionCompaction(ctx, in.SessionID, now.Unix()); err != nil {
 			return "", err
@@ -690,14 +690,11 @@ func HandlePreCompact(ctx context.Context, store *Store, in HookInput, now time.
 			Reason:    "pre-compact",
 			CreatedAt: now.Unix(),
 		})
-		cfg, cfgErr := LoadConfig("")
-		if cfgErr == nil {
-			_, _ = ExtractSessionCommitments(ctx, store, cfg, nil, in.SessionID, ExtractCommitmentsOptions{
-				TranscriptPath: in.TranscriptPath,
-				Trigger:        "pre-compact",
-				Now:            now,
-			})
-		}
+		_, _ = ExtractSessionCommitments(ctx, store, cfg, nil, in.SessionID, ExtractCommitmentsOptions{
+			TranscriptPath: in.TranscriptPath,
+			Trigger:        "pre-compact",
+			Now:            now,
+		})
 	}
 	jobID, err := store.FindJobForSession(ctx, in.SessionID)
 	if err != nil {

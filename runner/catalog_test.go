@@ -686,7 +686,7 @@ func TestHooksRecordZeroTokenRuntimeStates(t *testing.T) {
 		t.Fatalf("user_turn_count = %d, want 1", s.UserTurnCount)
 	}
 
-	if _, err := runner.HandlePreCompact(ctx, store, in, now); err != nil {
+	if _, err := runner.HandlePreCompact(ctx, store, runner.Config{}, in, now); err != nil {
 		t.Fatal(err)
 	}
 	s, _ = store.GetSession(ctx, "rt-1")

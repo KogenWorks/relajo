@@ -80,16 +80,21 @@ func (o *appOpts) openEnv() (runner.Config, string, *runner.Store, error) {
 	if err != nil {
 		return cfg, "", nil, err
 	}
+	dbPath, store, err := o.openStore(cfg)
+	return cfg, dbPath, store, err
+}
+
+func (o *appOpts) openStore(cfg runner.Config) (string, *runner.Store, error) {
 	dbPath, err := runner.ResolveDBPath(o.dbPath, cfg)
 	if err != nil {
-		return cfg, "", nil, err
+		return "", nil, err
 	}
 	store, err := runner.OpenStore(dbPath)
 	if err != nil {
-		return cfg, "", nil, err
+		return "", nil, err
 	}
 	store.AliasPeers = &runner.AliasPeers{Hosts: cfg.Hosts, SSH: runner.ExecSSHRunner{}, Warnings: o.errOut}
-	return cfg, dbPath, store, nil
+	return dbPath, store, nil
 }
 
 func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ...string) (runner.LaunchSelection, error) {
@@ -1599,13 +1604,31 @@ func hookCmd(opts *appOpts) *cobra.Command {
 			}
 			envSession := os.Getenv("RELAJO_SESSION")
 			in.JobID = os.Getenv(runner.JobEnvKey)
-			detectRole := func() string {
+			envRole := os.Getenv("RELAJO_ROLE")
+			detectHeadless := func(store *runner.Store) bool {
+				if envRole != "" || in.AgentID != "" {
+					return false
+				}
+				kind, err := runner.KnownSessionKind(cmd.Context(), store, in, envSession)
+				if err != nil {
+					fmt.Fprintf(opts.errOut, "rel hook: cannot read session kind: %v\n", err)
+				}
+				switch kind {
+				case runner.KindWorker:
+					return true
+				case runner.KindInteractive:
+					return false
+				}
 				headless, err := runner.HarnessProcessIsHeadless(cmd.Context(), os.Getppid())
 				if err != nil {
 					fmt.Fprintf(opts.errOut, "rel hook: cannot inspect parent processes: %v\n", err)
 				}
+				return headless
+			}
+			detectRole := func(store *runner.Store) string {
+				headless := detectHeadless(store)
 				role, err := runner.SessionRole(in, runner.OriginSignals{
-					Role:            os.Getenv("RELAJO_ROLE"),
+					Role:            envRole,
 					Entrypoint:      os.Getenv("CLAUDE_CODE_ENTRYPOINT"),
 					HeadlessProcess: headless,
 				})
@@ -1616,7 +1639,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 			}
 			classify := func(store *runner.Store) {
 				if runner.SessionNeedsKind(cmd.Context(), store, in, envSession) {
-					in.Kind = runner.KindForRole(detectRole())
+					in.Kind = runner.KindForRole(detectRole(store))
 				}
 			}
 			switch event {
@@ -1680,7 +1703,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 						_ = runner.RecordHookSessionActivity(cmd.Context(), preStore, in, envSession, false, true)
 					}
 				}
-				out, err := runner.HandlePreToolUseWithStore(cmd.Context(), preStore, in, detectRole(), opts.namespace)
+				out, err := runner.HandlePreToolUseWithStore(cmd.Context(), preStore, in, detectRole(preStore), opts.namespace)
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
@@ -1695,7 +1718,7 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				var postStore *runner.Store
-				if _, _, opened, openErr := opts.openEnv(); openErr == nil {
+				if _, opened, openErr := opts.openStore(cfg); openErr == nil {
 					postStore = opened
 					defer postStore.Close()
 				}
@@ -1761,11 +1784,11 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookPreCompact:
-				_, dbPath, store, err := opts.openEnv()
+				cfg, dbPath, store, err := opts.openEnv()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				text, err := runner.HandlePreCompact(cmd.Context(), store, in, time.Now())
+				text, err := runner.HandlePreCompact(cmd.Context(), store, cfg, in, time.Now())
 				_ = store.Close()
 				if err != nil {
 					return opts.fail("hook", err.Error())
