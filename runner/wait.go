@@ -180,42 +180,43 @@ func compactJobHeader(job Job) string {
 	return text
 }
 
-func jobOutputPathFields(dbPath string, job Job) string {
+func jobOutputPathFields(dbPath string, job Job, resultTruncated bool) string {
 	if dbPath == "" || !jobEnded(job) {
 		return ""
 	}
 	var fields string
 	answerPath := JobAnswerPath(dbPath, job.ID)
-	if _, err := os.Stat(answerPath); err == nil {
+	if _, err := os.Stat(answerPath); err == nil && resultTruncated {
 		fields += " answer_path=" + answerPath
 	}
 	errorPath := JobErrorPath(dbPath, job.ID)
-	if _, err := os.Stat(errorPath); err == nil {
+	if info, err := os.Stat(errorPath); err == nil && info.Size() > 0 {
 		fields += " error_path=" + errorPath
 	}
 	return fields
 }
 
 func appendFormattedJobResult(text, dbPath string, job Job, full bool) (string, error) {
-	text += jobOutputPathFields(dbPath, job)
-	if job.Result == "" {
-		if !full {
-			text, _ = TruncateRunes(text, MaxJobSummaryRunes)
+	var preview, path string
+	var truncated bool
+	if job.Result != "" {
+		var err error
+		preview, truncated, path, err = FormatJobResult(dbPath, job.ID, job.Result, full)
+		if err != nil {
+			return "", err
 		}
-		return text, nil
 	}
-	preview, truncated, path, err := FormatJobResult(dbPath, job.ID, job.Result, full)
-	if err != nil {
-		return "", err
-	}
-	text += "\nresult:\n" + preview
-	if truncated {
-		text += fmt.Sprintf("\nresult_truncated=true result_bytes=%d", len(job.Result))
-		if path != "" {
-			text += " result_path=" + path
+	text += jobOutputPathFields(dbPath, job, truncated)
+	if job.Result != "" {
+		text += "\nresult:\n" + preview
+		if truncated {
+			text += fmt.Sprintf("\nresult_truncated=true result_bytes=%d", len(job.Result))
+			if path != "" {
+				text += " result_path=" + path
+			}
+		} else if path != "" {
+			text += "\nresult_path=" + path
 		}
-	} else if path != "" {
-		text += "\nresult_path=" + path
 	}
 	if !full {
 		text, _ = TruncateRunes(text, MaxJobSummaryRunes)
