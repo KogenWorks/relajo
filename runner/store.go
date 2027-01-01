@@ -37,6 +37,8 @@ const (
 	sqliteBusyInitialDelay = 10 * time.Millisecond
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
+
+	schemaVersion = 1
 )
 
 type CheckResult struct {
@@ -298,6 +300,21 @@ func (s *Store) nowUnix() int64 {
 }
 
 func migrateStore(db *sql.DB) error {
+	var recordedVersion int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&recordedVersion); err != nil {
+		return err
+	}
+	if recordedVersion >= schemaVersion {
+		return nil
+	}
+	if err := applySchema(db); err != nil {
+		return err
+	}
+	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
+	return err
+}
+
+func applySchema(db *sql.DB) error {
 	stmts := []string{
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA busy_timeout=5000`,
