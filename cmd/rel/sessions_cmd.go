@@ -55,14 +55,17 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if err := store.RefreshAliases(cmd.Context()); err != nil {
 				return opts.fail("sessions", err.Error())
 			}
+			if listLimit < 0 {
+				return opts.fail("sessions", fmt.Sprintf("invalid --limit %d: must not be negative", listLimit))
+			}
 			now := time.Now()
-			sessions, err := store.ListSessionsFiltered(cmd.Context(), filter, cfg, now)
+			sessions, total, err := store.ListSessionsFilteredBounded(cmd.Context(), filter, cfg, now, listLimit, listFull)
 			if err != nil {
 				return opts.fail("sessions", err.Error())
 			}
-			sessions, truncatedMsg, err := applyListLimit(sessions, listLimit, listFull, "sessions")
-			if err != nil {
-				return opts.fail("sessions", err.Error())
+			truncatedMsg := ""
+			if !listFull && listLimit > 0 && total > listLimit {
+				truncatedMsg = fmt.Sprintf("showing %d of %d sessions; pass --limit %d or --full for more", listLimit, total, total)
 			}
 			aliases, err := store.AliasNames(cmd.Context())
 			if err != nil {

@@ -317,7 +317,7 @@ type SessionFilter struct {
 	ParentID     string
 }
 
-func (s *Store) ListSessionsFiltered(ctx context.Context, f SessionFilter, cfg Config, now time.Time) ([]Session, error) {
+func sessionFilterWhere(f SessionFilter) (string, []any) {
 	var clauses []string
 	var args []any
 	if f.Namespace != "" {
@@ -348,21 +348,38 @@ func (s *Store) ListSessionsFiltered(ctx context.Context, f SessionFilter, cfg C
 		clauses = append(clauses, "parent_session_id = ?")
 		args = append(args, f.ParentID)
 	}
-	query := `SELECT ` + sessionColumns + ` FROM sessions`
-	if len(clauses) > 0 {
-		query += " WHERE " + strings.Join(clauses, " AND ")
+	if len(clauses) == 0 {
+		return "", nil
 	}
-	query += " ORDER BY created_at ASC, rowid ASC"
-	rows, err := s.DB.QueryContext(ctx, query, args...)
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func (s *Store) ListSessionsFiltered(ctx context.Context, f SessionFilter, cfg Config, now time.Time) ([]Session, error) {
+	sessions, _, err := s.ListSessionsFilteredBounded(ctx, f, cfg, now, 0, true)
+	return sessions, err
+}
+
+func (s *Store) ListSessionsFilteredBounded(ctx context.Context, f SessionFilter, cfg Config, now time.Time, limit int, full bool) ([]Session, int, error) {
+	where, args := sessionFilterWhere(f)
+	derivedFilter := f.RuntimeState != "" || f.CacheState != ""
+	bounded := !full && limit > 0
+	query := `SELECT ` + sessionColumns + ` FROM sessions` + where + " ORDER BY created_at ASC, rowid ASC"
+	queryArgs := args
+	if bounded && !derivedFilter {
+		query += " LIMIT ?"
+		queryArgs = append(slices.Clone(args), limit+1)
+	}
+	rows, err := s.DB.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []Session
+	total := 0
 	for rows.Next() {
 		sess, err := scanSession(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if f.RuntimeState != "" && EffectiveRuntimeState(sess) != f.RuntimeState {
 			continue
@@ -370,9 +387,20 @@ func (s *Store) ListSessionsFiltered(ctx context.Context, f SessionFilter, cfg C
 		if f.CacheState != "" && DeriveCacheState(sess, cfg, now) != f.CacheState {
 			continue
 		}
-		out = append(out, sess)
+		total++
+		if !bounded || len(out) < limit {
+			out = append(out, sess)
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if bounded && !derivedFilter && total > limit {
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`+where, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
 }
 
 func (s *Store) IncrementSessionWakeup(ctx context.Context, id string) error {

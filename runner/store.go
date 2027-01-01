@@ -598,6 +598,8 @@ func ensureQueryIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_sessions_host ON sessions(host)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_job_id ON sessions(job_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_session_delivered ON messages(session_id, delivered_at)`,
 	}
@@ -1830,6 +1832,16 @@ func (s *Store) ListSessions(ctx context.Context, namespace string) ([]Session, 
 		return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE namespace = ? ORDER BY created_at ASC, rowid ASC`, namespace)
 	}
 	return s.querySessions(ctx, `SELECT `+sessionColumns+` FROM sessions ORDER BY created_at ASC, rowid ASC`)
+}
+
+func (s *Store) ListRecentSessions(ctx context.Context, limit int) ([]Session, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	return s.querySessions(ctx, `
+		SELECT `+sessionColumns+` FROM sessions
+		ORDER BY MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC, rowid ASC
+		LIMIT ?`, limit)
 }
 
 func (s *Store) ListSessionsAwaitingJobs(ctx context.Context) ([]Session, error) {

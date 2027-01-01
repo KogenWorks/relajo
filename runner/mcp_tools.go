@@ -808,26 +808,36 @@ func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any)
 	if err := m.Store.RefreshAliases(ctx); err != nil {
 		return "", err
 	}
-	var sessions []Session
-	var err error
-	if query := stringArgument(args, "query"); query != "" {
-		sessions, err = m.Store.SearchSessionsFTS(ctx, query)
-	} else {
-		sessions, err = m.Store.ListSessions(ctx, "")
-	}
-	if err != nil {
-		return "", err
-	}
-	slices.SortStableFunc(sessions, func(a, b Session) int { return cmp.Compare(lastSeen(b), lastSeen(a)) })
 	limit := defaultSessionsLimit
 	if requested, ok := args["limit"].(float64); ok {
 		limit = int(requested)
 	}
-	if len(sessions) == 0 {
-		return "no sessions found", nil
+	var sessions []Session
+	var err error
+	if query := stringArgument(args, "query"); query != "" {
+		sessions, err = m.Store.SearchSessionsFTS(ctx, query)
+		if err != nil {
+			return "", err
+		}
+		slices.SortStableFunc(sessions, func(a, b Session) int { return cmp.Compare(lastSeen(b), lastSeen(a)) })
+		if len(sessions) == 0 {
+			return "no sessions found", nil
+		}
+		if limit < 0 {
+			limit = 0
+		}
+		sessions = sessions[:min(limit, len(sessions))]
+	} else {
+		sessions, err = m.Store.ListRecentSessions(ctx, limit)
+		if err != nil {
+			return "", err
+		}
+		if len(sessions) == 0 {
+			return "no sessions found", nil
+		}
 	}
 	var lines []string
-	for _, sess := range sessions[:min(limit, len(sessions))] {
+	for _, sess := range sessions {
 		alias, err := m.Store.AliasField(ctx, "alias", sess.ID)
 		if err != nil {
 			return "", err
