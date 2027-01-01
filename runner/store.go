@@ -39,7 +39,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 5
+	schemaVersion = 6
 )
 
 type CheckResult struct {
@@ -194,6 +194,7 @@ type Session struct {
 	LastPingEntryCount          int
 	LastPingEntryAt             int64
 	StartedByRel                bool
+	RelajoMCP                   bool
 	PID                         sql.NullInt64
 	PGID                        sql.NullInt64
 	ProcStartTime               string
@@ -807,6 +808,7 @@ func ensureSessionColumns(db *sql.DB) error {
 		{"cache_write_tokens", `ALTER TABLE sessions ADD COLUMN cache_write_tokens INTEGER`},
 		{"reasoning_tokens", `ALTER TABLE sessions ADD COLUMN reasoning_tokens INTEGER`},
 		{"cost_usd", `ALTER TABLE sessions ADD COLUMN cost_usd REAL`},
+		{"relajo_mcp", `ALTER TABLE sessions ADD COLUMN relajo_mcp INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
@@ -1803,8 +1805,8 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			summary, outcome, pointers_json, summary_offset, summary_updated_at,
 			summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
 			commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
-			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			relajo_mcp, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			namespace = excluded.namespace,
 			harness = excluded.harness,
@@ -1859,6 +1861,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			commitment_line = CASE WHEN excluded.commitment_line > sessions.commitment_line THEN excluded.commitment_line ELSE sessions.commitment_line END,
 			last_injected_compaction_count = CASE WHEN excluded.last_injected_compaction_count > sessions.last_injected_compaction_count THEN excluded.last_injected_compaction_count ELSE sessions.last_injected_compaction_count END,
 			last_injected_compaction_at = CASE WHEN excluded.last_injected_compaction_at > sessions.last_injected_compaction_at THEN excluded.last_injected_compaction_at ELSE sessions.last_injected_compaction_at END,
+			relajo_mcp = MAX(sessions.relajo_mcp, excluded.relajo_mcp),
 			updated_at = excluded.updated_at`,
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
@@ -1873,7 +1876,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.Summary, sess.Outcome, string(pointersJSON), sess.SummaryOffset, sess.SummaryUpdatedAt,
 		sess.SummaryNotifiedAt, sess.SummaryVersion, sess.LastToolAt, sess.LastTurnStopAt, sess.LastActivityAt,
 		sess.CommitmentOffset, sess.CommitmentLine, sess.LastInjectedCompactionCount, sess.LastInjectedCompactionAt,
-		now, now,
+		sess.RelajoMCP, now, now,
 	)
 	if err != nil {
 		return err
@@ -1894,7 +1897,7 @@ const sessionColumns = `id, namespace, harness, transcript, job_id, parent_sessi
 	summary, outcome, pointers_json, summary_offset, summary_updated_at,
 	summary_notified_at, summary_version, last_tool_at, last_turn_stop_at, last_activity_at,
 	commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
-	created_at, updated_at`
+	relajo_mcp, created_at, updated_at`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var sess Session
@@ -1914,7 +1917,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 		&sess.Summary, &sess.Outcome, &pointersJSON, &sess.SummaryOffset, &sess.SummaryUpdatedAt,
 		&sess.SummaryNotifiedAt, &sess.SummaryVersion, &sess.LastToolAt, &sess.LastTurnStopAt, &sess.LastActivityAt,
 		&sess.CommitmentOffset, &sess.CommitmentLine, &sess.LastInjectedCompactionCount, &sess.LastInjectedCompactionAt,
-		&sess.CreatedAt, &sess.UpdatedAt,
+		&sess.RelajoMCP, &sess.CreatedAt, &sess.UpdatedAt,
 	)
 	sess.StartedByRel = startedByRel != 0
 	sess.IsBase = isBase != 0

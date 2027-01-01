@@ -1011,6 +1011,9 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 			}
 			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+			if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
+				return opts.fail(sessID, err.Error())
+			}
 			execCmd.Stdin = os.Stdin
 			execCmd.Stdout = opts.out
 			execCmd.Stderr = opts.errOut
@@ -1232,6 +1235,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					FirstPrompt:     prompt,
 					ProcStartTime:   procStart,
 					Kind:            runner.KindWorker,
+					RelajoMCP:       startMCP,
 					RuntimeState:    runner.RuntimeStarting,
 					LastActivityAt:  startedAt,
 				}

@@ -76,7 +76,7 @@ func (w peerWaker) wake(ctx context.Context, sess Session, msg Message) (WakeRes
 		})
 	case WakeTransportCodexQueue:
 		return w.attempt(ctx, sess, msg, transport, func(payload string) error {
-			hc, err := buildCodexQueueCommand(sess.ID, payload)
+			hc, err := buildCodexQueueCommand(sess, payload)
 			if err != nil {
 				return err
 			}

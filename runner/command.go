@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -35,6 +36,29 @@ func WithRelajoMCP(relBinary, dbPath string) StartOption {
 	return func(options *startOptions) {
 		options.relajoMCP = &relajoMCPServer{relBinary: relBinary, dbPath: dbPath}
 	}
+}
+
+func (hc *HarnessCommand) disableRelajoMCP(harness string) {
+	switch harness {
+	case HarnessClaude:
+		hc.Args = append(hc.Args, "--strict-mcp-config")
+	case HarnessCodex:
+		hc.Args = append(hc.Args,
+			"-c", "mcp_servers.relajo.enabled=false",
+			"-c", `mcp_servers.relajo.command="rel"`,
+		)
+	case HarnessAgy:
+		hc.UsesLeanAgent = true
+		hc.Args = append(hc.Args, "--agent", leanAgentName)
+	}
+}
+
+func leafWorkerResume(sess Session) HarnessCommand {
+	var hc HarnessCommand
+	if sess.Kind == KindWorker && !sess.RelajoMCP {
+		hc.disableRelajoMCP(sess.Harness)
+	}
+	return hc
 }
 
 func (s relajoMCPServer) claudeConfig() (string, error) {
@@ -140,7 +164,7 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 		if err != nil {
 			return HarnessCommand{}, err
 		}
-		return buildHeadlessResumeCommand(sess.Harness, sess.ID, message, modelSelectionArgs(sess.Harness, model, level))
+		return buildHeadlessResumeCommand(sess, sess.ID, message, modelSelectionArgs(sess.Harness, model, level))
 	}
 	if !ValidHarness(sess.Harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", sess.Harness)
@@ -169,15 +193,18 @@ func BuildResumeCommand(cfg Config, sess Session, message, effort string) (Harne
 	return HarnessCommand{Args: args, Session: sessionID}, nil
 }
 
-func buildCodexQueueCommand(sessionID, message string) (HarnessCommand, error) {
-	threadID, err := harnessSessionID(HarnessCodex, sessionID)
+func buildCodexQueueCommand(sess Session, message string) (HarnessCommand, error) {
+	threadID, err := harnessSessionID(HarnessCodex, sess.ID)
 	if err != nil {
 		return HarnessCommand{}, err
 	}
-	return HarnessCommand{Args: []string{"codex", "queue", "--thread", threadID, "--message", message, "--resume"}}, nil
+	hc := leafWorkerResume(sess)
+	hc.Args = slices.Concat([]string{"codex", "queue", "--thread", threadID, "--message", message, "--resume"}, hc.Args)
+	return hc, nil
 }
 
-func buildHeadlessResumeCommand(harness, sessionID, message string, selection []string) (HarnessCommand, error) {
+func buildHeadlessResumeCommand(sess Session, sessionID, message string, selection []string) (HarnessCommand, error) {
+	harness := sess.Harness
 	if !ValidHarness(harness) {
 		return HarnessCommand{}, fmt.Errorf("unsupported harness %q", harness)
 	}
@@ -185,6 +212,8 @@ func buildHeadlessResumeCommand(harness, sessionID, message string, selection []
 	if err != nil {
 		return HarnessCommand{}, err
 	}
+	hc := leafWorkerResume(sess)
+	selection = slices.Concat(selection, hc.Args)
 	var args []string
 	switch harness {
 	case HarnessClaude:
@@ -195,7 +224,8 @@ func buildHeadlessResumeCommand(harness, sessionID, message string, selection []
 	case HarnessAgy:
 		args = append([]string{"agy", "--print", message, "--conversation", sessionID}, selection...)
 	}
-	return HarnessCommand{Args: args}, nil
+	hc.Args = args
+	return hc, nil
 }
 
 func modelSelectionArgs(harness, model, effort string) []string {
@@ -281,8 +311,8 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"--output-format", "stream-json",
 			"--verbose",
 			"--tools", DefaultWorkerTools,
-			"--strict-mcp-config",
 		}
+		hc.disableRelajoMCP(harness)
 		if options.relajoMCP != nil {
 			config, err := options.relajoMCP.claudeConfig()
 			if err != nil {
@@ -315,10 +345,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			"-c", "model_reasoning_effort=" + level,
 		}
 		if options.relajoMCP == nil {
-			hc.Args = append(hc.Args,
-				"-c", "mcp_servers.relajo.enabled=false",
-				"-c", `mcp_servers.relajo.command="rel"`,
-			)
+			hc.disableRelajoMCP(harness)
 		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-bypass-approvals-and-sandbox")
@@ -332,8 +359,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 	case HarnessAgy:
 		hc.Args = []string{"agy", "--print", prompt, "--output-format", "stream-json"}
 		if options.relajoMCP == nil {
-			hc.UsesLeanAgent = true
-			hc.Args = append(hc.Args, "--agent", leanAgentName)
+			hc.disableRelajoMCP(harness)
 		}
 		if cfg.AllowBypass {
 			hc.Args = append(hc.Args, "--dangerously-skip-permissions")

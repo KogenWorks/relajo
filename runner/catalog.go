@@ -646,7 +646,7 @@ func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time
 		if message == "" {
 			message = DefaultRetryMessage
 		}
-		hc, err := buildHeadlessResumeCommand(sess.Harness, sessionID, message, modelSelectionArgs(sess.Harness, model, level))
+		hc, err := buildHeadlessResumeCommand(sess, sessionID, message, modelSelectionArgs(sess.Harness, model, level))
 		if err != nil {
 			return RetryDecision{}, err
 		}

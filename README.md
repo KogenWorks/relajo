@@ -76,7 +76,7 @@ The MCP server gives agents seven tools: `relajo_spawn`, `relajo_status`, `relaj
 rel sessions start claude --background --tier cheap --cwd /path/to/project -- "fix the failing test"
 ```
 
-Spawned leaf workers do not load the Relajo MCP server by default. Leaf workers are the headless sessions `rel` starts anew: `rel sessions start`, `relajo_spawn` jobs, and `rel`'s own fresh starts and reviews. Resumed and interactive sessions keep their MCP setup. To give one worker the server, ask for it at launch with `rel sessions start --mcp` or with `"mcp": true` in `relajo_spawn`:
+Spawned leaf workers do not load the Relajo MCP server by default. Leaf workers are the headless sessions `rel` starts anew: `rel sessions start`, `relajo_spawn` jobs, and `rel`'s own fresh starts and reviews. A headless resume of a leaf worker, whether from `rel sessions resume --message`, `rel sessions retry` or a delivered message, disables the server the same way unless the worker was started asking for it. Orchestrator and interactive resumes keep their MCP setup. To give one worker the server, ask for it at launch with `rel sessions start --mcp` or with `"mcp": true` in `relajo_spawn`:
 
 ```sh
 rel sessions start codex --mcp -- "delegate the parts of this task"
