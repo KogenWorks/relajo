@@ -183,12 +183,17 @@ func SelectModel(cfg Config, harness, model, effort string) (string, string, err
 		return "", "", err
 	}
 	if model == "" {
-		model, err = ConfiguredModel(cfg, harness, TierCheap)
-		if err != nil {
-			return "", "", err
-		}
+		model = cheapModelOrCLIDefault(cfg, harness)
 	}
 	return model, level, nil
+}
+
+func cheapModelOrCLIDefault(cfg Config, harness string) string {
+	model, err := ConfiguredModel(cfg, harness, TierCheap)
+	if err != nil {
+		return ""
+	}
+	return model
 }
 
 func BuildResumeCommand(cfg Config, sess Session, message, effort string) (HarnessCommand, error) {

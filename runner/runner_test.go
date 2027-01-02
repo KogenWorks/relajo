@@ -403,6 +403,7 @@ func TestResumeCommandModelSelection(t *testing.T) {
 		{"codex effort", runner.Session{ID: "s1", Harness: runner.HarnessCodex, Model: "m1"}, "", "high", "codex resume --model m1 -c model_reasoning_effort=high s1"},
 		{"agy headless stored", runner.Session{ID: "s1", Harness: runner.HarnessAgy, Model: "m1"}, "go", "", "agy --print go --conversation s1 --model m1 --effort low"},
 		{"claude headless configured cheap", runner.Session{ID: "s1", Harness: runner.HarnessClaude}, "go", "", "claude --print --resume s1 go --model cheap-model --effort low"},
+		{"codex headless cheap tier for claude only", runner.Session{ID: "s1", Harness: runner.HarnessCodex}, "go", "", "codex exec resume --skip-git-repo-check -c model_reasoning_effort=low s1 go"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -415,6 +416,17 @@ func TestResumeCommandModelSelection(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResumeCommandClaudeWithCheapTierForCodexOnlyUsesCLIDefault(t *testing.T) {
+	cfg := runner.Config{Tiers: map[string]runner.Tier{"cheap": {Harness: runner.HarnessCodex, Model: "cheap-model"}}}
+	hc, err := runner.BuildResumeCommand(cfg, runner.Session{ID: "s1", Harness: runner.HarnessClaude}, "go", "")
+	if err != nil {
+		t.Fatalf("BuildResumeCommand error = %v", err)
+	}
+	if got, want := hc.Format(), "claude --print --resume s1 go --effort low"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

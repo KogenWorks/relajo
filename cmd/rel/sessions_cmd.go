@@ -473,7 +473,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 	retryCmd.Flags().StringVar(&retryMsg, "message", "", "follow-up prompt")
-	retryCmd.Flags().StringVar(&retryModel, "model", "", "model name (default: the session model, else the [tiers.cheap] model)")
+	retryCmd.Flags().StringVar(&retryModel, "model", "", "model name (default: the session model, else the [tiers.cheap] model; else a resume uses the harness CLI default and a fresh session fails)")
 	retryCmd.Flags().StringVar(&retryEffort, "effort", "", "reasoning effort (low, medium, high)")
 	retryCmd.Flags().BoolVar(&retryPrint, "print", false, "print retry decision and command without running")
 

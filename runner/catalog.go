@@ -809,6 +809,11 @@ func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time
 		dec.Command = hc
 		return dec, nil
 	}
+	if sess.Model == "" {
+		if _, err := ConfiguredModel(cfg, sess.Harness, TierCheap); err != nil {
+			return RetryDecision{}, err
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Continuing in a fresh session from %s (%s).\n", sessionID, dec.Reason)
 	if sess.Outcome != "" {

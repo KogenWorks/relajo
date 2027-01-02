@@ -1,0 +1,31 @@
+{
+ "correct": {
+  "files": {
+   "runner/command.go": {
+    "patch": "--- a/runner/command.go\n+++ b/runner/command.go\n@@ -183,10 +183,7 @@\n \t\treturn \"\", \"\", err\n \t}\n \tif model == \"\" {\n-\t\tmodel, err = ConfiguredModel(cfg, harness, TierCheap)\n-\t\tif err != nil {\n-\t\t\treturn \"\", \"\", err\n-\t\t}\n+\t\tmodel, _ = ConfiguredModel(cfg, harness, TierCheap)\n \t}\n \treturn model, level, nil\n }\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "only claude falls back",
+   "scenario": "Headless codex resume without a matching cheap tier",
+   "step": "Then fallback-cli-default-empty-model-resume: \"codex\" is resumed once with \"carry on\" and no model",
+   "files": {
+    "runner/command.go": {
+     "patch": "--- a/runner/command.go\n+++ b/runner/command.go\n@@ -183,7 +183,10 @@\n \t\treturn \"\", \"\", err\n \t}\n \tif model == \"\" {\n-\t\tmodel, _ = ConfiguredModel(cfg, harness, TierCheap)\n+\t\tmodel, err = ConfiguredModel(cfg, harness, TierCheap)\n+\t\tif err != nil && harness != HarnessClaude {\n+\t\t\treturn \"\", \"\", err\n+\t\t}\n \t}\n \treturn model, level, nil\n }\n"
+    }
+   }
+  },
+  {
+   "name": "borrows the other harness's cheap model",
+   "scenario": "A --then-notify wake resumes a session with no stored model",
+   "step": "Then fallback-cli-default-empty-model-resume: \"claude\" is resumed once with \"Handoff\" and no model",
+   "files": {
+    "runner/command.go": {
+     "patch": "--- a/runner/command.go\n+++ b/runner/command.go\n@@ -184,6 +184,9 @@\n \t}\n \tif model == \"\" {\n \t\tmodel, _ = ConfiguredModel(cfg, harness, TierCheap)\n+\t\tif model == \"\" {\n+\t\t\tmodel = cfg.Tiers[TierCheap].Model\n+\t\t}\n \t}\n \treturn model, level, nil\n }\n"
+    }
+   }
+  }
+ ]
+}

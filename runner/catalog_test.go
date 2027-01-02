@@ -1214,3 +1214,28 @@ func TestUnfinishedLoopChildRecordsLoopActive(t *testing.T) {
 		t.Fatalf("parent messages for unfinished loop child: got %d err=%v, want 0", len(messages), err)
 	}
 }
+
+func TestDecideRetryWithoutStoredOrCheapTierModel(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name        string
+		lastEntryAt time.Time
+		wantCommand string
+		wantError   bool
+	}{
+		{name: "warm resume uses CLI default", lastEntryAt: now, wantCommand: "claude --print --resume s1 go --effort low"},
+		{name: "fresh session fails", lastEntryAt: now.Add(-24 * time.Hour), wantError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := runner.Session{ID: "s1", Harness: runner.HarnessClaude, LastEntryAt: tc.lastEntryAt.Unix()}
+			dec, err := runner.DecideRetry(sess, runner.Config{}, "go", "", now)
+			if gotError := err != nil; gotError != tc.wantError {
+				t.Fatalf("got error %v, want error %t", err, tc.wantError)
+			}
+			if got := dec.Command.Format(); got != tc.wantCommand {
+				t.Fatalf("got %q, want %q", got, tc.wantCommand)
+			}
+		})
+	}
+}

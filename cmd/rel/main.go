@@ -1115,7 +1115,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
 	resumeCmd.Flags().BoolVar(&resumeForce, "force", false, "resume even if the session prompt cache expired")
-	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model)")
+	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model, else the harness CLI default)")
 	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
