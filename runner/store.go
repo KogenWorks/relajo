@@ -40,7 +40,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 8
+	schemaVersion = 9
 )
 
 type CheckResult struct {
@@ -245,7 +245,7 @@ func OpenStore(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_txlock=immediate", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -464,6 +464,16 @@ func applySchema(tx *sql.Tx) error {
 			family,
 			model,
 			tokenize="unicode61 tokenchars '._-:/'"
+		)`,
+		`CREATE TABLE IF NOT EXISTS transcript_scans (
+			path TEXT NOT NULL,
+			harness TEXT NOT NULL,
+			scanned_bytes INTEGER NOT NULL,
+			scanned_tail BLOB NOT NULL,
+			compactions INTEGER NOT NULL,
+			last_compaction_at INTEGER NOT NULL,
+			user_turns INTEGER NOT NULL,
+			PRIMARY KEY (path, harness)
 		)`,
 		`CREATE TABLE IF NOT EXISTS jobs (
 			id TEXT PRIMARY KEY,

@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
@@ -343,42 +342,6 @@ func extractAgyConversationText(raw map[string]any) (string, string) {
 	return "", ""
 }
 
-func ScanTranscriptCompactions(harness, path string) (TranscriptCompactionCheckpoint, error) {
-	if !ValidHarness(harness) || path == "" {
-		return TranscriptCompactionCheckpoint{}, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return TranscriptCompactionCheckpoint{}, nil
-		}
-		return TranscriptCompactionCheckpoint{}, err
-	}
-	defer f.Close()
-
-	var cp TranscriptCompactionCheckpoint
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var raw map[string]any
-		if err := json.Unmarshal([]byte(line), &raw); err != nil {
-			continue
-		}
-		ev := extractEvent(harness, raw)
-		if ev.Compaction {
-			cp.Count++
-			if !ev.Time.IsZero() && ev.Time.Unix() > cp.LastAt {
-				cp.LastAt = ev.Time.Unix()
-			}
-		}
-	}
-	return cp, scanner.Err()
-}
-
 func ShouldExtractCommitments(sess Session, cfg Config, trigger string, fileSize int64) bool {
 	if fileSize <= sess.CommitmentOffset {
 		return false
@@ -394,7 +357,7 @@ func ShouldExtractCommitments(sess Session, cfg Config, trigger string, fileSize
 	return fileSize-sess.CommitmentOffset >= delta
 }
 
-func HasPendingCompactionInjection(sess Session, transcriptPath string) (bool, TranscriptCompactionCheckpoint) {
+func (s *Store) pendingCompactionInjection(ctx context.Context, sess Session, transcriptPath string) (bool, TranscriptCompactionCheckpoint) {
 	cp := TranscriptCompactionCheckpoint{
 		Count:  sess.CompactionCount,
 		LastAt: sess.LastCompactedAt,
@@ -403,13 +366,9 @@ func HasPendingCompactionInjection(sess Session, transcriptPath string) (bool, T
 		transcriptPath = sess.Transcript
 	}
 	if transcriptPath != "" {
-		if fileCP, err := ScanTranscriptCompactions(sess.Harness, transcriptPath); err == nil {
-			if fileCP.Count > cp.Count {
-				cp.Count = fileCP.Count
-			}
-			if fileCP.LastAt > cp.LastAt {
-				cp.LastAt = fileCP.LastAt
-			}
+		if totals, err := s.scanTranscript(ctx, sess.Harness, transcriptPath); err == nil {
+			cp.Count = max(cp.Count, totals.Compactions)
+			cp.LastAt = max(cp.LastAt, totals.LastCompactionAt)
 		}
 	}
 	pending := cp.Count > sess.LastInjectedCompactionCount || cp.LastAt > sess.LastInjectedCompactionAt
@@ -1182,7 +1141,7 @@ func BuildPostCompactionReminder(ctx context.Context, store *Store, cfg Config, 
 		return "", err
 	}
 	reminder := FormatCommitmentReminder(active, cfg.StandingOrdersPointers)
-	_, cp := HasPendingCompactionInjection(sess, transcriptPath)
+	_, cp := store.pendingCompactionInjection(ctx, sess, transcriptPath)
 	count := cp.Count
 	if count == 0 && sess.CompactionCount > 0 {
 		count = sess.CompactionCount

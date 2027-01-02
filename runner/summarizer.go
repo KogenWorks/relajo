@@ -58,12 +58,15 @@ func CountUserTurnsInSlice(harness, slice string) int {
 		if err := json.Unmarshal([]byte(line), &raw); err != nil {
 			continue
 		}
-		ev := extractEvent(harness, raw)
-		if ev.UserInput || strings.TrimSpace(ev.UserText) != "" {
+		if extractEvent(harness, raw).isUserTurn() {
 			count++
 		}
 	}
 	return count
+}
+
+func (ev transcriptEvent) isUserTurn() bool {
+	return ev.UserInput || strings.TrimSpace(ev.UserText) != ""
 }
 
 func CountUserTurnsInFile(harness, path string) int {

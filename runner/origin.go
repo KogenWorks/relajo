@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -22,9 +23,10 @@ const (
 	RoleOrchestrator = "orchestrator"
 	RoleDirect       = "direct"
 
-	transcriptHeadLines = 20
-	transcriptTailBytes = 1 << 20
-	maxAncestors        = 32
+	transcriptHeadLines      = 20
+	transcriptTailBytes      = 1 << 20
+	transcriptFirstTailBytes = 1 << 16
+	maxAncestors             = 32
 )
 
 type OriginSignals struct {
@@ -133,22 +135,40 @@ func readTranscriptOrigin(path string) (origin transcriptOrigin, err error) {
 	if err != nil {
 		return origin, err
 	}
-	if _, err := file.Seek(max(0, info.Size()-transcriptTailBytes), io.SeekStart); err != nil {
-		return origin, err
+	origin.entrypoint, err = tailEntrypoint(file, info.Size())
+	return origin, err
+}
+
+func tailEntrypoint(file io.ReaderAt, size int64) (string, error) {
+	for _, window := range []int64{transcriptFirstTailBytes, transcriptTailBytes} {
+		tail := make([]byte, min(size, window))
+		read, err := file.ReadAt(tail, size-int64(len(tail)))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		if entrypoint := lastEntrypoint(tail[:read]); entrypoint != "" || window >= size {
+			return entrypoint, nil
+		}
 	}
-	tail, err := io.ReadAll(file)
-	if err != nil {
-		return origin, err
-	}
-	for _, line := range strings.Split(string(tail), "\n") {
+	return "", nil
+}
+
+func lastEntrypoint(lines []byte) string {
+	for len(lines) > 0 {
+		start := bytes.LastIndexByte(lines, '\n') + 1
+		line := lines[start:]
+		lines = lines[:max(0, start-1)]
+		if !bytes.Contains(line, []byte(`"entrypoint"`)) {
+			continue
+		}
 		var entry struct {
 			Entrypoint string `json:"entrypoint"`
 		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Entrypoint != "" {
-			origin.entrypoint = entry.Entrypoint
+		if json.Unmarshal(line, &entry) == nil && entry.Entrypoint != "" {
+			return entry.Entrypoint
 		}
 	}
-	return origin, nil
+	return ""
 }
 
 func (origin *transcriptOrigin) readHeadLine(line []byte) {

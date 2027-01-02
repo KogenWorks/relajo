@@ -663,16 +663,16 @@ func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session
 	return sess
 }
 
-func withAgyTranscriptCounts(sess Session) (Session, error) {
+func (s *Store) withAgyTranscriptCounts(ctx context.Context, sess Session) (Session, error) {
 	if sess.Harness != HarnessAgy {
 		return sess, nil
 	}
-	checkpoints, err := ScanTranscriptCompactions(sess.Harness, sess.Transcript)
+	totals, err := s.scanTranscript(ctx, sess.Harness, sess.Transcript)
 	if err != nil {
 		return Session{}, err
 	}
-	sess.CompactionCount = checkpoints.Count
-	sess.UserTurnCount = CountUserTurnsInFile(sess.Harness, sess.Transcript)
+	sess.CompactionCount = totals.Compactions
+	sess.UserTurnCount = totals.UserTurns
 	return sess, nil
 }
 
@@ -708,7 +708,7 @@ func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, 
 	if sess.Harness == HarnessAgy {
 		incUserTurn = false
 	}
-	sess, err := withAgyTranscriptCounts(sess)
+	sess, err := store.withAgyTranscriptCounts(ctx, sess)
 	if err != nil {
 		return err
 	}
@@ -883,7 +883,7 @@ func takePreTurnSections(ctx context.Context, store *Store, cfg Config, extracto
 		if transcriptPath == "" {
 			transcriptPath = sess.Transcript
 		}
-		if pending, _ := HasPendingCompactionInjection(sess, transcriptPath); pending {
+		if pending, _ := store.pendingCompactionInjection(ctx, sess, transcriptPath); pending {
 			reminder, remErr := BuildPostCompactionReminder(ctx, store, cfg, extractor, sessID, transcriptPath)
 			if remErr != nil {
 				return nil, remErr
@@ -944,7 +944,7 @@ func AppendPostToolUseMessages(existing []byte, msgText string) ([]byte, error) 
 
 func HandleStop(ctx context.Context, store *Store, in HookInput) error {
 	if sessID := in.EffectiveSessionID(""); sessID != "" {
-		sess, err := withAgyTranscriptCounts(sessionFromHookInput(in, "", RuntimeIdle))
+		sess, err := store.withAgyTranscriptCounts(ctx, sessionFromHookInput(in, "", RuntimeIdle))
 		if err != nil {
 			return err
 		}

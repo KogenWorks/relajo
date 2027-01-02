@@ -110,6 +110,11 @@ func (o *appOpts) openStore(cfg runner.Config) (string, *runner.Store, error) {
 	return dbPath, store, nil
 }
 
+func (o *appOpts) openEnvHeldUntilExit() (runner.Config, *runner.Store, error) {
+	cfg, _, store, err := o.openEnv()
+	return cfg, store, err
+}
+
 func (o *appOpts) relajoMCPOption(cfg runner.Config) (runner.StartOption, error) {
 	relBinary, err := os.Executable()
 	if err != nil {
@@ -1934,9 +1939,8 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				return nil
 			case runner.HookPreToolUse:
 				var preStore *runner.Store
-				if _, _, opened, openErr := opts.openEnv(); openErr == nil {
+				if _, opened, openErr := opts.openEnvHeldUntilExit(); openErr == nil {
 					preStore = opened
-					defer preStore.Close()
 					classify(preStore)
 					if sessID := in.EffectiveSessionID(envSession); sessID != "" {
 						_ = runner.RecordHookSessionActivity(cmd.Context(), preStore, in, envSession, false, true)
@@ -1957,9 +1961,8 @@ func hookCmd(opts *appOpts) *cobra.Command {
 					return opts.fail("hook", err.Error())
 				}
 				var postStore *runner.Store
-				if _, opened, openErr := opts.openStore(cfg); openErr == nil {
-					postStore = opened
-					defer postStore.Close()
+				if _, heldUntilExit, openErr := opts.openStore(cfg); openErr == nil {
+					postStore = heldUntilExit
 				}
 				out, err := runner.HandlePostToolUseWithStore(cmd.Context(), postStore, in, cfg, "", opts.namespace)
 				if err != nil {
@@ -1984,11 +1987,10 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookUserPromptSubmit:
-				cfg, _, store, err := opts.openEnv()
+				cfg, store, err := opts.openEnvHeldUntilExit()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				defer store.Close()
 				classify(store)
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				out, err := runner.HandlePreTurnWithCommitments(cmd.Context(), store, cfg, nil, "UserPromptSubmit", in, envSession)
@@ -2001,11 +2003,10 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				return nil
 			case runner.HookPreInvocation:
-				cfg, _, store, err := opts.openEnv()
+				cfg, store, err := opts.openEnvHeldUntilExit()
 				if err != nil {
 					return opts.fail("hook", err.Error())
 				}
-				defer store.Close()
 				classify(store)
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
 				var out []byte
