@@ -302,7 +302,7 @@ func (s *Store) nowUnix() int64 {
 	return time.Now().Unix()
 }
 
-func migrateStore(db *sql.DB) error {
+func migrateStore(db *sql.DB) (err error) {
 	var recordedVersion int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&recordedVersion); err != nil {
 		return err
@@ -310,17 +310,26 @@ func migrateStore(db *sql.DB) error {
 	if recordedVersion >= schemaVersion {
 		return nil
 	}
-	if err := applySchema(db); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
 		return err
 	}
-	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
-	return err
+	defer func() {
+		if rollbackErr := tx.Rollback(); !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
+	if err := applySchema(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-func applySchema(db *sql.DB) error {
+func applySchema(tx *sql.Tx) error {
 	stmts := []string{
-		`PRAGMA journal_mode=WAL`,
-		`PRAGMA busy_timeout=5000`,
 		`CREATE TABLE IF NOT EXISTS hosts (
 			name TEXT PRIMARY KEY,
 			updated_at INTEGER NOT NULL
@@ -599,63 +608,53 @@ func applySchema(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_guard_overrides_command ON guard_overrides(command)`,
 	}
 	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}
-	if err := ensureCapabilitiesSchema(db); err != nil {
+	if err := ensureCapabilitiesSchema(tx); err != nil {
 		return err
 	}
-	if err := ensureSessionColumns(db); err != nil {
+	if err := ensureSessionColumns(tx); err != nil {
 		return err
 	}
-	if err := ensureJobColumns(db); err != nil {
+	if err := ensureJobColumns(tx); err != nil {
 		return err
 	}
-	if err := ensureMessageColumns(db); err != nil {
+	if err := ensureMessageColumns(tx); err != nil {
 		return err
 	}
-	if err := ensureHostSnapshotColumns(db); err != nil {
+	if err := ensureHostSnapshotColumns(tx); err != nil {
 		return err
 	}
-	if err := ensureSessionsFTSPointerValues(db); err != nil {
+	if err := ensureSessionsFTSPointerValues(tx); err != nil {
 		return err
 	}
-	return ensureQueryIndexes(db)
+	return ensureQueryIndexes(tx)
 }
 
 const sessionsFTSPointerValuesVersion = 1
 
-func ensureSessionsFTSPointerValues(db *sql.DB) (err error) {
+func ensureSessionsFTSPointerValues(tx *sql.Tx) error {
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
 	if version >= sessionsFTSPointerValuesVersion {
 		return nil
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if rollbackErr := tx.Rollback(); !errors.Is(rollbackErr, sql.ErrTxDone) {
-			err = errors.Join(err, rollbackErr)
-		}
-	}()
 	for _, stmt := range []string{
 		`DELETE FROM sessions_fts`,
 		insertSessionsFTS,
-		fmt.Sprintf(`PRAGMA user_version = %d`, sessionsFTSPointerValuesVersion),
 	} {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
-func ensureQueryIndexes(db *sql.DB) error {
+func ensureQueryIndexes(tx *sql.Tx) error {
 	stmts := []string{
 		`CREATE INDEX IF NOT EXISTS idx_sessions_state_host ON sessions(state, host)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_host ON sessions(host)`,
@@ -672,15 +671,15 @@ func ensureQueryIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_messages_session_delivered ON messages(session_id, delivered_at)`,
 	}
 	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureJobColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(jobs)`)
+func ensureJobColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(jobs)`)
 	if err != nil {
 		return err
 	}
@@ -726,7 +725,7 @@ func ensureJobColumns(db *sql.DB) error {
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
-			if _, err := db.Exec(add.ddl); err != nil {
+			if _, err := tx.Exec(add.ddl); err != nil {
 				return err
 			}
 		}
@@ -734,8 +733,8 @@ func ensureJobColumns(db *sql.DB) error {
 	return nil
 }
 
-func ensureSessionColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(sessions)`)
+func ensureSessionColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(sessions)`)
 	if err != nil {
 		return err
 	}
@@ -812,7 +811,7 @@ func ensureSessionColumns(db *sql.DB) error {
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
-			if _, err := db.Exec(add.ddl); err != nil {
+			if _, err := tx.Exec(add.ddl); err != nil {
 				return err
 			}
 		}
@@ -820,8 +819,8 @@ func ensureSessionColumns(db *sql.DB) error {
 	return nil
 }
 
-func ensureMessageColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
+func ensureMessageColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(messages)`)
 	if err != nil {
 		return err
 	}
@@ -860,7 +859,7 @@ func ensureMessageColumns(db *sql.DB) error {
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
-			if _, err := db.Exec(add.ddl); err != nil {
+			if _, err := tx.Exec(add.ddl); err != nil {
 				return err
 			}
 		}
@@ -868,8 +867,8 @@ func ensureMessageColumns(db *sql.DB) error {
 	return nil
 }
 
-func ensureHostSnapshotColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(host_snapshots)`)
+func ensureHostSnapshotColumns(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(host_snapshots)`)
 	if err != nil {
 		return err
 	}
@@ -900,7 +899,7 @@ func ensureHostSnapshotColumns(db *sql.DB) error {
 	}
 	for _, add := range additions {
 		if !existing[add.name] {
-			if _, err := db.Exec(add.ddl); err != nil {
+			if _, err := tx.Exec(add.ddl); err != nil {
 				return err
 			}
 		}
@@ -919,8 +918,8 @@ func NewID(prefix string) (string, error) {
 	return prefix + "-" + hex.EncodeToString(b[:]), nil
 }
 
-func ensureCapabilitiesSchema(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(capabilities)`)
+func ensureCapabilitiesSchema(tx *sql.Tx) error {
+	rows, err := tx.Query(`PRAGMA table_info(capabilities)`)
 	if err != nil {
 		return err
 	}
@@ -948,11 +947,6 @@ func ensureCapabilitiesSchema(db *sql.DB) error {
 	if hasHost {
 		return nil
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
 	stmts := []string{
 		`CREATE TABLE capabilities_new (
 			host TEXT NOT NULL DEFAULT '',
@@ -971,7 +965,7 @@ func ensureCapabilitiesSchema(db *sql.DB) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) AddCapability(ctx context.Context, name string, maxConcurrent int) error {
