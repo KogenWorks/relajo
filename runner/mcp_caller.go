@@ -28,10 +28,32 @@ func (m *MCPServer) callerSession(ctx context.Context) (string, error) {
 	if m.ParentEnv != "" {
 		return m.ParentEnv, nil
 	}
-	relajoSession, _ := m.lookupEnv("RELAJO_SESSION")
-	claudeStartSession, _ := m.lookupEnv(claudeSessionEnvKey)
+	return chooseCallerSession(ctx, m.Store, m.lookupEnv, func(claudeStartSession string) (string, error) {
+		return m.detectSession(ctx, claudeStartSession)
+	})
+}
+
+func CallerSessionFromEnv(ctx context.Context, store *Store, lookupEnv func(string) (string, bool)) (string, error) {
+	return chooseCallerSession(ctx, store, lookupEnv, func(string) (string, error) {
+		for _, key := range harnessSessionEnvKeys() {
+			if id, _ := lookupEnv(key); id != "" {
+				return id, nil
+			}
+		}
+		return "", nil
+	})
+}
+
+func harnessSessionEnvKeys() []string {
+	return []string{"ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID", claudeSessionEnvKey}
+}
+
+func chooseCallerSession(ctx context.Context, store *Store, lookupEnv func(string) (string, bool), detect func(claudeStartSession string) (string, error)) (string, error) {
+	relajoSession, _ := lookupEnv("RELAJO_SESSION")
+	claudeStartSession, _ := lookupEnv(claudeSessionEnvKey)
 	if relajoSession != "" && relajoSession != claudeStartSession {
-		fromWorkerJob, err := m.isWorkerJobParent(ctx, relajoSession)
+		jobID, _ := lookupEnv(JobEnvKey)
+		fromWorkerJob, err := isWorkerJobParent(ctx, store, jobID, relajoSession)
 		if err != nil {
 			return "", err
 		}
@@ -39,19 +61,18 @@ func (m *MCPServer) callerSession(ctx context.Context) (string, error) {
 			return relajoSession, nil
 		}
 	}
-	detected, err := m.detectSession(ctx, claudeStartSession)
+	detected, err := detect(claudeStartSession)
 	if err != nil {
 		return "", err
 	}
 	return cmp.Or(detected, relajoSession), nil
 }
 
-func (m *MCPServer) isWorkerJobParent(ctx context.Context, sessionID string) (bool, error) {
-	jobID, _ := m.lookupEnv(JobEnvKey)
+func isWorkerJobParent(ctx context.Context, store *Store, jobID, sessionID string) (bool, error) {
 	if jobID == "" {
 		return false, nil
 	}
-	job, err := m.Store.GetJob(ctx, jobID)
+	job, err := store.GetJob(ctx, jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

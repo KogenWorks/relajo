@@ -328,6 +328,11 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			defer store.Close()
 			_, _ = store.ReapExpiredLeases(cmd.Context())
 
+			if !cmd.Flags().Changed("parent") {
+				if parentID, err = runner.CallerSessionFromEnv(cmd.Context(), store, os.LookupEnv); err != nil {
+					return opts.fail("job", err.Error())
+				}
+			}
 			route, err := runner.Spawner{Store: store, Config: cfg}.Route(cmd.Context(), capName, "")
 			if err != nil {
 				return opts.fail("job", err.Error())
@@ -413,7 +418,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 	addCmd.Flags().StringArrayVar(&checks, "check", nil, "verification command to run when the job's session stops (repeatable)")
 	addCmd.Flags().BoolVar(&attachTar, "attach-tar", false, "read attached files as a tar stream from stdin")
 	addCmd.Flags().BoolVar(&idempotent, "idempotent", false, "re-queue on lease expiry")
-	addCmd.Flags().StringVar(&parentID, "parent", "", "parent session id")
+	addCmd.Flags().StringVar(&parentID, "parent", "", "parent session id (default: the calling session)")
 	addCmd.Flags().StringVar(&tierName, "tier", "", "tier name")
 	addCmd.Flags().IntVar(&depth, "depth", 0, "spawn depth")
 	addCmd.Flags().StringVar(&sessionID, "session", "", "session id")
@@ -1175,7 +1180,10 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					return opts.fail(h, openErr.Error())
 				}
 				defer store.Close()
-				parent, _ := os.LookupEnv("RELAJO_SESSION")
+				parent, err := runner.CallerSessionFromEnv(cmd.Context(), store, os.LookupEnv)
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
 				spawner = runner.Spawner{Store: store, Config: cfg, DBPath: dbPath, Namespace: opts.namespace, ParentSessionID: parent}
 				if tier.IsPool() {
 					if pooled, err = spawner.RoutePool(cmd.Context(), pool); err != nil {

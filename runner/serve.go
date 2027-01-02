@@ -584,6 +584,13 @@ func withEnvVar(env []string, key, val string) []string {
 	return append(env, prefix+val)
 }
 
+func withoutEnvVars(env, keys []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keys, key)
+	})
+}
+
 func withEnvEntries(env, entries []string) []string {
 	for _, entry := range entries {
 		key, val, _ := strings.Cut(entry, "=")
@@ -613,7 +620,7 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	}
 	cmd := exec.Command(j.Command[0], j.Command[1:]...)
 	cmd.Dir = j.Cwd
-	env := withEnvVar(os.Environ(), JobEnvKey, j.ID)
+	env := withEnvVar(withoutEnvVars(os.Environ(), harnessSessionEnvKeys()), JobEnvKey, j.ID)
 	if j.ParentSessionID != "" {
 		env = withEnvVar(env, "RELAJO_SESSION", j.ParentSessionID)
 	}
