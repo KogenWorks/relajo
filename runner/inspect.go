@@ -10,6 +10,7 @@ import (
 )
 
 const (
+	SSHProgram           = "ssh"
 	placeholderSummary   = "Session activity recorded."
 	remoteInspectTimeout = 15 * time.Second
 )
@@ -31,7 +32,7 @@ func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	return out, true, nil
 }
 
-func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand, tmux TmuxSession) (HarnessCommand, error) {
+func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (HarnessCommand, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
 	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
@@ -39,28 +40,16 @@ func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, se
 		return HarnessCommand{}, err
 	}
 	if !isRemote {
-		if tmux.Name == "" {
-			return resume, nil
-		}
-		program, installed, err := FindTmux()
-		if err != nil {
-			return HarnessCommand{}, err
-		}
-		if installed {
-			resume = resume.withEnvInArgs()
-			resume.Args = TmuxAttachOrCreateArgs(program, tmux, resume.Args)
-		}
 		return resume, nil
 	}
-	resume = resume.withEnvInArgs()
-	script := resume.Format()
-	if tmux.Name != "" {
-		script = tmuxAttachOrRunScript(tmux, resume)
-	}
+	script := resume.withEnvInArgs().Format()
 	if sess.Cwd != "" {
 		script = "cd " + shellQuote(sess.Cwd) + " && " + script
 	}
-	return HarnessCommand{Args: []string{"ssh", "-t", host.SSH, `exec "$SHELL" -lic ` + shellQuote(script)}}, nil
+	return HarnessCommand{Args: []string{
+		SSHProgram, "-t", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
+		host.SSH, `exec "$SHELL" -lic ` + shellQuote(script),
+	}}, nil
 }
 
 func owningRemoteHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session) (HostConfig, bool, error) {

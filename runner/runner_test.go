@@ -488,7 +488,7 @@ func TestStartCommandClaudeBypassEnv(t *testing.T) {
 	}
 }
 
-func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
+func TestResumeOnOwningHostKeepsBypassEnvAndSkipsTmux(t *testing.T) {
 	cases := []struct {
 		name    string
 		hasTmux bool
@@ -509,7 +509,7 @@ func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
 				"login-shell": `exec /bin/sh -c "$2"`,
 			}
 			if tc.hasTmux {
-				scripts["tmux"] = ": > " + tmuxSeen + "\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\""
+				scripts["tmux"] = ": > " + tmuxSeen
 			}
 			for name, body := range scripts {
 				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
@@ -522,7 +522,7 @@ func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BuildResumeCommand error = %v", err)
 			}
-			hc, err := runner.ResumeOnOwningHost(t.Context(), nil, cfg, sess, resume, runner.TmuxSession{Name: "rel-claude-s1", Title: "s1 · claude (#H)"})
+			hc, err := runner.ResumeOnOwningHost(t.Context(), nil, cfg, sess, resume)
 			if err != nil {
 				t.Fatalf("ResumeOnOwningHost error = %v", err)
 			}
@@ -539,8 +539,8 @@ func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
 				t.Errorf("bypass environment flag: got %q, want %q", got, "1")
 			}
 			_, err = os.Stat(tmuxSeen)
-			if usedTmux := err == nil; usedTmux != tc.hasTmux {
-				t.Errorf("ran through tmux: got %t, want %t", usedTmux, tc.hasTmux)
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("tmux marker: got %v, want %v", err, os.ErrNotExist)
 			}
 		})
 	}

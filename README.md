@@ -47,9 +47,7 @@ For Claude Code the hooks are passed to that session only, so no settings file i
 
 When `rel sessions open` or `rel sessions resume` starts an interactive session on a terminal, it first sets the tab title to `<alias-or-short-id> · <harness> (<host>)`. A new `codex` or `agy` session has no id yet, so its label is `new`. `--print`, `--message` and output that is not a terminal get no title.
 
-When `tmux` is installed on the host that runs the harness, `rel sessions open` and `rel sessions resume` run it on a terminal inside a tmux session, so it keeps running when SSH drops or the terminal tab closes. `rel sessions resume <session>` then reattaches to it, also after the cache expiry that would otherwise refuse a resume. Each session has its own tmux server, named `rel-<harness>-<session id>`, so it gets the environment of the command that created it; `tmux -L <name> attach` attaches by hand. These tmux sessions have no status bar, and tmux sets the terminal's tab title to `<alias-or-short-id> · <harness> (<host>)`, where the host is the one running tmux. The harness runs directly without `tmux`, with `--message`, when input or output is not a terminal, or when `TERM` is unset or `dumb`.
-
-A new `codex` or `agy` session has no id at launch, so `open` names its tmux server `rel-<harness>-<8 random characters>` and `rel sessions resume` cannot find it. Reattach to it with `tmux -L <name> attach`; the names are the socket files in `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/`.
+The harness runs directly in your terminal, without `tmux`, so scrollback, search, selection and `Shift+Enter` are the terminal's own. A remote session is resumed with `ssh -t` and SSH keepalives (`ServerAliveInterval=10`, `ServerAliveCountMax=3`). When `ssh` exits with status `255`, which is a dropped or failed connection, `rel` resumes the same session id again after 2 seconds and keeps trying until the connection holds; press `Ctrl+C` during the pause to stop. Any other exit status ends `rel` without reconnecting.
 
 ### Session aliases
 

@@ -27,29 +27,6 @@ func TestTerminalTitle(t *testing.T) {
 	}
 }
 
-func TestTmuxTitle(t *testing.T) {
-	cases := []struct {
-		name      string
-		alias     string
-		sessionID string
-		want      string
-	}{
-		{name: "alias", alias: "outreach", sessionID: "0123456789ab", want: "outreach · claude (#H)"},
-		{name: "short id", sessionID: "0123456789ab", want: "01234567 · claude (#H)"},
-		{name: "no id", want: "new · claude (#H)"},
-		{name: "format characters", alias: "a#[%H", want: "a###{}[%%H · claude (#H)"},
-		{name: "format characters in id", sessionID: "#H%d", want: "###{}H%%d · claude (#H)"},
-		{name: "control characters", sessionID: "ab\x1b\x07\u009ccd", want: "abcd · claude (#H)"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := tmuxTitle(tc.alias, tc.sessionID, "claude"); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestWriteTerminalTitleSkipsNonTerminal(t *testing.T) {
 	var out bytes.Buffer
 	if err := writeTerminalTitle(&out, "outreach", "", "claude"); err != nil {

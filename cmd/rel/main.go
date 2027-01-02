@@ -1068,23 +1068,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			} else if len(aliases) > 0 {
 				alias = aliases[0]
 			}
-			var tmux runner.TmuxSession
-			if message == "" && opts.runsOnTerminal() {
-				tmux = runner.TmuxSession{Name: runner.TmuxSessionName(sess.Harness, hc.Session), Title: tmuxTitle(alias, hc.Session, sess.Harness)}
-			}
 			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone && !resumeForce {
-				var live bool
-				if tmux.Name != "" {
-					if live, err = runner.TmuxSessionLive(cmd.Context(), nil, cfg, sess, tmux.Name); err != nil {
-						return opts.fail(sessID, err.Error())
-					}
-				}
-				if !live {
-					return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago); resuming will send the whole history again without the prompt cache, to resume anyway run: rel sessions resume %s --force", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes, args[0]))
-				}
+				return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago); resuming will send the whole history again without the prompt cache, to resume anyway run: rel sessions resume %s --force", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes, args[0]))
 			}
 			if message == "" {
-				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc, tmux); err != nil {
+				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
 			}
@@ -1098,20 +1086,28 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				_ = store.IncrementSessionWakeup(cmd.Context(), sessID)
 				_ = store.Close()
 			}
-			if message == "" {
-				if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness); err != nil {
-					return opts.fail(sessID, err.Error())
+			connect := func() error {
+				if message == "" {
+					if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness); err != nil {
+						return err
+					}
 				}
+				execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
+				execCmd.Env = append(execCmd.Environ(), hc.Env...)
+				if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
+					return err
+				}
+				execCmd.Stdin = os.Stdin
+				execCmd.Stdout = opts.out
+				execCmd.Stderr = opts.errOut
+				return execCmd.Run()
 			}
-			execCmd := exec.CommandContext(cmd.Context(), hc.Args[0], hc.Args[1:]...)
-			execCmd.Env = append(execCmd.Environ(), hc.Env...)
-			if err := hc.PrepareLeanAgent(execCmd.Environ()); err != nil {
-				return opts.fail(sessID, err.Error())
+			if message == "" && hc.Args[0] == runner.SSHProgram {
+				err = reconnectOnDrop(cmd.Context(), opts.pauseBeforeReconnect(sessID), connect)
+			} else {
+				err = connect()
 			}
-			execCmd.Stdin = os.Stdin
-			execCmd.Stdout = opts.out
-			execCmd.Stderr = opts.errOut
-			if err := execCmd.Run(); err != nil {
+			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
 			return nil

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/KogenWorks/relajo/runner"
-	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -58,14 +57,8 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 			for _, w := range hc.Warnings {
 				fmt.Fprintf(opts.errOut, "%s:0:0: warning: %s\n", launch.Harness, w)
 			}
-			run := hc
-			if opts.runsOnTerminal() {
-				if run, err = inTmuxWhenInstalled(hc, alias); err != nil {
-					return opts.fail(launch.Harness, err.Error())
-				}
-			}
 			if printOnly {
-				_, err = fmt.Fprintln(opts.out, run.Format())
+				_, err = fmt.Fprintln(opts.out, hc.Format())
 				return err
 			}
 			if alias != "" {
@@ -76,7 +69,7 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 			if err := writeTerminalTitle(opts.out, alias, hc.Session, launch.Harness); err != nil {
 				return opts.fail(launch.Harness, err.Error())
 			}
-			if err := replaceProcess(run, cwd); err != nil {
+			if err := replaceProcess(hc, cwd); err != nil {
 				return opts.fail(launch.Harness, err.Error())
 			}
 			return nil
@@ -121,20 +114,6 @@ func (o *appOpts) nameOpenedSession(ctx context.Context, hc runner.HarnessComman
 		return err
 	}
 	return store.SetAlias(ctx, alias, hc.Session)
-}
-
-func inTmuxWhenInstalled(hc runner.HarnessCommand, alias string) (runner.HarnessCommand, error) {
-	tmux, installed, err := runner.FindTmux()
-	if err != nil || !installed {
-		return hc, err
-	}
-	if _, err := exec.LookPath(hc.Args[0]); err != nil {
-		return hc, err
-	}
-	id := cmp.Or(hc.Session, uuid.NewString()[:shortSessionIDLength])
-	session := runner.TmuxSession{Name: runner.TmuxSessionName(hc.Args[0], id), Title: tmuxTitle(alias, hc.Session, hc.Args[0])}
-	hc.Args = runner.TmuxAttachOrCreateArgs(tmux, session, hc.Args)
-	return hc, nil
 }
 
 func replaceProcess(hc runner.HarnessCommand, cwd string) error {

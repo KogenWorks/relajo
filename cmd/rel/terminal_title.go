@@ -32,19 +32,9 @@ func isTerminal(stream any) bool {
 	return ok && isatty.IsTerminal(file.Fd())
 }
 
-func (o *appOpts) runsOnTerminal() bool {
-	terminalType := os.Getenv("TERM")
-	return terminalType != "" && terminalType != "dumb" && isTerminal(os.Stdin) && isTerminal(o.out)
-}
-
 func terminalTitle(alias, sessionID, harness, host string) string {
 	title := withoutControlCharacters(fmt.Sprintf("%s (%s)", sessionTitle(alias, sessionID, harness), host))
 	return "\x1b]2;" + title + "\x07"
-}
-
-func tmuxTitle(alias, sessionID, harness string) string {
-	literal := strings.NewReplacer("#", "###{}", "%", "%%").Replace(sessionTitle(alias, sessionID, harness))
-	return literal + " (#H)"
 }
 
 func sessionTitle(alias, sessionID, harness string) string {
