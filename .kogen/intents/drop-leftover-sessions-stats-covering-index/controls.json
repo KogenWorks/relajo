@@ -1,0 +1,31 @@
+{
+  "correct": {
+    "files": {
+      "runner/store.go": {
+        "patch": "--- a/runner/store.go\n+++ b/runner/store.go\n@@ -39,7 +39,7 @@\n \tsqliteBusyMaxDelay     = 200 * time.Millisecond\n \tsqliteBusyMaxAttempts  = 10\n \n-\tschemaVersion = 6\n+\tschemaVersion = 7\n )\n \n type CheckResult struct {\n@@ -661,6 +661,7 @@\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_job_id ON sessions(job_id)`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_stats ON sessions(job_id, namespace, harness, created_at, compaction_count,\n \t\t\tusage_input_tokens, usage_output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd)`,\n+\t\t`DROP INDEX IF EXISTS idx_sessions_stats_covering`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "drop statement without raising the schema version",
+      "scenario": "Migrating an older database leaves only the active stats index",
+      "step": "Then drop-leftover-sessions-stats-covering-index: the only stats index on sessions is \"idx_sessions_stats\"",
+      "files": {
+        "runner/store.go": {
+          "patch": "--- a/runner/store.go\n+++ b/runner/store.go\n@@ -39,7 +39,7 @@\n \tsqliteBusyMaxDelay     = 200 * time.Millisecond\n \tsqliteBusyMaxAttempts  = 10\n \n-\tschemaVersion = 7\n+\tschemaVersion = 6\n )\n \n type CheckResult struct {\n"
+        }
+      }
+    },
+    {
+      "name": "active stats index dropped too",
+      "scenario": "Migrating an older database leaves only the active stats index",
+      "step": "Then drop-leftover-sessions-stats-covering-index: the only stats index on sessions is \"idx_sessions_stats\"",
+      "files": {
+        "runner/store.go": {
+          "patch": "--- a/runner/store.go\n+++ b/runner/store.go\n@@ -662,6 +662,7 @@\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_stats ON sessions(job_id, namespace, harness, created_at, compaction_count,\n \t\t\tusage_input_tokens, usage_output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd)`,\n \t\t`DROP INDEX IF EXISTS idx_sessions_stats_covering`,\n+\t\t`DROP INDEX IF EXISTS idx_sessions_stats`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,\n \t\t`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,\n"
+        }
+      }
+    }
+  ]
+}

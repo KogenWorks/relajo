@@ -39,7 +39,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 6
+	schemaVersion = 7
 )
 
 type CheckResult struct {
@@ -656,6 +656,7 @@ func ensureSessionsFTSPointerValues(tx *sql.Tx) error {
 
 func ensureQueryIndexes(tx *sql.Tx) error {
 	stmts := []string{
+		`DROP INDEX IF EXISTS idx_sessions_stats_covering`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_state_host ON sessions(state, host)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_host ON sessions(host)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_job_id ON sessions(job_id)`,

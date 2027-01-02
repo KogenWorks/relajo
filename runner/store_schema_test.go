@@ -53,3 +53,50 @@ func TestOpenStoreMigratesOnlyOutdatedSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenStoreDropsLeftoverSessionsStatsCoveringIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rel.db")
+	first, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore: got %v, want nil", err)
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX idx_sessions_stats_covering ON sessions(job_id, namespace, harness, created_at)`,
+		`PRAGMA user_version = 6`,
+	} {
+		if _, err := first.DB.Exec(stmt); err != nil {
+			t.Fatalf("%s: got %v, want nil", stmt, err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: got %v, want nil", err)
+	}
+
+	second, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore again: got %v, want nil", err)
+	}
+	t.Cleanup(func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("Close: got %v, want nil", err)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		index string
+		want  int
+	}{
+		{name: "leftover index is dropped", index: "idx_sessions_stats_covering", want: 0},
+		{name: "active index stays", index: "idx_sessions_stats", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got int
+			if err := second.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, tc.index).Scan(&got); err != nil {
+				t.Fatalf("count index: got %v, want nil", err)
+			}
+			if got != tc.want {
+				t.Fatalf("index count: got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
