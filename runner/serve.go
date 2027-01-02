@@ -28,6 +28,7 @@ const (
 	firstUsagePollGrace        = 2 * time.Second
 	maxUnreachableMeterBackoff = time.Hour
 	messageWakeInterval        = 500 * time.Millisecond
+	DefaultAliasSyncInterval   = time.Minute
 	maxResultBytes             = 4096
 	logPreviewRunes            = 200
 )
@@ -64,6 +65,7 @@ type Server struct {
 	RemotePollInterval  time.Duration
 	WorkerCheckInterval time.Duration
 	UsagePollInterval   time.Duration
+	AliasSyncInterval   time.Duration
 	HangTimeout         time.Duration
 	DrainTimeout        time.Duration
 	WakeRunner          ResumeRunner
@@ -82,6 +84,7 @@ type Server struct {
 	waking              map[string]bool
 	lastIdlePingCheck   time.Time
 	lastUsagePoll       time.Time
+	lastAliasSync       time.Time
 	unreachableMeters   map[string]meterBackoff
 }
 
@@ -137,6 +140,13 @@ func (s *Server) usagePollInterval() time.Duration {
 		return s.UsagePollInterval
 	}
 	return DefaultUsagePollInterval
+}
+
+func (s *Server) aliasSyncInterval() time.Duration {
+	if s.AliasSyncInterval > 0 {
+		return s.AliasSyncInterval
+	}
+	return DefaultAliasSyncInterval
 }
 
 func (s *Server) agyUsageRunner() AgyUsageRunner {
@@ -291,8 +301,8 @@ func (s *Server) Run(ctx context.Context) (err error) {
 	var pollers sync.WaitGroup
 	defer pollers.Wait()
 	defer stopPolling()
-	pollFailed := make(chan error, 2)
-	pollers.Add(2)
+	pollFailed := make(chan error, 3)
+	pollers.Add(3)
 	go func() {
 		defer pollers.Done()
 		s.pollInBackground(pollCtx, pollFailed, func(ctx context.Context) error {
@@ -303,6 +313,10 @@ func (s *Server) Run(ctx context.Context) (err error) {
 	go func() {
 		defer pollers.Done()
 		s.pollInBackground(pollCtx, pollFailed, s.PollRemoteHosts)
+	}()
+	go func() {
+		defer pollers.Done()
+		s.pollInBackground(pollCtx, pollFailed, s.SyncAliases)
 	}()
 
 	ticker := time.NewTicker(s.pollInterval())
@@ -369,7 +383,19 @@ func (s *Server) Tick(ctx context.Context, wg *sync.WaitGroup) error {
 	if err := s.PollRemoteHosts(ctx); err != nil {
 		return err
 	}
+	if err := s.SyncAliases(ctx); err != nil {
+		return err
+	}
 	return s.schedule(ctx, wg)
+}
+
+func (s *Server) SyncAliases(ctx context.Context) error {
+	now := s.Store.nowTime()
+	if now.Sub(s.lastAliasSync) < s.aliasSyncInterval() {
+		return nil
+	}
+	s.lastAliasSync = now
+	return s.Store.RefreshAliases(ctx)
 }
 
 func (s *Server) schedule(ctx context.Context, wg *sync.WaitGroup) error {

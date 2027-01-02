@@ -119,10 +119,13 @@ func (s *Store) resolveAlias(ctx context.Context, target string, refresh func(co
 	if !errors.Is(err, sql.ErrNoRows) {
 		return target, err
 	}
-	if err := refresh(ctx); err != nil {
-		return target, err
-	}
 	alias, err := lookupAlias(ctx, s.DB, target)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
+		if err := refresh(ctx); err != nil {
+			return target, err
+		}
+		alias, err = lookupAlias(ctx, s.DB, target)
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
 		return target, nil
 	}
