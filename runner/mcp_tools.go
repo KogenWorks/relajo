@@ -106,11 +106,12 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 		},
 		{
 			name:        toolSessions,
-			description: "Example: {\"query\":\"x\",\"limit\":10}. Avoid: limit 0.",
+			description: "Example: {\"tail\":\"a\"}. Avoid: limit 0.",
 			parameters: []toolParameter{
 				{name: "query", kind: "string"},
 				{name: "limit", kind: "integer"},
 				{name: "refresh", kind: "boolean"},
+				{name: "tail", kind: "string"},
 			},
 			call: m.sessions,
 		},
@@ -866,11 +867,25 @@ func lastSeen(sess Session) int64 {
 	return max(sess.LastActivityAt, sess.LastEntryAt, sess.StartedAt, sess.CreatedAt)
 }
 
-func (m *MCPServer) sessions(ctx context.Context, _ Config, args map[string]any) (string, error) {
+func (m *MCPServer) sessionTail(ctx context.Context, cfg Config, args map[string]any) (string, error) {
+	if args["query"] != nil {
+		return "", errors.New("tail cannot be combined with query")
+	}
+	turns := DefaultTailTurns
+	if requested, ok := args["limit"].(float64); ok {
+		turns = int(requested)
+	}
+	return TailSession(ctx, m.Store, cfg, m.SSHRunner, stringArgument(args, "tail"), turns)
+}
+
+func (m *MCPServer) sessions(ctx context.Context, cfg Config, args map[string]any) (string, error) {
 	if refresh, _ := args["refresh"].(bool); refresh {
 		if err := m.Store.RefreshAliases(ctx); err != nil {
 			return "", err
 		}
+	}
+	if args["tail"] != nil {
+		return m.sessionTail(ctx, cfg, args)
 	}
 	limit := defaultSessionsLimit
 	requested, explicitLimit := args["limit"].(float64)

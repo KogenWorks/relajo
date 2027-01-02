@@ -366,6 +366,28 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 		},
 	}
 
+	var tailTurns int
+	tailCmd := &cobra.Command{
+		Use:   "tail <session>",
+		Short: "Read the last user and assistant turns of a session, redacted and bounded",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			cfg, _, store, err := opts.openEnv()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			defer store.Close()
+			text, err := runner.TailSession(cmd.Context(), store, cfg, nil, id, tailTurns)
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			_, err = fmt.Fprintln(opts.out, text)
+			return err
+		},
+	}
+	tailCmd.Flags().IntVar(&tailTurns, "turns", runner.DefaultTailTurns, "number of most recent turns to read")
+
 	var bgSummarize bool
 	var summarizeTrigger string
 	summarizeCmd := &cobra.Command{
@@ -596,7 +618,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	syncCmd.Flags().BoolVar(&syncPush, "push", false, "push local catalog rows to remote host")
 	syncCmd.Flags().BoolVar(&syncPull, "pull", false, "pull remote catalog rows into local store")
 
-	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
+	sc.AddCommand(listCmd, scanCmd, findCmd, showCmd, tailCmd, summarizeCmd, retryCmd, exportCmd, importCmd, syncCmd)
 	sc.AddCommand(sessionOpenCmd(opts), sessionAliasCmd(opts))
 	sc.AddCommand(sessionLifecycleCmds(opts)...)
 	return sc
