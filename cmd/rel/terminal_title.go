@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -15,15 +16,15 @@ const (
 	unidentifiedSession  = "new"
 )
 
-func writeTerminalTitle(out io.Writer, alias, sessionID, harness string) error {
+func writeTerminalTitle(out io.Writer, alias, sessionID, harness, remoteHost string) error {
 	if !isTerminal(out) {
 		return nil
 	}
-	host, err := os.Hostname()
+	localHost, err := os.Hostname()
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(out, terminalTitle(alias, sessionID, harness, host))
+	_, err = io.WriteString(out, terminalTitle(alias, sessionID, harness, cmp.Or(remoteHost, localHost)))
 	return err
 }
 

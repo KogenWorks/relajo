@@ -29,7 +29,7 @@ func TestTerminalTitle(t *testing.T) {
 
 func TestWriteTerminalTitleSkipsNonTerminal(t *testing.T) {
 	var out bytes.Buffer
-	if err := writeTerminalTitle(&out, "outreach", "", "claude"); err != nil {
+	if err := writeTerminalTitle(&out, "outreach", "", "claude", ""); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {

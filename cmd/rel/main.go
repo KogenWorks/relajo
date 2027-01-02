@@ -1106,7 +1106,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			}
 			connect := func() error {
 				if message == "" {
-					if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness); err != nil {
+					var remoteHost string
+					if hc.Args[0] == runner.SSHProgram {
+						remoteHost = sess.Host
+					}
+					if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness, remoteHost); err != nil {
 						return err
 					}
 				}
