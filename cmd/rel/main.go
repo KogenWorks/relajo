@@ -466,6 +466,10 @@ func jobCmd(opts *appOpts) *cobra.Command {
 				}
 				jobs = slices.DeleteFunc(jobs, func(j runner.Job) bool { return j.Status != listStatus })
 			}
+			machine, err := os.Hostname()
+			if err != nil {
+				return opts.fail("job", err.Error())
+			}
 			total := len(jobs)
 			byteBounded := !listFull && !cmd.Flags().Changed("limit")
 			jobs, truncatedMsg, err := applyListLimit(jobs, listLimit, listFull, "jobs")
@@ -514,7 +518,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 						Namespace:         shown.namespace,
 						Cwd:               shown.cwd,
 						CheckStatus:       shown.check,
-						Host:              j.Host,
+						Host:              cmp.Or(j.Host, machine),
 						Account:           j.Account,
 						Tier:              j.Tier,
 						ParentSessionID:   j.ParentSessionID,
@@ -554,7 +558,7 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			r := opts.report(opts.out)
 			var rowEnds []int
 			for _, j := range jobs {
-				msg, err := jobNoteMessage(cmd.Context(), store, j, listFull, byteBounded)
+				msg, err := jobNoteMessage(cmd.Context(), store, j, machine, listFull, byteBounded)
 				if err != nil {
 					return opts.fail(j.ID, err.Error())
 				}
@@ -624,7 +628,11 @@ func jobCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
-			msg, err := jobNoteMessage(cmd.Context(), store, jobs[0], false, false)
+			machine, err := os.Hostname()
+			if err != nil {
+				return opts.fail(id, err.Error())
+			}
+			msg, err := jobNoteMessage(cmd.Context(), store, jobs[0], machine, false, false)
 			if err != nil {
 				return opts.fail(id, err.Error())
 			}
@@ -793,7 +801,7 @@ func jobListFields(job runner.Job, compact bool) jobListShownFields {
 	return fields
 }
 
-func jobNoteMessage(ctx context.Context, store *runner.Store, j runner.Job, full, compact bool) (string, error) {
+func jobNoteMessage(ctx context.Context, store *runner.Store, j runner.Job, machine string, full, compact bool) (string, error) {
 	shown := jobListFields(j, compact)
 	msg := fmt.Sprintf("status=%s capability=%s", j.Status, j.Capability)
 	if shown.namespace != "" {
@@ -805,9 +813,7 @@ func jobNoteMessage(ctx context.Context, store *runner.Store, j runner.Job, full
 	if shown.check != "" {
 		msg += " check=" + shown.check
 	}
-	if j.Host != "" {
-		msg += " host=" + j.Host
-	}
+	msg += " host=" + cmp.Or(j.Host, machine)
 	if j.Account != "" {
 		msg += " account=" + j.Account
 	}
