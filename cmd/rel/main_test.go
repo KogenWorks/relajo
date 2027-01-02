@@ -16,6 +16,8 @@ import (
 	"github.com/KogenWorks/relajo/runner"
 )
 
+const subprocessHangGuard = time.Minute
+
 func TestRun(t *testing.T) {
 	var out bytes.Buffer
 	if code := run(nil, &out, &out); code != 0 || !strings.Contains(out.String(), "rel") {
@@ -275,7 +277,7 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 	}()
 
 	var childPID int
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(subprocessHangGuard)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(pidFile)
 		if err == nil && strings.TrimSpace(string(data)) != "" {
@@ -290,17 +292,23 @@ func TestCLIAutoListAndGaveUpEndedAndStop(t *testing.T) {
 		t.Fatal("worker child pid was not recorded")
 	}
 
-	deadline = time.Now().Add(3 * time.Second)
+	sessionRecorded := false
+	deadline = time.Now().Add(subprocessHangGuard)
 	for time.Now().Before(deadline) {
 		store, err := runner.OpenStore(dbPath)
 		if err == nil {
 			_, gerr := store.GetSession(context.Background(), "thread-stop")
 			_ = store.Close()
 			if gerr == nil {
+				sessionRecorded = true
 				break
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+
+	if !sessionRecorded {
+		t.Fatal("worker session thread-stop was not recorded")
 	}
 
 	out.Reset()

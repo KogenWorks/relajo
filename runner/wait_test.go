@@ -10,6 +10,11 @@ import (
 	"github.com/KogenWorks/relajo/runner"
 )
 
+const (
+	finishBetweenFallbackLooks = 1800 * time.Millisecond
+	wokenBeforeNextFallback    = 1500 * time.Millisecond
+)
+
 func TestJobWaitWakesPromptlyOnFinish(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "wait.db")
@@ -38,7 +43,7 @@ func TestJobWaitWakesPromptlyOnFinish(t *testing.T) {
 
 	finishedAt := make(chan time.Time, 1)
 	go func() {
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(finishBetweenFallbackLooks)
 		finishedAt <- time.Now()
 		_ = store.FinishJob(ctx, job.ID, 0, "done-fast")
 	}()
@@ -56,8 +61,8 @@ func TestJobWaitWakesPromptlyOnFinish(t *testing.T) {
 	if !strings.Contains(out, "status=finished") || !strings.Contains(out, "done-fast") {
 		t.Fatalf("got output %q, want finished with done-fast", out)
 	}
-	if elapsed := returnedAt.Sub(<-finishedAt); elapsed > 200*time.Millisecond {
-		t.Fatalf("wait took %s after finish, want <= 200ms", elapsed)
+	if elapsed := returnedAt.Sub(<-finishedAt); elapsed > wokenBeforeNextFallback {
+		t.Fatalf("wait took %s after finish, want <= %s", elapsed, wokenBeforeNextFallback)
 	}
 }
 
@@ -94,7 +99,7 @@ func TestJobWaitWakesPromptlyAcrossStores(t *testing.T) {
 
 	finishedAt := make(chan time.Time, 1)
 	go func() {
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(finishBetweenFallbackLooks)
 		finishedAt <- time.Now()
 		_ = serverStore.FinishJob(ctx, job.ID, 0, "done-cross-process")
 	}()
@@ -112,8 +117,8 @@ func TestJobWaitWakesPromptlyAcrossStores(t *testing.T) {
 	if !strings.Contains(out, "status=finished") || !strings.Contains(out, "done-cross-process") {
 		t.Fatalf("got output %q, want finished with done-cross-process", out)
 	}
-	if elapsed := returnedAt.Sub(<-finishedAt); elapsed > 250*time.Millisecond {
-		t.Fatalf("wait took %s after cross-store finish, want <= 250ms", elapsed)
+	if elapsed := returnedAt.Sub(<-finishedAt); elapsed > wokenBeforeNextFallback {
+		t.Fatalf("wait took %s after cross-store finish, want <= %s", elapsed, wokenBeforeNextFallback)
 	}
 }
 

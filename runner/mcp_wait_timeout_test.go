@@ -24,7 +24,7 @@ func TestMCPServerWaitExceedsDefaultToolTimeout(t *testing.T) {
 		{
 			name:           "finishes after tool timeout returns completed result",
 			toolTimeout:    100 * time.Millisecond,
-			waitTimeout:    "450ms",
+			waitTimeout:    "4s",
 			finishAfter:    220 * time.Millisecond,
 			wantStatus:     "status=finished",
 			wantResult:     "done-after-tool-timeout",

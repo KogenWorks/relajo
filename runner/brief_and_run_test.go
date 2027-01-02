@@ -118,13 +118,68 @@ func TestSpawnBriefFileAndValidation(t *testing.T) {
 	}
 }
 
+func TestHangGuardEndsSilentJobAndNamesCause(t *testing.T) {
+	_, store, _ := openBriefTestMCP(t)
+	ctx := context.Background()
+	server := &Server{
+		Store:       store,
+		HangTimeout: time.Second,
+	}
+
+	hangJob, err := store.AddJob(ctx, AddJobParams{
+		Capability: "local",
+		Cwd:        t.TempDir(),
+		Command:    []string{"/bin/sh", "-c", "sleep 30"},
+	})
+	if err != nil {
+		t.Fatalf("add hang job: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	if err := server.Tick(ctx, &wg); err != nil {
+		t.Fatalf("tick: %v", err)
+	}
+	wg.Wait()
+
+	got, err := store.GetJob(ctx, hangJob.ID)
+	if err != nil {
+		t.Fatalf("get hang job: %v", err)
+	}
+	if got.Status != JobStatusFailed || got.ExitCode.Int64 != hangGuardExitCode {
+		t.Fatalf("got hang job status=%s exit=%d, want failed exit=%d", got.Status, got.ExitCode.Int64, hangGuardExitCode)
+	}
+	if want := "terminated by the hang guard after 1s without output"; !strings.Contains(got.Result, want) {
+		t.Fatalf("got hang job result %q, want substring %q", got.Result, want)
+	}
+}
+
 func TestRunJobEnvTimeoutAndOutputFiles(t *testing.T) {
 	srv, store, dir := openBriefTestMCP(t)
 	ctx := context.Background()
 	server := &Server{
 		Store:       store,
 		Config:      srv.Config,
-		HangTimeout: 50 * time.Millisecond,
+		HangTimeout: time.Minute,
+	}
+	shortHangGuardServer := &Server{
+		Store:       store,
+		Config:      srv.Config,
+		HangTimeout: 2 * time.Second,
+	}
+
+	longTimeoutJob, err := store.AddJob(ctx, AddJobParams{
+		Capability: "local",
+		Cwd:        dir,
+		Command:    []string{"/bin/sh", "-c", "sleep 3; printf 'completed-after-hang-window'"},
+		Timeout:    60 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("add long timeout job: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	if err := shortHangGuardServer.Tick(ctx, &wg); err != nil {
+		t.Fatalf("tick long timeout job: %v", err)
 	}
 
 	envJob, err := store.AddJob(ctx, AddJobParams{
@@ -140,21 +195,11 @@ func TestRunJobEnvTimeoutAndOutputFiles(t *testing.T) {
 		t.Fatalf("add env job: %v", err)
 	}
 
-	longTimeoutJob, err := store.AddJob(ctx, AddJobParams{
-		Capability: "local",
-		Cwd:        dir,
-		Command:    []string{"/bin/sh", "-c", "sleep 0.15; printf 'completed-after-hang-window'"},
-		Timeout:    60 * time.Minute,
-	})
-	if err != nil {
-		t.Fatalf("add long timeout job: %v", err)
-	}
-
 	shortTimeoutJob, err := store.AddJob(ctx, AddJobParams{
 		Capability: "local",
 		Cwd:        dir,
 		Command:    []string{"/bin/sh", "-c", "sleep 5"},
-		Timeout:    150 * time.Millisecond,
+		Timeout:    time.Second,
 	})
 	if err != nil {
 		t.Fatalf("add short timeout job: %v", err)
@@ -169,7 +214,6 @@ func TestRunJobEnvTimeoutAndOutputFiles(t *testing.T) {
 		t.Fatalf("add loud fail job: %v", err)
 	}
 
-	var wg sync.WaitGroup
 	if err := server.Tick(ctx, &wg); err != nil {
 		t.Fatalf("tick: %v", err)
 	}

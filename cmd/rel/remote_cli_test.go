@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/KogenWorks/relajo/runner"
 )
 
 func buildTestRelBinary(t *testing.T) string {
@@ -82,6 +84,33 @@ func startRelServe(t *testing.T, env []string, bin string, dbPath string) {
 		cancel()
 		_ = cmd.Wait()
 	})
+}
+
+func waitForRecordedJobProcess(t *testing.T, dbPath, jobID string) {
+	t.Helper()
+	store, err := runner.OpenStore(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	}()
+	deadline := time.Now().Add(subprocessHangGuard)
+	for {
+		job, err := store.GetJob(t.Context(), jobID)
+		if err != nil {
+			t.Fatalf("get job %s: %v", jobID, err)
+		}
+		if job.PID.Valid {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("got job %s status=%s without a recorded process after %s, want a recorded pid", jobID, job.Status, subprocessHangGuard)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
 }
 
 func TestRemoteDispatchListAttachStopAndRefusal(t *testing.T) {
@@ -168,7 +197,7 @@ capabilities = ["browser"]
 		t.Fatalf("local job list = %q, want job id %q and host=browserhost", listOut, jobID)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(subprocessHangGuard)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(copyOut); err == nil {
 			break
@@ -215,7 +244,7 @@ capabilities = ["browser"]
 	stopJobID := strings.TrimSpace(stopAddOut)
 
 	var childPID int
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(subprocessHangGuard)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(pidFile)
 		if err == nil && strings.TrimSpace(string(data)) != "" {
@@ -230,7 +259,7 @@ capabilities = ["browser"]
 		t.Fatalf("remote stop-target child pid was not recorded")
 	}
 
-	time.Sleep(100 * time.Millisecond)
+	waitForRecordedJobProcess(t, remoteDB, stopJobID)
 	stopOut, errOut, err := runRelCLI(t, localEnv, relBin, "--db", localDB, "job", "stop", stopJobID)
 	if err != nil {
 		t.Fatalf("local job stop failed: %v out=%s err=%s", err, stopOut, errOut)
@@ -292,7 +321,7 @@ capabilities = ["browser"]
 		t.Fatalf("machine B add failed: %v out=%s err=%s", err, out, errOut)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(subprocessHangGuard)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(eventsFile)
 		if err == nil && len(strings.Split(strings.TrimSpace(string(data)), "\n")) >= 4 {

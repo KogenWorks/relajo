@@ -24,6 +24,8 @@ type stubWakeRunner struct {
 	calls []runner.HarnessCommand
 }
 
+const childStartHangGuard = time.Minute
+
 func (s *stubWakeRunner) RunResume(_ context.Context, hc runner.HarnessCommand) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,7 +189,7 @@ func TestJobExitCodeAndStopProcessGroup(t *testing.T) {
 	if err := srv.Tick(ctx, &wg); err != nil {
 		t.Fatalf("Tick long error = %v", err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(childStartHangGuard)
 	var childPID int
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(pidFile)
