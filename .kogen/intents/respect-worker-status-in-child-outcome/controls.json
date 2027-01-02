@@ -1,0 +1,51 @@
+{
+ "correct": {
+  "files": {
+   "runner/summarizer.go": {
+    "patch": "--- a/runner/summarizer.go\n+++ b/runner/summarizer.go\n@@ -121,6 +121,21 @@ func hasLetterAndDigit(s string) bool {\n \treturn false\n }\n \n+func reportedStatus(answer string) string {\n+\tfor _, line := range strings.Split(answer, \"\\n\") {\n+\t\tvalue, ok := strings.CutPrefix(strings.TrimSpace(line), \"status:\")\n+\t\tif !ok {\n+\t\t\tcontinue\n+\t\t}\n+\t\tswitch status := strings.TrimSpace(value); status {\n+\t\tcase OutcomeBlocked, OutcomePartial:\n+\t\t\treturn status\n+\t\t}\n+\t\treturn \"\"\n+\t}\n+\treturn \"\"\n+}\n+\n func mergePointers(existing, added []string) []string {\n \tseen := map[string]bool{}\n \tvar out []string\n@@ -423,7 +438,12 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer\n \t}\n \tpointers := mergePointers(sess.Pointers, ExtractPointers(slice))\n \n-\tif totalTurns < 2 {\n+\treported := \"\"\n+\tif isChild {\n+\t\treported = reportedStatus(lastAssistantMessage(sess.Harness, sess.Transcript))\n+\t}\n+\n+\tif totalTurns < 2 && reported == \"\" {\n \t\toutcome := OutcomeTrivial\n \t\tsummary := sess.Summary\n \t\tif err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {\n@@ -454,7 +474,14 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer\n \tif isChild {\n \t\trunning = !childFinished\n \t}\n-\toutcome := EvaluateOutcome(res.Outcome, totalTurns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)\n+\tturns := totalTurns\n+\tif reported != \"\" {\n+\t\tturns = max(totalTurns, 2)\n+\t}\n+\toutcome := EvaluateOutcome(res.Outcome, turns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)\n+\tif reported != \"\" && !running {\n+\t\toutcome = reported\n+\t}\n \tsummary := strings.TrimSpace(res.Summary)\n \tif err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {\n \t\treturn Session{}, false, err\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "one-prompt worker stays trivial",
+   "scenario": "A one-prompt worker that reports it did not finish is reported with that outcome",
+   "step": "Then respect-worker-status-in-child-outcome: the parent has exactly one child_summary with outcome <status>",
+   "files": {
+    "runner/summarizer.go": {
+     "patch": "--- a/runner/summarizer.go\n+++ b/runner/summarizer.go\n@@ -443,7 +443,7 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer\n \t\treported = reportedStatus(lastAssistantMessage(sess.Harness, sess.Transcript))\n \t}\n \n-\tif totalTurns < 2 && reported == \"\" {\n+\tif totalTurns < 2 {\n \t\toutcome := OutcomeTrivial\n \t\tsummary := sess.Summary\n \t\tif err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {\n"
+    }
+   }
+  },
+  {
+   "name": "status read only after the job ends",
+   "scenario": "A one-prompt worker that reports it did not finish is reported with that outcome",
+   "step": "Then respect-worker-status-in-child-outcome: the parent has exactly one child_summary with outcome <status>",
+   "files": {
+    "runner/summarizer.go": {
+     "patch": "--- a/runner/summarizer.go\n+++ b/runner/summarizer.go\n@@ -439,7 +439,7 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer\n \tpointers := mergePointers(sess.Pointers, ExtractPointers(slice))\n \n \treported := \"\"\n-\tif isChild {\n+\tif childFinished {\n \t\treported = reportedStatus(lastAssistantMessage(sess.Harness, sess.Transcript))\n \t}\n \n"
+    }
+   }
+  },
+  {
+   "name": "failed checks override a reported partial",
+   "scenario": "A one-prompt worker that reports it did not finish is reported with that outcome",
+   "step": "Then respect-worker-status-in-child-outcome: the parent has exactly one child_summary with outcome <status>",
+   "files": {
+    "runner/summarizer.go": {
+     "patch": "--- a/runner/summarizer.go\n+++ b/runner/summarizer.go\n@@ -479,9 +479,6 @@\n \t\tturns = max(totalTurns, 2)\n \t}\n \toutcome := EvaluateOutcome(res.Outcome, turns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)\n-\tif reported != \"\" && !running {\n-\t\toutcome = reported\n-\t}\n \tsummary := strings.TrimSpace(res.Summary)\n \tif err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {\n \t\treturn Session{}, false, err\n"
+    }
+   }
+  },
+  {
+   "name": "status text anywhere in the transcript counts",
+   "scenario": "Only the status line of the final output decides",
+   "step": "Then respect-worker-status-in-child-outcome: each child has the outcome in the table",
+   "files": {
+    "runner/summarizer.go": {
+     "patch": "--- a/runner/summarizer.go\n+++ b/runner/summarizer.go\n@@ -440,7 +440,12 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer\n \n \treported := \"\"\n \tif isChild {\n-\t\treported = reportedStatus(lastAssistantMessage(sess.Harness, sess.Transcript))\n+\t\tdata, _, _ := ReadTranscriptFromOffset(sess.Transcript, 0)\n+\t\tfor _, status := range []string{OutcomeBlocked, OutcomePartial} {\n+\t\t\tif strings.Contains(data, \"status: \"+status) {\n+\t\t\t\treported = status\n+\t\t\t}\n+\t\t}\n \t}\n \n \tif totalTurns < 2 && reported == \"\" {\n"
+    }
+   }
+  }
+ ]
+}

@@ -423,7 +423,12 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 	}
 	pointers := mergePointers(sess.Pointers, ExtractPointers(slice))
 
-	if totalTurns < 2 {
+	reported := ""
+	if isChild {
+		reported = reportedUnfinishedOutcome(lastAssistantMessage(sess.Harness, sess.Transcript))
+	}
+
+	if totalTurns < 2 && reported == "" {
 		outcome := OutcomeTrivial
 		summary := sess.Summary
 		if err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {
@@ -454,7 +459,7 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 	if isChild {
 		running = !childFinished
 	}
-	outcome := EvaluateOutcome(res.Outcome, totalTurns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)
+	outcome := EvaluateOutcome(res.Outcome, reported, totalTurns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)
 	summary := strings.TrimSpace(res.Summary)
 	if err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {
 		return Session{}, false, err

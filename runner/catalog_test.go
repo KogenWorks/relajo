@@ -1048,6 +1048,80 @@ func summarizeChild(t *testing.T, store *runner.Store, trigger string) runner.Se
 	return got
 }
 
+func TestChildOutcomeFollowsReportedStatusOfFinalOutput(t *testing.T) {
+	const prompt = `{"type":"user","message":{"content":"rework the catalog"}}`
+	const followUp = `{"type":"user","message":{"content":"continue"}}`
+	answer := func(text string) string {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"type":"assistant","message":{"content":[{"type":"text","text":` + string(encoded) + `}]}}`
+	}
+	cases := []struct {
+		name      string
+		lines     []string
+		parent    string
+		jobChecks string
+		proposed  string
+		want      string
+		reports   int
+	}{
+		{name: "blocked after one prompt", lines: []string{prompt, answer("status: blocked\nsummary: no access")}, parent: "parent-1", proposed: runner.OutcomeAccomplished, want: runner.OutcomeBlocked, reports: 1},
+		{name: "indented partial after one prompt", lines: []string{prompt, answer("Report\n  status: partial  ")}, parent: "parent-1", proposed: runner.OutcomeAccomplished, want: runner.OutcomePartial, reports: 1},
+		{name: "partial with failed checks", lines: []string{prompt, followUp, answer("status: partial")}, parent: "parent-1", jobChecks: runner.JobCheckFail, proposed: runner.OutcomeFailed, want: runner.OutcomePartial, reports: 1},
+		{name: "blocked with passed checks", lines: []string{prompt, followUp, answer("status: blocked")}, parent: "parent-1", jobChecks: runner.JobCheckPass, proposed: runner.OutcomeAccomplished, want: runner.OutcomeBlocked, reports: 1},
+		{name: "mention inside a sentence", lines: []string{prompt, followUp, answer("the parser reads status: blocked")}, parent: "parent-1", jobChecks: runner.JobCheckPass, proposed: runner.OutcomeAccomplished, want: runner.OutcomeAccomplished, reports: 1},
+		{name: "earlier message only", lines: []string{prompt, answer("status: blocked"), followUp, answer("status: done")}, parent: "parent-1", jobChecks: runner.JobCheckPass, proposed: runner.OutcomeAccomplished, want: runner.OutcomeAccomplished, reports: 1},
+		{name: "done after one prompt", lines: []string{prompt, answer("status: done")}, parent: "parent-1", proposed: runner.OutcomeAccomplished, want: runner.OutcomeTrivial},
+		{name: "no parent after one prompt", lines: []string{prompt, answer("status: blocked")}, proposed: runner.OutcomeAccomplished, want: runner.OutcomeTrivial},
+		{name: "no parent", lines: []string{prompt, followUp, answer("status: blocked")}, jobChecks: runner.JobCheckPass, proposed: runner.OutcomeAccomplished, want: runner.OutcomeAccomplished},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			dir := t.TempDir()
+			transcript := filepath.Join(dir, "child.jsonl")
+			if err := os.WriteFile(transcript, []byte(strings.Join(tc.lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.AddCapability(ctx, "work", 1); err != nil {
+				t.Fatal(err)
+			}
+			job, err := store.AddJob(ctx, runner.AddJobParams{Capability: "work", Command: []string{"true"}, Cwd: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.jobChecks != "" {
+				if err := store.RecordJobChecks(ctx, job.ID, tc.jobChecks, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.UpdateRemoteJob(ctx, job.ID, runner.RemoteJobState{Status: runner.JobStatusFinished}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpsertSession(ctx, runner.Session{ID: "child-1", Harness: runner.HarnessClaude, ParentSessionID: tc.parent, JobID: job.ID, Transcript: transcript}); err != nil {
+				t.Fatal(err)
+			}
+			stub := &stubSummarizer{fn: func(runner.SummarizeRequest) (runner.SummarizeResult, error) {
+				return runner.SummarizeResult{Summary: "work", Outcome: tc.proposed}, nil
+			}}
+			got, _, err := runner.SummarizeSession(ctx, store, runner.Config{}, stub, "child-1", runner.SummarizeOptions{Trigger: "exit"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Outcome != tc.want {
+				t.Fatalf("outcome: got %q, want %q", got.Outcome, tc.want)
+			}
+			messages, err := store.TakeUndeliveredMessages(ctx, "parent-1")
+			if err != nil || len(messages) != tc.reports {
+				t.Fatalf("parent messages: got %d err=%v, want %d", len(messages), err, tc.reports)
+			}
+		})
+	}
+}
+
 func TestChildOfUnfinishedJobIsNotReported(t *testing.T) {
 	cases := []struct {
 		name  string

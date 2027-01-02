@@ -206,8 +206,22 @@ func HasCommitPointer(pointers []string) bool {
 	return false
 }
 
-func EvaluateOutcome(proposed string, userTurnCount int, kind string, running, checksPassed, checksFailed, hasArtifacts bool, pointers []string) string {
-	if userTurnCount < 2 {
+func reportedUnfinishedOutcome(finalOutput string) string {
+	for _, line := range strings.Split(finalOutput, "\n") {
+		value, isStatusLine := strings.CutPrefix(strings.TrimSpace(line), "status:")
+		if !isStatusLine {
+			continue
+		}
+		switch value = strings.TrimSpace(value); value {
+		case OutcomeBlocked, OutcomePartial:
+			return value
+		}
+	}
+	return ""
+}
+
+func EvaluateOutcome(proposed, reported string, userTurnCount int, kind string, running, checksPassed, checksFailed, hasArtifacts bool, pointers []string) string {
+	if userTurnCount < 2 && reported == "" {
 		return OutcomeTrivial
 	}
 	if running {
@@ -215,6 +229,9 @@ func EvaluateOutcome(proposed string, userTurnCount int, kind string, running, c
 			return OutcomeLoopActive
 		}
 		return OutcomeRunning
+	}
+	if reported != "" {
+		return reported
 	}
 	if checksFailed {
 		if proposed == OutcomeBlocked {
