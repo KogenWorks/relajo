@@ -31,19 +31,10 @@ func (s *Server) ProcessMessageWakes(ctx context.Context, wg *sync.WaitGroup) er
 			continue
 		}
 		s.setWaking(sess.ID, true)
-		run := func() {
+		runDetachedWhenTracked(wg, func() {
 			defer s.setWaking(sess.ID, false)
 			s.wakeForMessage(ctx, waker, sess, msg)
-		}
-		if wg == nil {
-			run()
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			run()
-		}()
+		})
 	}
 	return nil
 }

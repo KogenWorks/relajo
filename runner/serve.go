@@ -379,7 +379,7 @@ func (s *Server) schedule(ctx context.Context, wg *sync.WaitGroup) error {
 	if err := s.dispatchQueuedJobs(ctx, wg, ""); err != nil {
 		return err
 	}
-	if err := s.ProcessWakes(ctx); err != nil {
+	if err := s.processWakes(ctx, wg); err != nil {
 		return err
 	}
 	if now := s.Store.nowTime(); now.Sub(s.lastMessageWake) >= messageWakeInterval {
@@ -388,7 +388,7 @@ func (s *Server) schedule(ctx context.Context, wg *sync.WaitGroup) error {
 			return err
 		}
 	}
-	if err := s.ProcessIdlePings(ctx); err != nil {
+	if err := s.processIdlePings(ctx, wg); err != nil {
 		return err
 	}
 	return s.CheckRunningWorkers(ctx)
@@ -895,7 +895,42 @@ func (s *Server) updateRemoteJob(ctx context.Context, job Job, state RemoteJobSt
 	}
 }
 
+func runDetachedWhenTracked(wg *sync.WaitGroup, run func()) {
+	if wg == nil {
+		run()
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		run()
+	}()
+}
+
+func (s *Server) notifyParent(ctx context.Context, wg *sync.WaitGroup, hc HarnessCommand) {
+	runner := s.wakeRunner()
+	runDetachedWhenTracked(wg, func() { _ = runner.RunResume(ctx, hc) })
+}
+
+func (s *Server) reportChildrenUnlessReporting(ctx context.Context, wg *sync.WaitGroup, jobID string, now time.Time) {
+	key := "child report " + jobID
+	if s.isWaking(key) {
+		return
+	}
+	s.setWaking(key, true)
+	runDetachedWhenTracked(wg, func() {
+		defer s.setWaking(key, false)
+		if err := s.reportFinishedChildren(ctx, jobID, now); err != nil {
+			s.logf("job %s: report child sessions: %v", jobID, err)
+		}
+	})
+}
+
 func (s *Server) ProcessWakes(ctx context.Context) error {
+	return s.processWakes(ctx, nil)
+}
+
+func (s *Server) processWakes(ctx context.Context, wg *sync.WaitGroup) error {
 	jobs, err := s.Store.JobsNeedingWake(ctx)
 	if err != nil {
 		return err
@@ -903,9 +938,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 	now := s.Store.nowTime()
 	for _, j := range jobs {
 		if j.Host == "" {
-			if err := s.reportFinishedChildren(ctx, j.ID, now); err != nil {
-				s.logf("job %s: report child sessions: %v", j.ID, err)
-			}
+			s.reportChildrenUnlessReporting(ctx, wg, j.ID, now)
 		}
 		sess, err := s.Store.GetSession(ctx, j.ParentSessionID)
 		if err != nil {
@@ -950,7 +983,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 				Reason:    "fresh_start",
 				CreatedAt: now.Unix(),
 			})
-			_ = s.wakeRunner().RunResume(ctx, hc)
+			s.notifyParent(ctx, wg, hc)
 			continue
 		}
 		msg := fmt.Sprintf("Job %s %s (exit %d)", j.ID, j.Status, exitCode)
@@ -974,7 +1007,7 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 			CreatedAt: now.Unix(),
 		})
 		_ = s.Store.IncrementSessionWakeup(ctx, sess.ID)
-		_ = s.wakeRunner().RunResume(ctx, hc)
+		s.notifyParent(ctx, wg, hc)
 	}
 	return nil
 }
@@ -1038,6 +1071,10 @@ func (s *Server) recordWakeFailure(ctx context.Context, namespace string, sess S
 }
 
 func (s *Server) ProcessIdlePings(ctx context.Context) error {
+	return s.processIdlePings(ctx, nil)
+}
+
+func (s *Server) processIdlePings(ctx context.Context, wg *sync.WaitGroup) error {
 	warmAfter := s.Config.WarmAfterMinutes
 	if warmAfter <= 0 {
 		warmAfter = DefaultWarmAfterMinutes
@@ -1094,7 +1131,7 @@ func (s *Server) ProcessIdlePings(ctx context.Context) error {
 		}
 		_ = s.Store.RecordMessage(ctx, sess.Namespace, sess.ID, "", "ping", msg)
 		_ = s.Store.IncrementSessionWakeup(ctx, sess.ID)
-		_ = s.wakeRunner().RunResume(ctx, hc)
+		s.notifyParent(ctx, wg, hc)
 	}
 	return nil
 }

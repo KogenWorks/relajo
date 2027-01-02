@@ -97,6 +97,11 @@ Feature: Worker run lifecycle
     When the service runs with a queued local job
     Then the job is dispatched without waiting for them
 
+  Scenario: A parent that does not answer does not hold up dispatch
+    Given a parent notification that is still waiting on a busy parent session
+    When a running job times out with another job queued behind it
+    Then the queued job is dispatched at the following poll
+
   Scenario: A meter that cannot reach the network is retried less often
     Given a meter command that fails because the network is unreachable
     When the service polls the meters
