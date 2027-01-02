@@ -1013,3 +1013,130 @@ func TestSearchSessionsMatchesPointerValues(t *testing.T) {
 		})
 	}
 }
+
+func addChildSession(t *testing.T, store *runner.Store, jobID string) runner.Session {
+	t.Helper()
+	transcript := filepath.Join(t.TempDir(), "child.jsonl")
+	lines := strings.Join([]string{
+		`{"type":"user","message":{"content":"rework the catalog"}}`,
+		`{"type":"user","message":{"content":"continue"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"made commit 1a2b3c4d5e"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	child := runner.Session{
+		ID:              "child-1",
+		Harness:         runner.HarnessClaude,
+		ParentSessionID: "parent-1",
+		JobID:           jobID,
+		Transcript:      transcript,
+		RuntimeState:    runner.RuntimeIdle,
+	}
+	if err := store.UpsertSession(context.Background(), child); err != nil {
+		t.Fatal(err)
+	}
+	return child
+}
+
+func summarizeChild(t *testing.T, store *runner.Store, trigger string) runner.Session {
+	t.Helper()
+	got, _, err := runner.SummarizeSession(context.Background(), store, runner.Config{}, runner.LocalSummarizer{}, "child-1", runner.SummarizeOptions{Trigger: trigger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestChildOfUnfinishedJobIsNotReported(t *testing.T) {
+	cases := []struct {
+		name  string
+		host  string
+		start func(ctx context.Context, store *runner.Store, jobID string) error
+	}{
+		{name: "queued", start: func(context.Context, *runner.Store, string) error { return nil }},
+		{name: "running", start: func(ctx context.Context, store *runner.Store, _ string) error {
+			_, err := store.ClaimNextJob(ctx, time.Minute)
+			return err
+		}},
+		{name: "unreachable", host: "elsewhere", start: func(ctx context.Context, store *runner.Store, jobID string) error {
+			return store.UpdateRemoteJob(ctx, jobID, runner.RemoteJobState{Status: runner.JobStatusUnreachable})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := openTestStore(t)
+			if err := store.AddCapability(ctx, "work", 1); err != nil {
+				t.Fatal(err)
+			}
+			job, err := store.AddJob(ctx, runner.AddJobParams{Capability: "work", Command: []string{"true"}, Cwd: t.TempDir(), Host: tc.host})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.start(ctx, store, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			addChildSession(t, store, job.ID)
+			if err := store.MarkSessionExited(ctx, "child-1"); err != nil {
+				t.Fatal(err)
+			}
+			for _, trigger := range []string{"manual", "exit", "manual"} {
+				if got := summarizeChild(t, store, trigger); got.Outcome != runner.OutcomeRunning {
+					t.Fatalf("outcome: got %q, want %q", got.Outcome, runner.OutcomeRunning)
+				}
+			}
+			messages, err := store.TakeUndeliveredMessages(ctx, "parent-1")
+			if err != nil || len(messages) != 0 {
+				t.Fatalf("parent messages: got %d err=%v, want 0", len(messages), err)
+			}
+		})
+	}
+}
+
+func TestChildWithoutJobIsReportedOnlyAfterExit(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	addChildSession(t, store, "")
+	for _, trigger := range []string{"manual", "exit"} {
+		if got := summarizeChild(t, store, trigger); got.Outcome != runner.OutcomeRunning {
+			t.Fatalf("outcome before exit: got %q, want %q", got.Outcome, runner.OutcomeRunning)
+		}
+	}
+	messages, err := store.TakeUndeliveredMessages(ctx, "parent-1")
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("parent messages before exit: got %d err=%v, want 0", len(messages), err)
+	}
+
+	if err := store.MarkSessionExited(ctx, "child-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{"exit", "manual"} {
+		if got := summarizeChild(t, store, trigger); got.Outcome != runner.OutcomeAccomplished {
+			t.Fatalf("outcome after exit: got %q, want %q", got.Outcome, runner.OutcomeAccomplished)
+		}
+	}
+	messages, err = store.TakeUndeliveredMessages(ctx, "parent-1")
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("parent messages after exit: got %d err=%v, want 1", len(messages), err)
+	}
+}
+
+func TestUnfinishedLoopChildRecordsLoopActive(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	child := addChildSession(t, store, "")
+	child.Kind = runner.KindLoop
+	if err := store.UpsertSession(ctx, child); err != nil {
+		t.Fatal(err)
+	}
+	for _, trigger := range []string{"manual", "exit"} {
+		if got := summarizeChild(t, store, trigger); got.Outcome != runner.OutcomeLoopActive {
+			t.Fatalf("outcome of unfinished loop child: got %q, want %q", got.Outcome, runner.OutcomeLoopActive)
+		}
+	}
+	messages, err := store.TakeUndeliveredMessages(ctx, "parent-1")
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("parent messages for unfinished loop child: got %d err=%v, want 0", len(messages), err)
+	}
+}

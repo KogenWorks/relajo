@@ -539,11 +539,27 @@ func (s *Store) UpdateSessionSummary(ctx context.Context, id, summary, outcome s
 	return s.syncSessionFTS(ctx, id)
 }
 
-func (s *Store) MarkSessionSummaryNotified(ctx context.Context, id string, at int64) error {
+func (s *Store) ClaimSessionSummaryNotice(ctx context.Context, id string, at int64) (bool, error) {
 	now := s.nowUnix()
+	var claimed bool
+	err := s.withSQLiteRetry(ctx, func() error {
+		res, err := s.DB.ExecContext(ctx, `
+			UPDATE sessions SET summary_notified_at = ?, updated_at = ?
+			WHERE id = ? AND summary_notified_at = 0`, at, now, id)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		claimed = rows > 0
+		return err
+	})
+	return claimed, err
+}
+
+func (s *Store) releaseSessionSummaryNotice(ctx context.Context, id string) error {
 	_, err := s.DB.ExecContext(ctx, `
-		UPDATE sessions SET summary_notified_at = ?, updated_at = ?
-		WHERE id = ?`, at, now, id)
+		UPDATE sessions SET summary_notified_at = 0, updated_at = ?
+		WHERE id = ?`, s.nowUnix(), id)
 	return err
 }
 
@@ -703,13 +719,14 @@ func EnqueueAndDeliverChildDigest(ctx context.Context, store *Store, cfg Config,
 	if child.ParentSessionID == "" {
 		return Message{}, false, nil
 	}
+	claimed, err := store.ClaimSessionSummaryNotice(ctx, child.ID, now.Unix())
+	if err != nil || !claimed {
+		return Message{}, false, err
+	}
 	digest := FormatChildSummaryDigest(child)
 	msg, err := store.SendMessage(ctx, child.Namespace, child.ID, child.ParentSessionID, child.JobID, "child_summary", digest)
 	if err != nil {
-		return Message{}, false, err
-	}
-	if err := store.MarkSessionSummaryNotified(ctx, child.ID, now.Unix()); err != nil {
-		return msg, false, err
+		return Message{}, false, errors.Join(err, store.releaseSessionSummaryNotice(ctx, child.ID))
 	}
 	parent, err := store.GetSession(ctx, child.ParentSessionID)
 	if err != nil {

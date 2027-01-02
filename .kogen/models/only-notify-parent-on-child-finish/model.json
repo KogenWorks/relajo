@@ -1,0 +1,10 @@
+{
+  "None": false,
+  "Path": ".kogen/models/only-notify-parent-on-child-finish/model.qnt",
+  "Invariants": [
+    "safety"
+  ],
+  "Seed": "1",
+  "Samples": "500",
+  "Steps": "30"
+}

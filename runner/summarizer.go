@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,6 +162,14 @@ func ReadTranscriptFromOffset(path string, offset int64) (string, int64, error) 
 		return "", offset, err
 	}
 	return string(data), offset + int64(len(data)), nil
+}
+
+func transcriptSize(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
 }
 
 func ShouldSummarizeIncremental(sess Session, cfg Config, trigger string, fileSize int64, now time.Time) bool {
@@ -356,14 +365,21 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 	checksPassed := false
 	checksFailed := false
 	hasArtifacts := opts.HasArtifacts
+	isChild := sess.ParentSessionID != ""
+	childFinished := isChild && SessionProcessExited(sess)
 	if sess.JobID != "" {
-		if job, jobErr := store.GetJob(ctx, sess.JobID); jobErr == nil {
+		job, jobErr := store.GetJob(ctx, sess.JobID)
+		switch {
+		case jobErr == nil:
+			childFinished = isChild && (job.Status == JobStatusFinished || job.Status == JobStatusFailed)
 			switch job.CheckStatus {
 			case JobCheckPass:
 				checksPassed = true
 			case JobCheckFail:
 				checksFailed = true
 			}
+		case !errors.Is(jobErr, sql.ErrNoRows):
+			return Session{}, false, jobErr
 		}
 		if !hasArtifacts && opts.DBPath != "" {
 			if arts, artErr := ListJobArtifacts(opts.DBPath, sess.JobID); artErr == nil && len(arts) > 0 {
@@ -372,13 +388,9 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 		}
 	}
 
-	fileSize := int64(0)
-	if sess.Transcript != "" {
-		if info, statErr := os.Stat(sess.Transcript); statErr == nil {
-			fileSize = info.Size()
-		}
-	}
-	if opts.Trigger != "" && opts.Trigger != "manual" && !opts.Force {
+	reportDue := childFinished && sess.SummaryNotifiedAt == 0
+	fileSize := transcriptSize(sess.Transcript)
+	if opts.Trigger != "" && opts.Trigger != "manual" && !opts.Force && !reportDue {
 		if !(sess.Kind == KindWorker && opts.Trigger == "exit") {
 			if !ShouldSummarizeIncremental(sess, cfg, opts.Trigger, fileSize, opts.Now) {
 				return sess, false, nil
@@ -397,7 +409,7 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 		}
 	}
 
-	if slice == "" && !opts.Force && sess.Summary != "" {
+	if slice == "" && !opts.Force && !reportDue && sess.Summary != "" {
 		return sess, false, nil
 	}
 
@@ -439,6 +451,9 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 	}
 	pointers = mergePointers(pointers, res.Pointers)
 	running := !sess.ExitedAt.Valid && EffectiveRuntimeState(sess) == RuntimeBusy
+	if isChild {
+		running = !childFinished
+	}
 	outcome := EvaluateOutcome(res.Outcome, totalTurns, sess.Kind, running, checksPassed, checksFailed, hasArtifacts, pointers)
 	summary := strings.TrimSpace(res.Summary)
 	if err := store.UpdateSessionSummary(ctx, sess.ID, summary, outcome, pointers, newOffset, totalTurns, opts.Now.Unix()); err != nil {
@@ -448,7 +463,7 @@ func SummarizeSession(ctx context.Context, store *Store, cfg Config, summarizer 
 	if err != nil {
 		return Session{}, false, err
 	}
-	if !opts.SkipParentInbox && updated.ParentSessionID != "" {
+	if !opts.SkipParentInbox && childFinished && updated.Outcome != OutcomeTrivial {
 		_, _, _ = EnqueueAndDeliverChildDigest(ctx, store, cfg, opts.WakeRunner, updated, opts.Now)
 	}
 	return updated, true, nil

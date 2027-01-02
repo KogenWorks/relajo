@@ -898,6 +898,11 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 	}
 	now := s.Store.nowTime()
 	for _, j := range jobs {
+		if j.Host == "" {
+			if err := s.reportFinishedChildren(ctx, j.ID, now); err != nil {
+				s.logf("job %s: report child sessions: %v", j.ID, err)
+			}
+		}
 		sess, err := s.Store.GetSession(ctx, j.ParentSessionID)
 		if err != nil {
 			continue
@@ -968,6 +973,27 @@ func (s *Server) ProcessWakes(ctx context.Context) error {
 		_ = s.wakeRunner().RunResume(ctx, hc)
 	}
 	return nil
+}
+
+func (s *Server) reportFinishedChildren(ctx context.Context, jobID string, now time.Time) error {
+	children, err := s.Store.listUnreportedChildSessions(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, child := range children {
+		if child.Outcome == OutcomeTrivial && transcriptSize(child.Transcript) <= child.SummaryOffset {
+			continue
+		}
+		_, _, err := SummarizeSession(ctx, s.Store, s.Config, nil, child.ID, SummarizeOptions{
+			DBPath:     s.Store.Path,
+			Trigger:    "exit",
+			Now:        now,
+			WakeRunner: s.wakeRunner(),
+		})
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
 func (s *Server) freshStartCommand(ctx context.Context, sess Session, prompt string, now time.Time) (HarnessCommand, error) {

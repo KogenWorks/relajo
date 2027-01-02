@@ -2082,6 +2082,13 @@ func (s *Store) ListActiveChildSessions(ctx context.Context, activeSince time.Ti
 	)
 }
 
+func (s *Store) listUnreportedChildSessions(ctx context.Context, jobID string) ([]Session, error) {
+	return s.querySessions(ctx, `
+		SELECT `+sessionColumns+` FROM sessions
+		WHERE job_id = ? AND parent_session_id != '' AND summary_notified_at = 0
+		ORDER BY created_at ASC, rowid ASC`, jobID)
+}
+
 func (s *Store) querySessions(ctx context.Context, query string, args ...any) ([]Session, error) {
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
