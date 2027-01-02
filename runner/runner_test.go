@@ -71,7 +71,7 @@ func TestStoreHasSevenTablesAndWAL(t *testing.T) {
 	if busy != 5000 {
 		t.Fatalf("busy_timeout = %d, want 5000", busy)
 	}
-	wantTables := []string{"capabilities", "catalog_sync", "commitments", "conversation_roots", "dispatch_refusals", "events", "guard_overrides", "handoffs", "host_snapshots", "hosts", "jobs", "messages", "meters", "promises", "session_aliases", "session_hosts", "sessions", "sessions_fts", "sessions_fts_config", "sessions_fts_content", "sessions_fts_data", "sessions_fts_docsize", "sessions_fts_idx", "transcript_scans", "usage_errors", "usage_readings"}
+	wantTables := []string{"alias_launches", "capabilities", "catalog_sync", "commitments", "conversation_roots", "dispatch_refusals", "events", "guard_overrides", "handoffs", "host_snapshots", "hosts", "jobs", "messages", "meters", "promises", "session_aliases", "session_hosts", "sessions", "sessions_fts", "sessions_fts_config", "sessions_fts_content", "sessions_fts_data", "sessions_fts_docsize", "sessions_fts_idx", "transcript_scans", "usage_errors", "usage_readings"}
 	rows, err := store.DB.Query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
 	if err != nil {
 		t.Fatalf("sqlite_master query error = %v", err)

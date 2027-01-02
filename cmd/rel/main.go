@@ -2088,6 +2088,11 @@ func hookCmd(opts *appOpts) *cobra.Command {
 				}
 				classify(store)
 				_ = runner.RecordHookSessionActivity(cmd.Context(), store, in, envSession, true, false)
+				if in.CamelCase {
+					if err := store.BindLaunchAlias(cmd.Context(), os.Getenv(runner.LaunchAliasEnvKey), in.SessionID); err != nil {
+						return opts.fail("hook", err.Error())
+					}
+				}
 				var out []byte
 				if in.CamelCase {
 					out, err = runner.HandleCamelPreInvocation(cmd.Context(), store, cfg, nil, in, envSession)

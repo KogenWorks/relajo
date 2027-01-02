@@ -68,3 +68,39 @@ func TestRootHelpQuickstartShowsSessionsOpen(t *testing.T) {
 		t.Fatalf("help: got %q, want a quickstart showing rel sessions open claude", out.String())
 	}
 }
+
+func TestSessionsOpenAgyAliasBindsOnFirstPreInvocationHook(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dbPath := filepath.Join(t.TempDir(), "relajo.db")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--db", dbPath, "sessions", "open", "agy", "--alias", "outreach", "--print"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit: got %d, want 0; out=%q err=%q", code, out.String(), errOut.String())
+	}
+	_, rest, found := strings.Cut(out.String(), "RELAJO_ALIAS_LAUNCH=")
+	if !found {
+		t.Fatalf("preview: got %q, want a launch marker", out.String())
+	}
+	marker, _, _ := strings.Cut(rest, " ")
+	t.Setenv("RELAJO_ALIAS_LAUNCH", strings.Trim(marker, "'"))
+	t.Setenv("RELAJO_SESSION", "")
+	code, stdout, stderr := runWithStdin(t, `{"conversationId":"conv-one"}`, []string{"--db", dbPath, "hook", "run", "pre-invocation"})
+	if code != 0 {
+		t.Fatalf("hook exit: got %d, want 0; out=%q err=%q", code, stdout, stderr)
+	}
+	out.Reset()
+	if code := run([]string{"--db", dbPath, "sessions", "alias", "list"}, &out, &errOut); code != 0 {
+		t.Fatalf("list exit: got %d, want 0; out=%q err=%q", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "outreach") || !strings.Contains(out.String(), "session=conv-one ") {
+		t.Fatalf("aliases: got %q, want outreach on conv-one", out.String())
+	}
+}
+
+func TestSessionsOpenCodexRefusesAlias(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var out, errOut bytes.Buffer
+	args := []string{"--db", filepath.Join(t.TempDir(), "relajo.db"), "sessions", "open", "codex", "--alias", "outreach", "--print"}
+	if code := run(args, &out, &errOut); code != 1 {
+		t.Fatalf("exit: got %d, want 1; out=%q err=%q", code, out.String(), errOut.String())
+	}
+}

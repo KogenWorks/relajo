@@ -14,6 +14,7 @@ type InteractiveLaunch struct {
 	Effort  string
 	RelBin  string
 	DBPath  string
+	Alias   string
 
 	AllowBypass bool
 }
@@ -59,6 +60,9 @@ func BuildInteractiveCommand(launch InteractiveLaunch) (HarnessCommand, error) {
 		}
 		if launch.AllowBypass {
 			hc.Args = append(hc.Args, agySkipPermissionsFlag)
+		}
+		if launch.Alias != "" {
+			hc.Env = append(hc.Env, launchAliasEnv(launch.Alias))
 		}
 	}
 	return hc, nil

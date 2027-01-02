@@ -40,7 +40,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 9
+	schemaVersion = 10
 )
 
 type CheckResult struct {
@@ -514,6 +514,9 @@ func applySchema(tx *sql.Tx) error {
 			session_id TEXT NOT NULL,
 			updated_at INTEGER NOT NULL,
 			cleared INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS alias_launches (
+			launch_id TEXT PRIMARY KEY
 		)`,
 		`CREATE TABLE IF NOT EXISTS session_hosts (
 			session_id TEXT PRIMARY KEY,

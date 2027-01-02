@@ -21,7 +21,6 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 	var launch runner.InteractiveLaunch
 	var cwd string
 	var printOnly bool
-	var alias string
 	cmd := &cobra.Command{
 		Use:   "open <claude|codex|agy> [--mode <orchestrator|direct>]",
 		Short: "Open an interactive terminal session as an orchestrator or for direct work",
@@ -46,11 +45,11 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 			if err != nil {
 				return opts.fail(launch.Harness, err.Error())
 			}
-			if alias != "" {
-				if err := runner.ValidateAliasName(alias); err != nil {
+			if launch.Alias != "" {
+				if err := runner.ValidateAliasName(launch.Alias); err != nil {
 					return opts.fail(launch.Harness, err.Error())
 				}
-				if hc.Session == "" {
+				if launch.Harness == runner.HarnessCodex {
 					return opts.fail(launch.Harness, fmt.Sprintf("--alias needs a session id at launch, which %s does not have; use rel sessions alias set once it runs", launch.Harness))
 				}
 			}
@@ -61,12 +60,12 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 				_, err = fmt.Fprintln(opts.out, hc.Format())
 				return err
 			}
-			if alias != "" {
-				if err := opts.nameOpenedSession(command.Context(), hc, cwd, alias); err != nil {
+			if launch.Alias != "" && launch.Harness == runner.HarnessClaude {
+				if err := opts.nameOpenedSession(command.Context(), hc, cwd, launch.Alias); err != nil {
 					return opts.fail(launch.Harness, err.Error())
 				}
 			}
-			if err := writeTerminalTitle(opts.out, alias, hc.Session, launch.Harness); err != nil {
+			if err := writeTerminalTitle(opts.out, launch.Alias, hc.Session, launch.Harness); err != nil {
 				return opts.fail(launch.Harness, err.Error())
 			}
 			if err := replaceProcess(hc, cwd); err != nil {
@@ -80,7 +79,7 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 	cmd.Flags().StringVar(&launch.Effort, "effort", "", "reasoning effort (low, medium, high)")
 	cmd.Flags().StringVar(&cwd, "cwd", "", "workspace folder (default: the current directory)")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
-	cmd.Flags().StringVar(&alias, "alias", "", "name the session with this alias (claude only); a name in use moves to it")
+	cmd.Flags().StringVar(&launch.Alias, "alias", "", "name the session with this alias (claude, or agy with rel hooks, which binds it once the session starts); a name in use moves to it")
 	return cmd
 }
 
@@ -138,7 +137,7 @@ func replaceProcess(hc runner.HarnessCommand, cwd string) error {
 	}
 	inherited := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
-		return slices.Contains([]string{"RELAJO_ROLE", "RELAJO_SESSION", runner.JobEnvKey}, name)
+		return slices.Contains([]string{"RELAJO_ROLE", "RELAJO_SESSION", runner.JobEnvKey, runner.LaunchAliasEnvKey}, name)
 	})
 	return syscall.Exec(program, hc.Args, append(inherited, hc.Env...))
 }
