@@ -1027,7 +1027,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 		},
 	}
 
-	var message, resumeModel, resumeEffort string
+	var message, resumeModel, resumeEffort, resumeMode string
 	var printOnly, resumeForce bool
 	resumeCmd := &cobra.Command{
 		Use:   "resume <session>",
@@ -1061,6 +1061,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			hc, err := runner.BuildResumeCommand(cfg, sess, message, resumeEffort)
 			if err != nil {
 				return opts.fail(sessID, err.Error())
+			}
+			if message == "" && sess.Kind != runner.KindWorker {
+				if hc, err = runner.ResumeInMode(hc, sess.Harness, resumeMode); err != nil {
+					return opts.fail(sessID, err.Error())
+				}
 			}
 			var alias string
 			if slices.Contains(aliases, args[0]) {
@@ -1114,6 +1119,8 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 		},
 	}
 	resumeCmd.Flags().StringVar(&message, "message", "", "next prompt")
+	resumeCmd.Flags().StringVar(&resumeMode, "mode", runner.RoleOrchestrator, "orchestrator (delegate through relajo_spawn) or direct (no tool is blocked), for an interactive resume")
+	resumeCmd.MarkFlagsMutuallyExclusive("mode", "message")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
 	resumeCmd.Flags().BoolVar(&resumeForce, "force", false, "resume even if the session prompt cache expired")
 	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model, else the harness CLI default)")

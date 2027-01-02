@@ -56,6 +56,16 @@ Feature: Guardrail events
     Then the call is denied with a pointer to "relajo_spawn" and "relajo_wait"
     And a "guard_denial" event is recorded
 
+  Scenario: An interactive session cannot use native subagent tools by default
+    Given an interactive session started by a human without a configured role
+    When it calls a native subagent tool
+    Then the call is denied with a pointer to "relajo_spawn" and "relajo_wait"
+
+  Scenario: A resumed interactive session is an orchestrator by default
+    Given an interactive session in the catalog
+    When it is resumed without a mode
+    Then it runs in orchestrator mode
+
   Scenario Outline: An orchestrator cannot bypass spawn and wait in the shell
     Given a session opened in orchestrator mode
     When it runs "<command>"

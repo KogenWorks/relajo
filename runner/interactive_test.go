@@ -21,7 +21,7 @@ func TestHandlePreToolUseByLaunchMode(t *testing.T) {
 		{"orchestrator codex spawn", "orchestrator", "spawn_agent", "", true},
 		{"orchestrator task list", "orchestrator", "TaskList", "", false},
 		{"orchestrator untagged shell", "orchestrator", "Bash", "make deploy", true},
-		{"coordinator Agent", "coordinator", "Agent", "", false},
+		{"coordinator Agent", "coordinator", "Agent", "", true},
 		{"worker Agent", "worker", "Agent", "", false},
 		{"direct Agent", "direct", "Agent", "", false},
 		{"direct destructive shell", "direct", "Bash", "git reset --hard", false},

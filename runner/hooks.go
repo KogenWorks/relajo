@@ -32,6 +32,7 @@ const (
 	peerReplyHint        = "Reply to a peer with relajo_message, not a native send tool."
 	agySubagentTool      = "invoke_subagent"
 	agyShellTool         = "run_command"
+	claudeSubagentTools  = "Agent|Task"
 	relajoRedirect       = "use " + toolSpawn + " to delegate and " + toolWait + " to wait"
 )
 
@@ -152,7 +153,7 @@ func InstallClaudeHooks(projectDir, relBin, dbPath string) error {
 
 func claudeHookSpecs() []hookSpec {
 	return []hookSpec{
-		{"PreToolUse", "Bash|" + claudeSendTool, HookPreToolUse},
+		{"PreToolUse", "Bash|" + claudeSendTool + "|" + claudeSubagentTools, HookPreToolUse},
 		{"PostToolUse", "*", HookPostToolUse},
 		{"PreCompact", "", HookPreCompact},
 		{"SessionStart", "compact", HookPostCompact},
@@ -429,10 +430,11 @@ func HandlePreToolUseWithStore(ctx context.Context, store *Store, in HookInput, 
 }
 
 func preToolUseRefusal(ctx context.Context, store *Store, in HookInput, role, namespace string) (string, error) {
-	deniedSubagent := role == RoleOrchestrator && isNativeSubagentTool(in.ToolName)
+	coordinates := role == RoleCoordinator || role == RoleOrchestrator
+	deniedSubagent := coordinates && isNativeSubagentTool(in.ToolName)
 	shellCall := in.ToolName == "" || in.ToolName == "Bash"
 	cmd, _ := in.ToolInput["command"].(string)
-	if role == RoleOrchestrator && in.CamelCase && in.ToolName == agyShellTool {
+	if coordinates && in.CamelCase && in.ToolName == agyShellTool {
 		shellCall = true
 		cmd, _ = in.ToolInput["CommandLine"].(string)
 	}
@@ -480,11 +482,10 @@ func preToolUseRefusal(ctx context.Context, store *Store, in HookInput, role, na
 		return refusal, nil
 	}
 	if deniedSubagent {
-		reason := fmt.Sprintf("refused: native subagent tool %s is not allowed in orchestrator mode; %s", in.ToolName, relajoRedirect)
+		reason := fmt.Sprintf("refused: native subagent tool %s is not allowed in an interactive session outside direct mode; %s", in.ToolName, relajoRedirect)
 		logGuardEvent(EventGuardDenial, GuardRuleSpawnAgentDirect, reason, map[string]any{"tool_name": in.ToolName})
 		return reason, nil
 	}
-	coordinates := role == RoleCoordinator || role == RoleOrchestrator
 	rule, reason, destructive := CommandIsDestructiveRepo(cmd)
 	if !destructive && coordinates {
 		if hardRule, hardReason, blocked := coordinatorHardBlock(cmd); blocked {

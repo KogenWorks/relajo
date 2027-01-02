@@ -41,9 +41,9 @@ func TestSessionResumePrintTargetsOwningHost(t *testing.T) {
 		cwd  string
 		want string
 	}{
-		{name: "remote", host: "studio", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'agy --conversation remote'"'"''`},
-		{name: "remote-cwd", host: "studio", cwd: "/srv/app", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'cd /srv/app && agy --conversation remote-cwd'"'"''`},
-		{name: "local", host: localHost, cwd: "/srv/app", want: "agy --conversation local"},
+		{name: "remote", host: "studio", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'env RELAJO_ROLE=orchestrator agy --conversation remote'"'"''`},
+		{name: "remote-cwd", host: "studio", cwd: "/srv/app", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'cd /srv/app && env RELAJO_ROLE=orchestrator agy --conversation remote-cwd'"'"''`},
+		{name: "local", host: localHost, cwd: "/srv/app", want: "RELAJO_ROLE=orchestrator agy --conversation local"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

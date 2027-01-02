@@ -16,8 +16,8 @@ func TestSessionResumeRunsHarnessWithBypassEnvironment(t *testing.T) {
 		config string
 		want   string
 	}{
-		{"allowed", "allow_bypass = true\n", "1 --permission-mode bypassPermissions --resume s1"},
-		{"refused", "allow_bypass = false\n", "unset --resume s1"},
+		{"allowed", "allow_bypass = true\n", "1 --permission-mode bypassPermissions --resume s1 --disallowedTools Agent"},
+		{"refused", "allow_bypass = false\n", "unset --resume s1 --disallowedTools Agent"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

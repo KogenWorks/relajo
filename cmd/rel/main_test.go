@@ -85,9 +85,9 @@ func TestCLISessionResumeAndStartRefusals(t *testing.T) {
 		id      string
 		want    string
 	}{
-		{"claude", "c-1", "claude --resume c-1"},
-		{"codex", "x-1", "codex resume x-1"},
-		{"agy", "a-1", "agy --conversation a-1"},
+		{"claude", "c-1", "RELAJO_ROLE=orchestrator claude --resume c-1 --disallowedTools Agent"},
+		{"codex", "x-1", "RELAJO_ROLE=orchestrator codex resume x-1 -c features.multi_agent=false"},
+		{"agy", "a-1", "RELAJO_ROLE=orchestrator agy --conversation a-1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.harness, func(t *testing.T) {

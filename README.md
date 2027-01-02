@@ -43,7 +43,7 @@ rel sessions open codex --mode direct --print
 - `orchestrator`: the session delegates through `relajo_spawn`. Native subagents are disabled for Claude Code and Codex (`agy` has no such switch, so `rel` warns), the pre-tool hook denies native subagent tool calls, and the coordinator shell rules apply, including the refusal of direct worker CLI launches and shell sleep polling loops; each refusal points to `relajo_spawn` and `relajo_wait`. `agy` uses the hooks that `rel init` or `rel hook install agy` installs, so run one of them again after upgrading `rel`.
 - `direct`: edits, shell commands and native tools are not blocked, except a native send to a Relajo peer (see below).
 
-For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. Running `claude`, `codex` or `agy` yourself works as before.
+For Claude Code the hooks are passed to that session only, so no settings file is changed and sessions, usage and messages are tracked. A `claude` or `agy` you start yourself, with the hooks that `rel hook install` installs, also has native subagent tool calls and direct agent launches in the shell refused unless `RELAJO_ROLE=direct` is set. `rel sessions resume` resumes an interactive session in `orchestrator` mode unless you pass `--mode direct`.
 
 When `rel sessions open` or `rel sessions resume` starts an interactive session on a terminal, it first sets the tab title to `<alias-or-short-id> · <harness> (<host>)`. A new `codex` or `agy` session has no id yet, so its label is `new`. `--print`, `--message` and output that is not a terminal get no title.
 
