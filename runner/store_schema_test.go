@@ -100,3 +100,40 @@ func TestOpenStoreDropsLeftoverSessionsStatsCoveringIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenStoreUpgradesPreviousVersionWithItsSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rel.db")
+	first, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore: got %v, want nil", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO sessions (id, harness, created_at, updated_at) VALUES ('kept', 'claude', 1, 1)`,
+		`DROP INDEX idx_sessions_updated_at`,
+		`PRAGMA user_version = 7`,
+	} {
+		if _, err := first.DB.Exec(stmt); err != nil {
+			t.Fatalf("%s: got %v, want nil", stmt, err)
+		}
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: got %v, want nil", err)
+	}
+
+	second, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore again: got %v, want nil", err)
+	}
+	t.Cleanup(func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("Close: got %v, want nil", err)
+		}
+	})
+	var indexes, sessions int
+	if err := second.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_sessions_updated_at'), (SELECT COUNT(*) FROM sessions WHERE id = 'kept')`).Scan(&indexes, &sessions); err != nil {
+		t.Fatalf("count: got %v, want nil", err)
+	}
+	if indexes != 1 || sessions != 1 {
+		t.Fatalf("upgrade: got %d indexes and %d sessions, want 1 and 1", indexes, sessions)
+	}
+}

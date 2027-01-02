@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,7 +40,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 7
+	schemaVersion = 8
 )
 
 type CheckResult struct {
@@ -664,6 +665,7 @@ func ensureQueryIndexes(tx *sql.Tx) error {
 			usage_input_tokens, usage_output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_created_at ON sessions(created_at ASC)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(MAX(last_activity_at, last_entry_at, started_at, created_at) DESC, created_at ASC)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_activity ON sessions(` + sessionActivitySQL + `)`,
 		`CREATE INDEX IF NOT EXISTS idx_jobs_status_host_lease ON jobs(status, host, lease_expires_at)`,
@@ -1796,16 +1798,16 @@ func (s *Store) markRunningJobUnreachable(ctx context.Context, id, reason string
 	return err
 }
 
+const upsertHostStatement = `
+	INSERT INTO hosts (name, updated_at) VALUES (?, ?)
+	ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at`
+
 func (s *Store) UpsertHost(ctx context.Context, name string) error {
 	if name == "" {
 		return nil
 	}
 	now := s.nowUnix()
-	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO hosts (name, updated_at) VALUES (?, ?)
-		ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at`,
-		name, now,
-	)
+	_, err := s.DB.ExecContext(ctx, upsertHostStatement, name, now)
 	return err
 }
 
@@ -1813,35 +1815,38 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 	if sess.ID == "" {
 		return errors.New("session id is required")
 	}
-	if sess.Namespace == "" {
-		sess.Namespace = DefaultNamespace
-	}
-	if isTaskNotice(sess.FirstPrompt) {
-		sess.FirstPrompt = ""
-	}
-	now := s.nowUnix()
 	if sess.Host != "" {
 		if err := s.UpsertHost(ctx, sess.Host); err != nil {
 			return err
 		}
 	}
-	startedByRel := 0
-	if sess.StartedByRel {
-		startedByRel = 1
-	}
-	isBase := 0
-	if sess.IsBase {
-		isBase = 1
-	}
-	pointers := sess.Pointers
-	if pointers == nil {
-		pointers = []string{}
-	}
-	pointersJSON, err := json.Marshal(pointers)
+	values, err := sessionUpsertValues(sess, s.nowUnix())
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `
+	if _, err := s.DB.ExecContext(ctx, upsertSessionStatement(), values...); err != nil {
+		return err
+	}
+	return s.syncSessionFTS(ctx, sess.ID)
+}
+
+func upsertChangedSessionStatement() string {
+	assignments := sessionMergeAssignments()
+	merged := make([]string, len(assignments))
+	stored := make([]string, len(assignments))
+	for i, assignment := range assignments {
+		merged[i] = assignment.merged
+		stored[i] = "sessions." + assignment.column
+	}
+	return upsertSessionStatement() + ` WHERE (` + strings.Join(merged, ", ") + `) IS NOT (` + strings.Join(stored, ", ") + `)`
+}
+
+func upsertSessionStatement() string {
+	var set strings.Builder
+	for _, assignment := range sessionMergeAssignments() {
+		set.WriteString(assignment.column + " = " + assignment.merged + ", ")
+	}
+	return `
 		INSERT INTO sessions (
 			id, namespace, harness, transcript, job_id, parent_session_id,
 			family, model, depth, host, started_at, last_checked_at,
@@ -1858,62 +1863,97 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 			commitment_offset, commitment_line, last_injected_compaction_count, last_injected_compaction_at,
 			relajo_mcp, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			namespace = excluded.namespace,
-			harness = excluded.harness,
-			transcript = CASE WHEN excluded.transcript != '' THEN excluded.transcript ELSE sessions.transcript END,
-			job_id = CASE WHEN excluded.job_id != '' THEN excluded.job_id ELSE sessions.job_id END,
-			parent_session_id = CASE WHEN excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END,
-			family = CASE WHEN excluded.family != '' THEN excluded.family ELSE sessions.family END,
-			model = CASE WHEN excluded.model != '' THEN excluded.model ELSE sessions.model END,
-			depth = CASE WHEN excluded.depth > sessions.depth THEN excluded.depth ELSE sessions.depth END,
-			host = CASE WHEN excluded.host != '' THEN excluded.host ELSE sessions.host END,
-			started_at = CASE WHEN excluded.started_at > 0 THEN excluded.started_at ELSE sessions.started_at END,
-			last_action = CASE WHEN excluded.last_action != '' THEN excluded.last_action ELSE sessions.last_action END,
-			last_entry_at = CASE WHEN excluded.last_entry_at > 0 THEN excluded.last_entry_at ELSE sessions.last_entry_at END,
-			last_entry_count = CASE WHEN excluded.last_entry_count > 0 THEN excluded.last_entry_count ELSE sessions.last_entry_count END,
-			state = CASE WHEN excluded.state != '' THEN excluded.state ELSE sessions.state END,
-			started_by_rel = CASE WHEN excluded.started_by_rel != 0 THEN excluded.started_by_rel ELSE sessions.started_by_rel END,
-			pid = CASE WHEN excluded.pid IS NOT NULL THEN excluded.pid ELSE sessions.pid END,
-			pgid = CASE WHEN excluded.pgid IS NOT NULL THEN excluded.pgid ELSE sessions.pgid END,
-			proc_start_time = CASE WHEN excluded.proc_start_time != '' THEN excluded.proc_start_time ELSE sessions.proc_start_time END,
-			cwd = CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END,
-			first_prompt = CASE WHEN sessions.first_prompt != '' AND sessions.first_prompt NOT LIKE '<task-notification>%' THEN sessions.first_prompt ELSE excluded.first_prompt END,
-			exited_at = CASE WHEN excluded.exited_at IS NOT NULL THEN excluded.exited_at ELSE sessions.exited_at END,
-			last_compacted_at = CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END,
-			is_base = CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END,
-			forked_from = CASE WHEN excluded.forked_from != '' THEN excluded.forked_from ELSE sessions.forked_from END,
-			superseded_by = CASE WHEN excluded.superseded_by != '' THEN excluded.superseded_by ELSE sessions.superseded_by END,
-			permission_mode = CASE WHEN excluded.permission_mode != '' THEN excluded.permission_mode ELSE sessions.permission_mode END,
-			peer_socket = CASE WHEN excluded.peer_socket != '' THEN excluded.peer_socket ELSE sessions.peer_socket END,
-			kind = CASE WHEN excluded.kind != '' THEN excluded.kind ELSE sessions.kind END,
-			runtime_state = CASE WHEN excluded.runtime_state != '' THEN excluded.runtime_state ELSE sessions.runtime_state END,
-			wakeup_count = CASE WHEN excluded.wakeup_count > sessions.wakeup_count THEN excluded.wakeup_count ELSE sessions.wakeup_count END,
-			compaction_count = CASE WHEN excluded.compaction_count > sessions.compaction_count THEN excluded.compaction_count ELSE sessions.compaction_count END,
-			user_turn_count = CASE WHEN excluded.user_turn_count > sessions.user_turn_count THEN excluded.user_turn_count ELSE sessions.user_turn_count END,
-			input_tokens = CASE WHEN excluded.input_tokens > sessions.input_tokens THEN excluded.input_tokens ELSE sessions.input_tokens END,
-			output_tokens = CASE WHEN excluded.output_tokens > sessions.output_tokens THEN excluded.output_tokens ELSE sessions.output_tokens END,
-			context_tokens = CASE WHEN excluded.context_tokens > 0 THEN excluded.context_tokens ELSE sessions.context_tokens END,
-			provider = CASE WHEN excluded.provider != '' THEN excluded.provider ELSE sessions.provider END,
-			cache_mode = CASE WHEN excluded.cache_mode != '' THEN excluded.cache_mode ELSE sessions.cache_mode END,
-			model_switched_at = CASE WHEN excluded.model_switched_at > sessions.model_switched_at THEN excluded.model_switched_at ELSE sessions.model_switched_at END,
-			planner_executor_switched_at = CASE WHEN excluded.planner_executor_switched_at > sessions.planner_executor_switched_at THEN excluded.planner_executor_switched_at ELSE sessions.planner_executor_switched_at END,
-			summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE sessions.summary END,
-			outcome = CASE WHEN excluded.outcome != '' THEN excluded.outcome ELSE sessions.outcome END,
-			pointers_json = CASE WHEN excluded.pointers_json != '[]' AND excluded.pointers_json != '' THEN excluded.pointers_json ELSE sessions.pointers_json END,
-			summary_offset = CASE WHEN excluded.summary_offset > sessions.summary_offset THEN excluded.summary_offset ELSE sessions.summary_offset END,
-			summary_updated_at = CASE WHEN excluded.summary_updated_at > sessions.summary_updated_at THEN excluded.summary_updated_at ELSE sessions.summary_updated_at END,
-			summary_notified_at = CASE WHEN excluded.summary_notified_at > sessions.summary_notified_at THEN excluded.summary_notified_at ELSE sessions.summary_notified_at END,
-			summary_version = CASE WHEN excluded.summary_version > sessions.summary_version THEN excluded.summary_version ELSE sessions.summary_version END,
-			last_tool_at = CASE WHEN excluded.last_tool_at > sessions.last_tool_at THEN excluded.last_tool_at ELSE sessions.last_tool_at END,
-			last_turn_stop_at = CASE WHEN excluded.last_turn_stop_at > sessions.last_turn_stop_at THEN excluded.last_turn_stop_at ELSE sessions.last_turn_stop_at END,
-			last_activity_at = CASE WHEN excluded.last_activity_at > sessions.last_activity_at THEN excluded.last_activity_at ELSE sessions.last_activity_at END,
-			commitment_offset = CASE WHEN excluded.commitment_offset > sessions.commitment_offset THEN excluded.commitment_offset ELSE sessions.commitment_offset END,
-			commitment_line = CASE WHEN excluded.commitment_line > sessions.commitment_line THEN excluded.commitment_line ELSE sessions.commitment_line END,
-			last_injected_compaction_count = CASE WHEN excluded.last_injected_compaction_count > sessions.last_injected_compaction_count THEN excluded.last_injected_compaction_count ELSE sessions.last_injected_compaction_count END,
-			last_injected_compaction_at = CASE WHEN excluded.last_injected_compaction_at > sessions.last_injected_compaction_at THEN excluded.last_injected_compaction_at ELSE sessions.last_injected_compaction_at END,
-			relajo_mcp = MAX(sessions.relajo_mcp, excluded.relajo_mcp),
-			updated_at = excluded.updated_at`,
+		ON CONFLICT(id) DO UPDATE SET ` + set.String() + `updated_at = excluded.updated_at`
+}
+
+type sessionMergeAssignment struct {
+	column string
+	merged string
+}
+
+func sessionMergeAssignments() []sessionMergeAssignment {
+	return []sessionMergeAssignment{
+		{"namespace", `excluded.namespace`},
+		{"harness", `excluded.harness`},
+		{"transcript", `CASE WHEN excluded.transcript != '' THEN excluded.transcript ELSE sessions.transcript END`},
+		{"job_id", `CASE WHEN excluded.job_id != '' THEN excluded.job_id ELSE sessions.job_id END`},
+		{"parent_session_id", `CASE WHEN excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END`},
+		{"family", `CASE WHEN excluded.family != '' THEN excluded.family ELSE sessions.family END`},
+		{"model", `CASE WHEN excluded.model != '' THEN excluded.model ELSE sessions.model END`},
+		{"depth", `CASE WHEN excluded.depth > sessions.depth THEN excluded.depth ELSE sessions.depth END`},
+		{"host", `CASE WHEN excluded.host != '' THEN excluded.host ELSE sessions.host END`},
+		{"started_at", `CASE WHEN excluded.started_at > 0 THEN excluded.started_at ELSE sessions.started_at END`},
+		{"last_action", `CASE WHEN excluded.last_action != '' THEN excluded.last_action ELSE sessions.last_action END`},
+		{"last_entry_at", `CASE WHEN excluded.last_entry_at > 0 THEN excluded.last_entry_at ELSE sessions.last_entry_at END`},
+		{"last_entry_count", `CASE WHEN excluded.last_entry_count > 0 THEN excluded.last_entry_count ELSE sessions.last_entry_count END`},
+		{"state", `CASE WHEN excluded.state != '' THEN excluded.state ELSE sessions.state END`},
+		{"started_by_rel", `CASE WHEN excluded.started_by_rel != 0 THEN excluded.started_by_rel ELSE sessions.started_by_rel END`},
+		{"pid", `CASE WHEN excluded.pid IS NOT NULL THEN excluded.pid ELSE sessions.pid END`},
+		{"pgid", `CASE WHEN excluded.pgid IS NOT NULL THEN excluded.pgid ELSE sessions.pgid END`},
+		{"proc_start_time", `CASE WHEN excluded.proc_start_time != '' THEN excluded.proc_start_time ELSE sessions.proc_start_time END`},
+		{"cwd", `CASE WHEN excluded.cwd != '' THEN excluded.cwd ELSE sessions.cwd END`},
+		{"first_prompt", `CASE WHEN sessions.first_prompt != '' AND sessions.first_prompt NOT LIKE '<task-notification>%' THEN sessions.first_prompt ELSE excluded.first_prompt END`},
+		{"exited_at", `CASE WHEN excluded.exited_at IS NOT NULL THEN excluded.exited_at ELSE sessions.exited_at END`},
+		{"last_compacted_at", `CASE WHEN excluded.last_compacted_at > 0 THEN excluded.last_compacted_at ELSE sessions.last_compacted_at END`},
+		{"is_base", `CASE WHEN excluded.is_base != 0 THEN excluded.is_base ELSE sessions.is_base END`},
+		{"forked_from", `CASE WHEN excluded.forked_from != '' THEN excluded.forked_from ELSE sessions.forked_from END`},
+		{"superseded_by", `CASE WHEN excluded.superseded_by != '' THEN excluded.superseded_by ELSE sessions.superseded_by END`},
+		{"permission_mode", `CASE WHEN excluded.permission_mode != '' THEN excluded.permission_mode ELSE sessions.permission_mode END`},
+		{"peer_socket", `CASE WHEN excluded.peer_socket != '' THEN excluded.peer_socket ELSE sessions.peer_socket END`},
+		{"kind", `CASE WHEN excluded.kind != '' THEN excluded.kind ELSE sessions.kind END`},
+		{"runtime_state", `CASE WHEN excluded.runtime_state != '' THEN excluded.runtime_state ELSE sessions.runtime_state END`},
+		{"wakeup_count", `CASE WHEN excluded.wakeup_count > sessions.wakeup_count THEN excluded.wakeup_count ELSE sessions.wakeup_count END`},
+		{"compaction_count", `CASE WHEN excluded.compaction_count > sessions.compaction_count THEN excluded.compaction_count ELSE sessions.compaction_count END`},
+		{"user_turn_count", `CASE WHEN excluded.user_turn_count > sessions.user_turn_count THEN excluded.user_turn_count ELSE sessions.user_turn_count END`},
+		{"input_tokens", `CASE WHEN excluded.input_tokens > sessions.input_tokens THEN excluded.input_tokens ELSE sessions.input_tokens END`},
+		{"output_tokens", `CASE WHEN excluded.output_tokens > sessions.output_tokens THEN excluded.output_tokens ELSE sessions.output_tokens END`},
+		{"context_tokens", `CASE WHEN excluded.context_tokens > 0 THEN excluded.context_tokens ELSE sessions.context_tokens END`},
+		{"provider", `CASE WHEN excluded.provider != '' THEN excluded.provider ELSE sessions.provider END`},
+		{"cache_mode", `CASE WHEN excluded.cache_mode != '' THEN excluded.cache_mode ELSE sessions.cache_mode END`},
+		{"model_switched_at", `CASE WHEN excluded.model_switched_at > sessions.model_switched_at THEN excluded.model_switched_at ELSE sessions.model_switched_at END`},
+		{"planner_executor_switched_at", `CASE WHEN excluded.planner_executor_switched_at > sessions.planner_executor_switched_at THEN excluded.planner_executor_switched_at ELSE sessions.planner_executor_switched_at END`},
+		{"summary", `CASE WHEN excluded.summary != '' THEN excluded.summary ELSE sessions.summary END`},
+		{"outcome", `CASE WHEN excluded.outcome != '' THEN excluded.outcome ELSE sessions.outcome END`},
+		{"pointers_json", `CASE WHEN excluded.pointers_json != '[]' AND excluded.pointers_json != '' THEN excluded.pointers_json ELSE sessions.pointers_json END`},
+		{"summary_offset", `CASE WHEN excluded.summary_offset > sessions.summary_offset THEN excluded.summary_offset ELSE sessions.summary_offset END`},
+		{"summary_updated_at", `CASE WHEN excluded.summary_updated_at > sessions.summary_updated_at THEN excluded.summary_updated_at ELSE sessions.summary_updated_at END`},
+		{"summary_notified_at", `CASE WHEN excluded.summary_notified_at > sessions.summary_notified_at THEN excluded.summary_notified_at ELSE sessions.summary_notified_at END`},
+		{"summary_version", `CASE WHEN excluded.summary_version > sessions.summary_version THEN excluded.summary_version ELSE sessions.summary_version END`},
+		{"last_tool_at", `CASE WHEN excluded.last_tool_at > sessions.last_tool_at THEN excluded.last_tool_at ELSE sessions.last_tool_at END`},
+		{"last_turn_stop_at", `CASE WHEN excluded.last_turn_stop_at > sessions.last_turn_stop_at THEN excluded.last_turn_stop_at ELSE sessions.last_turn_stop_at END`},
+		{"last_activity_at", `CASE WHEN excluded.last_activity_at > sessions.last_activity_at THEN excluded.last_activity_at ELSE sessions.last_activity_at END`},
+		{"commitment_offset", `CASE WHEN excluded.commitment_offset > sessions.commitment_offset THEN excluded.commitment_offset ELSE sessions.commitment_offset END`},
+		{"commitment_line", `CASE WHEN excluded.commitment_line > sessions.commitment_line THEN excluded.commitment_line ELSE sessions.commitment_line END`},
+		{"last_injected_compaction_count", `CASE WHEN excluded.last_injected_compaction_count > sessions.last_injected_compaction_count THEN excluded.last_injected_compaction_count ELSE sessions.last_injected_compaction_count END`},
+		{"last_injected_compaction_at", `CASE WHEN excluded.last_injected_compaction_at > sessions.last_injected_compaction_at THEN excluded.last_injected_compaction_at ELSE sessions.last_injected_compaction_at END`},
+		{"relajo_mcp", `MAX(sessions.relajo_mcp, excluded.relajo_mcp)`},
+	}
+}
+
+func sessionUpsertValues(sess Session, now int64) ([]any, error) {
+	if sess.Namespace == "" {
+		sess.Namespace = DefaultNamespace
+	}
+	if isTaskNotice(sess.FirstPrompt) {
+		sess.FirstPrompt = ""
+	}
+	startedByRel := 0
+	if sess.StartedByRel {
+		startedByRel = 1
+	}
+	isBase := 0
+	if sess.IsBase {
+		isBase = 1
+	}
+	pointers := sess.Pointers
+	if pointers == nil {
+		pointers = []string{}
+	}
+	pointersJSON, err := json.Marshal(pointers)
+	if err != nil {
+		return nil, err
+	}
+	return []any{
 		sess.ID, sess.Namespace, sess.Harness, sess.Transcript, sess.JobID, sess.ParentSessionID,
 		sess.Family, sess.Model, sess.Depth, sess.Host, sess.StartedAt, sess.LastCheckedAt,
 		sess.LastAction, sess.LastEntryAt, sess.LastEntryCount, sess.State,
@@ -1928,11 +1968,7 @@ func (s *Store) UpsertSession(ctx context.Context, sess Session) error {
 		sess.SummaryNotifiedAt, sess.SummaryVersion, sess.LastToolAt, sess.LastTurnStopAt, sess.LastActivityAt,
 		sess.CommitmentOffset, sess.CommitmentLine, sess.LastInjectedCompactionCount, sess.LastInjectedCompactionAt,
 		sess.RelajoMCP, now, now,
-	)
-	if err != nil {
-		return err
-	}
-	return s.syncSessionFTS(ctx, sess.ID)
+	}, nil
 }
 
 const sessionColumns = `id, namespace, harness, transcript, job_id, parent_session_id,
@@ -1978,9 +2014,10 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	return sess, err
 }
 
+const selectSessionByID = `SELECT ` + sessionColumns + ` FROM sessions WHERE id = ?`
+
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id = ?`, id)
-	return scanSession(row)
+	return scanSession(s.DB.QueryRowContext(ctx, selectSessionByID, id))
 }
 
 func (s *Store) ListSessions(ctx context.Context, namespace string) ([]Session, error) {

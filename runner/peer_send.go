@@ -73,7 +73,7 @@ func answerPreToolUse(in HookInput, refusal string) ([]byte, error) {
 }
 
 func (s *Store) knownPeerSessionID(ctx context.Context, recipient string) (string, bool, error) {
-	alias, err := s.lookupAlias(ctx, recipient)
+	alias, err := lookupAlias(ctx, s.DB, recipient)
 	if err == nil && !alias.Cleared {
 		return alias.SessionID, true, nil
 	}

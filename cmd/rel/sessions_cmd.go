@@ -493,21 +493,20 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if cmd.Flags().Changed("namespace") {
 				ns = opts.namespace
 			}
+			var since int64
+			if exportSince != "" {
+				if since, err = parseSince(exportSince); err != nil {
+					return opts.fail("sessions", err.Error())
+				}
+			}
 			var rows []runner.CatalogRow
 			if exportAliases {
-				rows, err = store.ExportAliasRows(cmd.Context())
+				rows, err = store.ExportAliasRows(cmd.Context(), since)
 			} else {
-				rows, err = store.ExportCatalogRows(cmd.Context(), ns)
+				rows, err = store.ExportCatalogRows(cmd.Context(), ns, since)
 			}
 			if err != nil {
 				return opts.fail("sessions", err.Error())
-			}
-			if exportSince != "" {
-				since, err := parseSince(exportSince)
-				if err != nil {
-					return opts.fail("sessions", err.Error())
-				}
-				rows = runner.CatalogRowsSince(rows, since)
 			}
 			if exportID != "" {
 				if exportID, err = store.ResolveAlias(cmd.Context(), exportID); err != nil {

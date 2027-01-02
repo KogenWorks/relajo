@@ -259,7 +259,7 @@ func TestContinuationLineageRouting(t *testing.T) {
 		t.Fatalf("got target (%q, %q), want uuid-active", res.TargetSession.ID, res.Message.SessionID)
 	}
 
-	rows, err := store.ExportCatalogRows(ctx, "")
+	rows, err := store.ExportCatalogRows(ctx, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

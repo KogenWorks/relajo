@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1020,18 +1021,40 @@ type CatalogRow struct {
 	AliasRecords []CatalogAlias `json:"alias_records,omitempty"`
 }
 
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}`),
-	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{12,}`),
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{12,}`),
-	regexp.MustCompile(`(?i)(api[_-]?key|secret|password|token)\s*[:=]\s*["']?[A-Za-z0-9._\-/+]{8,}["']?`),
+type secretPattern struct {
+	expression *regexp.Regexp
+	canMatch   func(text string) bool
+}
+
+var secretPatterns = []secretPattern{
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{12,}`), containing("sk-")},
+	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{12,}`), containing("gh")},
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), containing("AKIA")},
+	{regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{12,}`), containingAnyFolded("bearer")},
+	{regexp.MustCompile(`(?i)(api[_-]?key|secret|password|token)\s*[:=]\s*["']?[A-Za-z0-9._\-/+]{8,}["']?`), canAssignSecret},
+}
+
+func containing(literal string) func(string) bool {
+	return func(text string) bool { return strings.Contains(text, literal) }
+}
+
+func containingAnyFolded(words ...string) func(string) bool {
+	return func(text string) bool {
+		folded := strings.ToLower(strings.ToUpper(text))
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(folded, word) })
+	}
+}
+
+func canAssignSecret(text string) bool {
+	return strings.ContainsAny(text, ":=") && containingAnyFolded("key", "secret", "password", "token")(text)
 }
 
 func RedactSecrets(s string) string {
 	out := s
-	for _, re := range secretPatterns {
-		out = re.ReplaceAllString(out, "[REDACTED]")
+	for _, pattern := range secretPatterns {
+		if pattern.canMatch(out) {
+			out = pattern.expression.ReplaceAllString(out, "[REDACTED]")
+		}
 	}
 	return out
 }
@@ -1085,8 +1108,8 @@ func SessionToCatalogRow(sess Session) CatalogRow {
 	}
 }
 
-func (s *Store) ExportCatalogRows(ctx context.Context, namespace string) ([]CatalogRow, error) {
-	sessions, err := s.ListSessions(ctx, namespace)
+func (s *Store) ExportCatalogRows(ctx context.Context, namespace string, since int64) ([]CatalogRow, error) {
+	sessions, err := s.listSessionsUpdatedSince(ctx, namespace, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1100,77 +1123,117 @@ func (s *Store) ExportCatalogRows(ctx context.Context, namespace string) ([]Cata
 	return rows, nil
 }
 
+func (s *Store) listSessionsUpdatedSince(ctx context.Context, namespace string, since int64) ([]Session, error) {
+	if since <= 0 {
+		return s.ListSessions(ctx, namespace)
+	}
+	query := `SELECT ` + sessionColumns + ` FROM sessions WHERE updated_at >= ?`
+	args := []any{since}
+	if namespace != "" {
+		query += ` AND +namespace = ?`
+		args = append(args, namespace)
+	}
+	return s.querySessions(ctx, query+` ORDER BY +created_at ASC, rowid ASC`, args...)
+}
+
+const catalogImportBatchSize = 2000
+
 func (s *Store) ImportCatalogRows(ctx context.Context, rows []CatalogRow) (int, error) {
+	importable := make([]CatalogRow, 0, len(rows))
+	for _, row := range rows {
+		if row.ID != "" && ValidHarness(row.Harness) {
+			importable = append(importable, row)
+		}
+	}
 	count := 0
-	for _, r := range rows {
-		if r.ID == "" || !ValidHarness(r.Harness) {
-			continue
-		}
-		var exited sql.NullInt64
-		if r.ExitedAt > 0 {
-			exited = sql.NullInt64{Int64: r.ExitedAt, Valid: true}
-		}
-		pointers := make([]string, len(r.Pointers))
-		for i, p := range r.Pointers {
-			pointers[i] = RedactSecrets(p)
-		}
-		sess := Session{
-			ID:              r.ID,
-			Namespace:       r.Namespace,
-			Harness:         r.Harness,
-			Kind:            r.Kind,
-			Host:            r.Host,
-			Cwd:             r.Cwd,
-			ParentSessionID: r.ParentSessionID,
-			ForkedFrom:      r.ForkedFrom,
-			SupersededBy:    r.SupersededBy,
-			PermissionMode:  r.PermissionMode,
-			PeerSocket:      r.PeerSocket,
-			Family:          r.Family,
-			Model:           r.Model,
-			Provider:        r.Provider,
-			CacheMode:       r.CacheMode,
-			RuntimeState:    r.RuntimeState,
-			State:           r.State,
-			Outcome:         r.Outcome,
-			Summary:         RedactSecrets(r.Summary),
-			Pointers:        pointers,
-			FirstPrompt:     RedactSecrets(r.FirstPrompt),
-			WakeupCount:     r.WakeupCount,
-			CompactionCount: r.CompactionCount,
-			UserTurnCount:   r.UserTurnCount,
-			InputTokens:     r.InputTokens,
-			OutputTokens:    r.OutputTokens,
-			ContextTokens:   r.ContextTokens,
-			StartedAt:       r.StartedAt,
-			LastActivityAt:  r.LastActivityAt,
-			LastTurnStopAt:  r.LastTurnStopAt,
-			ExitedAt:        exited,
-			IsBase:          r.IsBase,
-		}
-		if err := s.importSession(ctx, sess); err != nil {
+	for batch := range slices.Chunk(importable, catalogImportBatchSize) {
+		if err := s.importCatalogBatch(ctx, batch); err != nil {
 			return count, err
 		}
-		if err := s.importAliases(ctx, r.ID, r.AliasRecords); err != nil {
-			return count, err
-		}
-		count++
+		count += len(batch)
 	}
 	return count, nil
 }
 
-func (s *Store) importSession(ctx context.Context, incoming Session) error {
-	before, beforeErr := s.GetSession(ctx, incoming.ID)
-	if beforeErr != nil && !errors.Is(beforeErr, sql.ErrNoRows) {
-		return beforeErr
-	}
-	if err := s.UpsertSession(ctx, incoming); err != nil {
+type catalogImport struct {
+	store    *Store
+	tx       *sql.Tx
+	upsert   *sql.Stmt
+	existing map[string]Session
+	hosts    map[string]bool
+	written  map[string]bool
+}
+
+func (s *Store) importCatalogBatch(ctx context.Context, rows []CatalogRow) (err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	if beforeErr != nil {
+	defer func() {
+		if rollbackErr := tx.Rollback(); !errors.Is(rollbackErr, sql.ErrTxDone) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
+	upsert, err := tx.PrepareContext(ctx, upsertChangedSessionStatement())
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, upsert.Close()) }()
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	existing, err := sessionsByID(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	batch := catalogImport{store: s, tx: tx, upsert: upsert, existing: existing, hosts: map[string]bool{}, written: map[string]bool{}}
+	for _, row := range rows {
+		if err := batch.importSession(ctx, sessionFromCatalogRow(row)); err != nil {
+			return err
+		}
+		if err := s.importAliases(ctx, tx, row.ID, row.AliasRecords); err != nil {
+			return err
+		}
+	}
+	if err := replaceSessionsFTS(ctx, tx, slices.Collect(maps.Keys(batch.written))); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (b *catalogImport) importSession(ctx context.Context, incoming Session) error {
+	now := b.store.nowUnix()
+	if incoming.Host != "" && !b.hosts[incoming.Host] {
+		if _, err := b.tx.ExecContext(ctx, upsertHostStatement, incoming.Host, now); err != nil {
+			return err
+		}
+		b.hosts[incoming.Host] = true
+	}
+	values, err := sessionUpsertValues(incoming, now)
+	if err != nil {
+		return err
+	}
+	before, existed := b.existing[incoming.ID]
+	if b.written[incoming.ID] {
+		if before, err = scanSession(b.tx.QueryRowContext(ctx, selectSessionByID, incoming.ID)); err != nil {
+			return err
+		}
+		existed = true
+	}
+	result, err := b.upsert.ExecContext(ctx, values...)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return err
+	}
+	b.written[incoming.ID] = true
+	if !existed {
 		return nil
 	}
-	after, err := s.GetSession(ctx, incoming.ID)
+	after, err := scanSession(b.tx.QueryRowContext(ctx, selectSessionByID, incoming.ID))
 	if err != nil {
 		return err
 	}
@@ -1179,12 +1242,90 @@ func (s *Store) importSession(ctx context.Context, incoming Session) error {
 	if !reflect.DeepEqual(SessionToCatalogRow(before), unchanged) {
 		return nil
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE sessions SET updated_at = ? WHERE id = ?`, before.UpdatedAt, incoming.ID)
+	_, err = b.tx.ExecContext(ctx, `UPDATE sessions SET updated_at = ? WHERE id = ?`, before.UpdatedAt, incoming.ID)
 	return err
 }
 
-func CatalogRowsSince(rows []CatalogRow, since int64) []CatalogRow {
-	return slices.DeleteFunc(rows, func(row CatalogRow) bool { return row.UpdatedAt < since })
+func sessionsByID(ctx context.Context, tx *sql.Tx, ids []string) (found map[string]Session, err error) {
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE id IN (SELECT value FROM json_each(?))`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	found = map[string]Session{}
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		found[sess.ID] = sess
+	}
+	return found, rows.Err()
+}
+
+func replaceSessionsFTS(ctx context.Context, tx *sql.Tx, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	const listed = ` WHERE id IN (SELECT value FROM json_each(?))`
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions_fts`+listed, string(encoded)); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, insertSessionsFTS+listed, string(encoded))
+	return err
+}
+
+func sessionFromCatalogRow(r CatalogRow) Session {
+	var exited sql.NullInt64
+	if r.ExitedAt > 0 {
+		exited = sql.NullInt64{Int64: r.ExitedAt, Valid: true}
+	}
+	pointers := make([]string, len(r.Pointers))
+	for i, p := range r.Pointers {
+		pointers[i] = RedactSecrets(p)
+	}
+	return Session{
+		ID:              r.ID,
+		Namespace:       r.Namespace,
+		Harness:         r.Harness,
+		Kind:            r.Kind,
+		Host:            r.Host,
+		Cwd:             r.Cwd,
+		ParentSessionID: r.ParentSessionID,
+		ForkedFrom:      r.ForkedFrom,
+		SupersededBy:    r.SupersededBy,
+		PermissionMode:  r.PermissionMode,
+		PeerSocket:      r.PeerSocket,
+		Family:          r.Family,
+		Model:           r.Model,
+		Provider:        r.Provider,
+		CacheMode:       r.CacheMode,
+		RuntimeState:    r.RuntimeState,
+		State:           r.State,
+		Outcome:         r.Outcome,
+		Summary:         RedactSecrets(r.Summary),
+		Pointers:        pointers,
+		FirstPrompt:     RedactSecrets(r.FirstPrompt),
+		WakeupCount:     r.WakeupCount,
+		CompactionCount: r.CompactionCount,
+		UserTurnCount:   r.UserTurnCount,
+		InputTokens:     r.InputTokens,
+		OutputTokens:    r.OutputTokens,
+		ContextTokens:   r.ContextTokens,
+		StartedAt:       r.StartedAt,
+		LastActivityAt:  r.LastActivityAt,
+		LastTurnStopAt:  r.LastTurnStopAt,
+		ExitedAt:        exited,
+		IsBase:          r.IsBase,
+	}
 }
 
 func newestUpdate(rows []CatalogRow, floor int64) int64 {
@@ -1208,11 +1349,10 @@ func SyncCatalogWithHost(ctx context.Context, store *Store, sshRunner SSHRunner,
 		return 0, 0, err
 	}
 	if push {
-		rows, err := store.ExportCatalogRows(ctx, "")
+		rows, err := store.ExportCatalogRows(ctx, "", pushedUntil)
 		if err != nil {
 			return 0, 0, err
 		}
-		rows = CatalogRowsSince(rows, pushedUntil)
 		if len(rows) > 0 {
 			payload, err := json.Marshal(rows)
 			if err != nil {

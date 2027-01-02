@@ -48,9 +48,14 @@ func MissingSessionMessage(target, otherwise string) string {
 	return otherwise
 }
 
-func (s *Store) lookupAlias(ctx context.Context, name string) (SessionAlias, error) {
+type sqlExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func lookupAlias(ctx context.Context, db sqlExecutor, name string) (SessionAlias, error) {
 	alias := SessionAlias{Name: name}
-	err := s.DB.QueryRowContext(ctx, `SELECT session_id, updated_at, cleared FROM session_aliases WHERE name = ?`, name).
+	err := db.QueryRowContext(ctx, `SELECT session_id, updated_at, cleared FROM session_aliases WHERE name = ?`, name).
 		Scan(&alias.SessionID, &alias.UpdatedAt, &alias.Cleared)
 	return alias, err
 }
@@ -117,7 +122,7 @@ func (s *Store) resolveAlias(ctx context.Context, target string, refresh func(co
 	if err := refresh(ctx); err != nil {
 		return target, err
 	}
-	alias, err := s.lookupAlias(ctx, target)
+	alias, err := lookupAlias(ctx, s.DB, target)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
 		return target, nil
 	}
@@ -134,11 +139,11 @@ func (s *Store) SetAlias(ctx context.Context, name, sessionID string) error {
 	if err := s.RefreshAliases(ctx); err != nil {
 		return err
 	}
-	previous, err := s.lookupAlias(ctx, name)
+	previous, err := lookupAlias(ctx, s.DB, name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err := s.writeAlias(ctx, SessionAlias{Name: name, SessionID: sessionID, UpdatedAt: s.aliasStampAfter(previous)}); err != nil {
+	if err := s.writeAlias(ctx, s.DB, SessionAlias{Name: name, SessionID: sessionID, UpdatedAt: s.aliasStampAfter(previous)}); err != nil {
 		return err
 	}
 	return s.publishAliases(ctx)
@@ -148,7 +153,7 @@ func (s *Store) ClearAlias(ctx context.Context, name string) error {
 	if err := s.RefreshAliases(ctx); err != nil {
 		return err
 	}
-	alias, err := s.lookupAlias(ctx, name)
+	alias, err := lookupAlias(ctx, s.DB, name)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && alias.Cleared {
 		return fmt.Errorf("unknown alias %q", name)
 	}
@@ -157,7 +162,7 @@ func (s *Store) ClearAlias(ctx context.Context, name string) error {
 	}
 	alias.Cleared = true
 	alias.UpdatedAt = s.aliasStampAfter(alias)
-	if err := s.writeAlias(ctx, alias); err != nil {
+	if err := s.writeAlias(ctx, s.DB, alias); err != nil {
 		return err
 	}
 	return s.publishAliases(ctx)
@@ -167,23 +172,23 @@ func (s *Store) aliasStampAfter(previous SessionAlias) int64 {
 	return max(s.nowTime().UnixNano(), previous.UpdatedAt+1)
 }
 
-func (s *Store) writeAlias(ctx context.Context, alias SessionAlias) error {
-	if _, err := s.DB.ExecContext(ctx, `
+func (s *Store) writeAlias(ctx context.Context, db sqlExecutor, alias SessionAlias) error {
+	if _, err := db.ExecContext(ctx, `
 		INSERT INTO session_aliases (name, session_id, updated_at, cleared) VALUES (?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at, cleared = excluded.cleared`,
 		alias.Name, alias.SessionID, alias.UpdatedAt, alias.Cleared); err != nil {
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET updated_at = ? WHERE id = ?`, s.nowUnix(), alias.SessionID)
+	_, err := db.ExecContext(ctx, `UPDATE sessions SET updated_at = ? WHERE id = ?`, s.nowUnix(), alias.SessionID)
 	return err
 }
 
-func (s *Store) importAliases(ctx context.Context, sessionID string, records []CatalogAlias) error {
+func (s *Store) importAliases(ctx context.Context, db sqlExecutor, sessionID string, records []CatalogAlias) error {
 	for _, record := range records {
 		if err := ValidateAliasName(record.Name); err != nil {
 			return err
 		}
-		previous, err := s.lookupAlias(ctx, record.Name)
+		previous, err := lookupAlias(ctx, db, record.Name)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -191,7 +196,7 @@ func (s *Store) importAliases(ctx context.Context, sessionID string, records []C
 			continue
 		}
 		alias := SessionAlias{Name: record.Name, SessionID: sessionID, UpdatedAt: record.UpdatedAt, Cleared: record.Cleared}
-		if err := s.writeAlias(ctx, alias); err != nil {
+		if err := s.writeAlias(ctx, db, alias); err != nil {
 			return err
 		}
 	}

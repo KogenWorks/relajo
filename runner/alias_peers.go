@@ -73,7 +73,7 @@ func (s *Store) publishAliases(ctx context.Context) error {
 	if s.AliasPeers == nil {
 		return nil
 	}
-	rows, err := s.ExportAliasRows(ctx)
+	rows, err := s.ExportAliasRows(ctx, 0)
 	if err != nil {
 		return err
 	}
@@ -89,8 +89,8 @@ func (s *Store) publishAliases(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) ExportAliasRows(ctx context.Context) ([]CatalogRow, error) {
-	rows, err := s.ExportCatalogRows(ctx, "")
+func (s *Store) ExportAliasRows(ctx context.Context, since int64) ([]CatalogRow, error) {
+	rows, err := s.ExportCatalogRows(ctx, "", since)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func (s *Store) MergeAliasRows(ctx context.Context, rows []CatalogRow) (int, err
 		case err != nil:
 			return count, err
 		default:
-			if err := s.importAliases(ctx, row.ID, row.AliasRecords); err != nil {
+			if err := s.importAliases(ctx, s.DB, row.ID, row.AliasRecords); err != nil {
 				return count, err
 			}
 			count++

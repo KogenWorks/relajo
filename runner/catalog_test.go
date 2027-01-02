@@ -1242,3 +1242,152 @@ func TestDecideRetryWithoutStoredOrCheapTierModel(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMergesChangedSessionsAndKeepsUnchangedUpdateTime(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	now := int64(1000)
+	store.Now = func() time.Time { return time.Unix(now, 0) }
+	rows := []runner.CatalogRow{
+		{ID: "changed", Harness: runner.HarnessClaude, Cwd: "/work/project", Summary: "oldword"},
+		{ID: "same", Harness: runner.HarnessClaude, Summary: "stable"},
+	}
+	if _, err := store.ImportCatalogRows(ctx, rows); err != nil {
+		t.Fatalf("first import: got %v, want nil", err)
+	}
+	if err := store.UpsertSession(ctx, runner.Session{ID: "raw", Harness: runner.HarnessClaude, Summary: "token=supersecretvalue99"}); err != nil {
+		t.Fatalf("UpsertSession: got %v, want nil", err)
+	}
+
+	now = 2000
+	count, err := store.ImportCatalogRows(ctx, []runner.CatalogRow{
+		{ID: "changed", Harness: runner.HarnessClaude, Summary: "newword"},
+		{ID: "same", Harness: runner.HarnessClaude, Summary: "stable"},
+		{ID: "raw", Harness: runner.HarnessClaude, Summary: "[REDACTED]"},
+		{ID: "added", Harness: runner.HarnessClaude, Summary: "firstword"},
+		{ID: "added", Harness: runner.HarnessClaude, Summary: "secondword"},
+		{ID: "", Harness: runner.HarnessClaude},
+		{ID: "invalid", Harness: "unknown"},
+	})
+	if err != nil {
+		t.Fatalf("second import: got %v, want nil", err)
+	}
+	if count != 5 {
+		t.Fatalf("imported: got %d, want 5", count)
+	}
+	for _, tc := range []struct {
+		id        string
+		summary   string
+		cwd       string
+		updatedAt int64
+	}{
+		{id: "changed", summary: "newword", cwd: "/work/project", updatedAt: 2000},
+		{id: "same", summary: "stable", updatedAt: 1000},
+		{id: "raw", summary: "[REDACTED]", updatedAt: 1000},
+		{id: "added", summary: "secondword", updatedAt: 2000},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			got, err := store.GetSession(ctx, tc.id)
+			if err != nil {
+				t.Fatalf("GetSession: got %v, want nil", err)
+			}
+			if got.Summary != tc.summary || got.Cwd != tc.cwd || got.UpdatedAt != tc.updatedAt {
+				t.Fatalf("session: got summary %q cwd %q updated %d, want %q %q %d", got.Summary, got.Cwd, got.UpdatedAt, tc.summary, tc.cwd, tc.updatedAt)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{query: "newword", want: 1},
+		{query: "oldword", want: 0},
+		{query: "stable", want: 1},
+		{query: "firstword", want: 0},
+		{query: "secondword", want: 1},
+	} {
+		t.Run("search "+tc.query, func(t *testing.T) {
+			found, err := store.SearchSessionsFTS(ctx, tc.query)
+			if err != nil {
+				t.Fatalf("SearchSessionsFTS: got %v, want nil", err)
+			}
+			if len(found) != tc.want {
+				t.Fatalf("matches: got %d, want %d", len(found), tc.want)
+			}
+		})
+	}
+}
+
+func TestExportAndPushSinceReturnOnlyNewerSessions(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	now := int64(1000)
+	store.Now = func() time.Time { return time.Unix(now, 0) }
+	upsert := func(id string, at int64) {
+		t.Helper()
+		now = at
+		if err := store.UpsertSession(ctx, runner.Session{ID: id, Harness: runner.HarnessClaude}); err != nil {
+			t.Fatalf("UpsertSession %s: got %v, want nil", id, err)
+		}
+	}
+	ids := func(rows []runner.CatalogRow) string {
+		got := make([]string, len(rows))
+		for i, row := range rows {
+			got[i] = row.ID
+		}
+		return strings.Join(got, ",")
+	}
+	upsert("old", 1000)
+	upsert("edge", 2000)
+	upsert("new", 3000)
+
+	rows, err := store.ExportCatalogRows(ctx, "", 2000)
+	if err != nil {
+		t.Fatalf("ExportCatalogRows: got %v, want nil", err)
+	}
+	if got := ids(rows); got != "edge,new" {
+		t.Fatalf("export since: got %q, want %q", got, "edge,new")
+	}
+
+	ssh := &stubCatalogSSH{}
+	host := runner.HostConfig{Name: "host-b", SSH: "user@host-b"}
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "first push sends all", want: "old,edge,new"},
+		{name: "next push sends the newest pushed again", want: "new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := runner.SyncCatalogWithHost(ctx, store, ssh, host, true, false); err != nil {
+				t.Fatalf("SyncCatalogWithHost: got %v, want nil", err)
+			}
+			var pushed []runner.CatalogRow
+			if err := json.Unmarshal(ssh.imported, &pushed); err != nil {
+				t.Fatalf("unmarshal pushed rows: got %v, want nil", err)
+			}
+			if got := ids(pushed); got != tc.want {
+				t.Fatalf("pushed: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRedactSecretsFoldsCaseLikeItsPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{name: "upper case bearer", text: "BEARER abcdefghijkl", want: "[REDACTED]"},
+		{name: "long s in secret", text: "\u017fecret=abcdefgh", want: "[REDACTED]"},
+		{name: "kelvin sign in token", text: "to\u212aen: abcdefgh", want: "[REDACTED]"},
+		{name: "no assignment", text: "the token abcdefgh", want: "the token abcdefgh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runner.RedactSecrets(tc.text); got != tc.want {
+				t.Fatalf("redacted: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
