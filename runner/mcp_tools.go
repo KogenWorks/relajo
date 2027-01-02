@@ -55,6 +55,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 				{name: "capability", kind: "string"},
 				{name: "host", kind: "string"},
 				{name: "alias", kind: "string"},
+				{name: "reuse", kind: "boolean"},
 				{name: "env", kind: "object"},
 				{name: "timeout", kind: "string"},
 				{name: "mcp", kind: "boolean"},
@@ -358,6 +359,12 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 		return "", err
 	}
 	withMCP, _ := args["mcp"].(bool)
+	alias := stringArgument(args, "alias")
+	reuse, _ := args["reuse"].(bool)
+	if reuse && alias == "" {
+		return "", errors.New("reuse needs an alias")
+	}
+	reuse = reuse || alias != "" && tier.IsPool()
 	profileName := stringArgument(args, "profile")
 	var poolHarnessFilter string
 	if profileName != "" {
@@ -395,7 +402,8 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 		Model:   tier.Model,
 		Effort:  effort,
 		Tier:    tierName,
-		Alias:   stringArgument(args, "alias"),
+		Alias:   alias,
+		Reuse:   reuse,
 		Env:     envArgument(args),
 		Timeout: jobTimeout,
 		MCP:     withMCP,
@@ -405,6 +413,9 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	if tier.IsPool() {
 		request.Effort = ""
 		pool := PoolRequest{Tier: tier, Harness: poolHarnessFilter, Capability: stringArgument(args, "capability"), Host: stringArgument(args, "host")}
+		if reuse {
+			pool.Alias = alias
+		}
 		routed, routeErr := spawner.RoutePool(ctx, pool)
 		if routeErr == nil {
 			route, request = routed.Route, routed.SpawnRequest(pool, request)

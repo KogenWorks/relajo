@@ -1122,7 +1122,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
 	var startBackground bool
 	var startAlias, startProfile string
-	var startMCP bool
+	var startMCP, startReuse bool
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
 		Use:   "start <claude|codex|agy> -- <prompt>",
@@ -1154,6 +1154,9 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					return opts.fail(h, err.Error())
 				}
 			}
+			if startReuse && startAlias == "" {
+				return opts.fail(h, "--reuse needs --alias")
+			}
 			var startOptions []runner.StartOption
 			if startProfile != "" {
 				profile, err := cfg.LookupProfile(startProfile, h, startMCP)
@@ -1182,12 +1185,16 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if _, err := runner.ValidateEffort(startEffort); err != nil {
 				return opts.fail(h, err.Error())
 			}
+			reuseRequested := startReuse || startAlias != "" && tier.IsPool()
 			workDir := startCwd
 			capability := cmp.Or(startCapability, tier.Capability)
 			var spawner runner.Spawner
 			var route runner.Route
 			routed := startBackground || capability != "" || startHost != "" || tier.IsPool()
 			pool := runner.PoolRequest{Tier: tier, Harness: h, Model: startModel, Capability: startCapability, Host: startHost, Preview: startPrint}
+			if reuseRequested {
+				pool.Alias = startAlias
+			}
 			var pooled runner.PoolRoute
 			if routed && (!startPrint || tier.IsPool()) {
 				_, dbPath, store, openErr := opts.openEnv()
@@ -1226,6 +1233,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					Alias:   startAlias,
 					MCP:     startMCP,
 					Profile: startProfile,
+					Reuse:   reuseRequested,
 				}
 				if tier.IsPool() {
 					request = pooled.SpawnRequest(pool, request)
@@ -1238,11 +1246,13 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				return err
 			}
 			launch := runner.LaunchSelection{Model: startModel}
+			namedModel := startModel
 			if tier.IsPool() {
 				if !pooled.Decision.Selected {
 					return opts.fail(h, pooled.WaitReason)
 				}
 				launch = runner.AccountLaunch(cfg, pooled.Candidate.Model, pooled.Decision.Account)
+				namedModel = pooled.Candidate.Model
 				startEffort = cmp.Or(startEffort, pooled.Candidate.Effort)
 			} else if startModel == "" {
 				launch, err = opts.selectLaunch(cmd.Context(), h, runner.TierCheap)
@@ -1257,7 +1267,38 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 				startOptions = append(startOptions, option)
 			}
-			hc, err := runner.BuildStartCommand(h, launch.Model, startEffort, prompt, "", cfg, startOptions...)
+			var reuse *runner.Reuse
+			harnessPrompt := prompt
+			if reuseRequested {
+				dir := workDir
+				if dir == "" {
+					if dir, err = os.Getwd(); err != nil {
+						return opts.fail(h, err.Error())
+					}
+				}
+				_, _, store, openErr := opts.openEnv()
+				if openErr != nil {
+					return opts.fail(h, openErr.Error())
+				}
+				decided, err := store.DecideReuse(cmd.Context(), cfg, runner.ReuseRequest{
+					Alias:      startAlias,
+					Harness:    h,
+					Model:      namedModel,
+					Cwd:        dir,
+					ConfigHome: runner.ConfigHome(h, slices.Concat(os.Environ(), launch.Env)),
+					Task:       prompt,
+					Preview:    startPrint,
+				})
+				if err := errors.Join(err, store.Close()); err != nil {
+					return opts.fail(h, err.Error())
+				}
+				reuse, harnessPrompt = &decided, decided.Prompt
+				if decided.ResumeID != "" {
+					launch.Model = cmp.Or(namedModel, decided.Previous.Model, launch.Model)
+					startOptions = append(startOptions, runner.WithResume(decided.ResumeID))
+				}
+			}
+			hc, err := runner.BuildStartCommand(h, launch.Model, startEffort, harnessPrompt, "", cfg, startOptions...)
 			if err != nil {
 				return opts.fail(h, err.Error())
 			}
@@ -1422,6 +1463,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				nameSession(recordedID)
 			}
 
+			var used runner.TokenUsage
 			if stdoutPipe != nil {
 				scanner := bufio.NewScanner(stdoutPipe)
 				scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
@@ -1440,6 +1482,8 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					}
 					if recordedID != "" {
 						if usage, ok := runner.ParseHarnessUsageLine(h, line); ok {
+							used.CacheReadTokens = cmp.Or(usage.CacheReadTokens, used.CacheReadTokens)
+							used.CacheWriteTokens = cmp.Or(usage.CacheWriteTokens, used.CacheWriteTokens)
 							if _, _, store, openErr := opts.openEnv(); openErr == nil {
 								_ = store.RecordSessionUsage(cmd.Context(), recordedID, usage)
 								_ = store.Close()
@@ -1473,6 +1517,15 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					_ = runner.SpawnBackgroundSummarize("", dbPath, recordedID, "exit")
 				}
 			}
+			if reuse != nil {
+				report, err := reuse.Report(recordedID, used)
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+				if _, err := fmt.Fprintln(opts.out, report); err != nil {
+					return opts.fail(h, err.Error())
+				}
+			}
 			if startAlias != "" && recordedID == "" {
 				aliasErr = fmt.Errorf("alias %q not assigned: %s reported no session id", startAlias, h)
 			}
@@ -1501,6 +1554,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	startCmd.Flags().StringVar(&startHost, "host", "", "configured host to run on")
 	startCmd.Flags().StringVar(&startTier, "tier", "", "tier supplying model, effort and capability")
 	startCmd.Flags().StringVar(&startAlias, "alias", "", "name the session with this alias; a name in use moves to it")
+	startCmd.Flags().BoolVar(&startReuse, "reuse", false, "resume the --alias session while its cache is warm, else start fresh with its summary (implied by a pool --tier)")
 	startCmd.Flags().BoolVar(&startBackground, "background", false, "queue as a detached job and print its id")
 
 	baseCmd := &cobra.Command{

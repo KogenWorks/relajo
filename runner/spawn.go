@@ -20,6 +20,7 @@ const (
 	executorLogSuffix      = ".executor.log"
 	mcpFlag                = "--mcp"
 	profileFlag            = "--profile"
+	reuseFlag              = "--reuse"
 )
 
 type Spawner struct {
@@ -51,6 +52,7 @@ type SpawnRequest struct {
 	Timeout time.Duration
 	MCP     bool
 	Profile string
+	Reuse   bool
 
 	PoolHarness    string
 	PoolCapability string
@@ -267,6 +269,9 @@ func (s Spawner) Spawn(ctx context.Context, req SpawnRequest) (SpawnResult, erro
 	}
 	if req.Alias != "" {
 		command = append(command, "--alias", req.Alias)
+	}
+	if req.Reuse {
+		command = append(command, reuseFlag)
 	}
 	if req.Profile != "" {
 		command = append(command, profileFlag, req.Profile)

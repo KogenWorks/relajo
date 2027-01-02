@@ -746,9 +746,10 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 	<-hbDone
 	closeOutputFiles()
 
-	finalAnswer, sawEvent := "", false
+	finalAnswer, reuseLine, sawEvent := "", "", false
 	if !exit.abandoned {
 		rateWriter.Flush()
+		reuseLine = rateWriter.reuseLine
 		finalAnswer, sawEvent = strings.TrimSpace(rateWriter.finalAnswer), rateWriter.sawEvent
 	}
 
@@ -789,6 +790,9 @@ func (s *Server) runJob(ctx context.Context, j Job) {
 			return
 		}
 		result = strings.TrimSpace("stopped by runner shutdown\n" + result)
+	}
+	if reuseLine != "" {
+		result = strings.TrimSpace(reuseLine + "\n" + result)
 	}
 	s.finishJob(recordCtx, j.ID, exitCode, result)
 	_ = s.ProcessWakes(ctx)
@@ -1231,6 +1235,7 @@ type rateLimitWriter struct {
 	partial   []byte
 
 	finalAnswer string
+	reuseLine   string
 	sawEvent    bool
 }
 
@@ -1269,6 +1274,9 @@ func (w *rateLimitWriter) processLine(line string) {
 		if keep {
 			_, _ = w.inner.Write([]byte(text + "\n"))
 		}
+	}
+	if summary, ok := reuseSummaryLine(line); ok {
+		w.reuseLine = summary
 	}
 	if answer, ok := harnessFinalAnswer(w.harness, line); ok {
 		w.finalAnswer = answer

@@ -62,6 +62,7 @@ type StartOption func(*startOptions)
 type startOptions struct {
 	relajoMCP *relajoMCPServer
 	profile   *Profile
+	resumeID  string
 }
 
 type relajoMCPServer struct {
@@ -78,6 +79,12 @@ func WithRelajoMCP(relBinary, dbPath string) StartOption {
 func WithProfile(profile Profile) StartOption {
 	return func(options *startOptions) {
 		options.profile = &profile
+	}
+}
+
+func WithResume(sessionID string) StartOption {
+	return func(options *startOptions) {
+		options.resumeID = sessionID
 	}
 }
 
@@ -371,6 +378,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 	}
 	switch harness {
 	case HarnessClaude:
+		sessionID = cmp.Or(options.resumeID, sessionID)
 		if sessionID == "" {
 			sessionID = uuid.NewString()
 		}
@@ -409,7 +417,11 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
-		hc.Args = append(hc.Args, "--session-id", sessionID, prompt)
+		sessionFlag := "--session-id"
+		if options.resumeID != "" {
+			sessionFlag = "--resume"
+		}
+		hc.Args = append(hc.Args, sessionFlag, sessionID, prompt)
 	case HarnessCodex:
 		hc.Args = []string{
 			"codex",
@@ -430,6 +442,10 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
 		}
+		if options.resumeID != "" {
+			hc.Session = options.resumeID
+			hc.Args = append(hc.Args, "resume", options.resumeID)
+		}
 		hc.Args = append(hc.Args, prompt)
 	case HarnessAgy:
 		hc.Args = []string{"agy", "--print", prompt, "--output-format", "stream-json"}
@@ -444,6 +460,10 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		hc.Args = append(hc.Args, effortFlagArgs(model, level)...)
 		if model != "" {
 			hc.Args = append(hc.Args, "--model", model)
+		}
+		if options.resumeID != "" {
+			hc.Session = options.resumeID
+			hc.Args = append(hc.Args, "--conversation", options.resumeID)
 		}
 		hc.Warnings = append(hc.Warnings, "agy has no switch to disable subagents")
 	}

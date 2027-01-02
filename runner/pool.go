@@ -89,12 +89,38 @@ func chooseCandidate(cfg Config, tier string, candidates []Candidate, readings [
 	return best, nil
 }
 
+func (s *Store) reusableCandidates(ctx context.Context, alias string, candidates []Candidate) ([]Candidate, error) {
+	if alias == "" {
+		return nil, nil
+	}
+	sess, found, err := s.aliasedSession(ctx, alias)
+	if err != nil || !found {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(candidates), func(c Candidate) bool {
+		return c.Harness != sess.Harness || !sameModel(sess.Model, c.Model)
+	}), nil
+}
+
+func choosePreferred(cfg Config, tier string, preferred, candidates []Candidate, readings []UsageReading, now time.Time,
+	capabilityBlocker func(Candidate) (string, error),
+) (poolChoice, error) {
+	if len(preferred) > 0 {
+		choice, err := chooseCandidate(cfg, tier, preferred, readings, now, capabilityBlocker)
+		if err != nil || choice.Decision.Selected {
+			return choice, err
+		}
+	}
+	return chooseCandidate(cfg, tier, candidates, readings, now, capabilityBlocker)
+}
+
 type PoolRequest struct {
 	Tier       Tier
 	Harness    string
 	Model      string
 	Capability string
 	Host       string
+	Alias      string
 	Preview    bool
 }
 
@@ -130,7 +156,11 @@ func (s Spawner) RoutePool(ctx context.Context, req PoolRequest) (PoolRoute, err
 	if err != nil {
 		return PoolRoute{}, err
 	}
-	choice, err := chooseCandidate(s.Config, req.Tier.Name, candidates, readings, s.Store.nowTime(),
+	preferred, err := s.Store.reusableCandidates(ctx, req.Alias, candidates)
+	if err != nil {
+		return PoolRoute{}, err
+	}
+	choice, err := choosePreferred(s.Config, req.Tier.Name, preferred, candidates, readings, s.Store.nowTime(),
 		func(Candidate) (string, error) { return "", nil })
 	if err != nil {
 		return PoolRoute{}, err
@@ -159,6 +189,7 @@ type poolCommand struct {
 	flags  map[string]string
 	task   []string
 	mcp    bool
+	reuse  bool
 }
 
 func parsePoolCommand(command []string) (poolCommand, bool) {
@@ -171,6 +202,11 @@ func parsePoolCommand(command []string) (poolCommand, bool) {
 		for len(rest) >= 2 && rest[0] != "--" {
 			if rest[0] == mcpFlag {
 				parsed.mcp = true
+				rest = rest[1:]
+				continue
+			}
+			if rest[0] == reuseFlag {
+				parsed.reuse = true
 				rest = rest[1:]
 				continue
 			}
@@ -188,6 +224,9 @@ func (p poolCommand) resolve(candidate Candidate) []string {
 		"--effort", cmp.Or(p.flags["--effort"], candidate.Effort), "--model", candidate.Model)
 	if alias := p.flags["--alias"]; alias != "" {
 		command = append(command, "--alias", alias)
+	}
+	if p.reuse {
+		command = append(command, reuseFlag)
 	}
 	if profile := p.flags[profileFlag]; profile != "" {
 		command = append(command, profileFlag, profile)
@@ -209,7 +248,14 @@ func (s *Server) routePoolJob(ctx context.Context, job Job, tier Tier, host stri
 	if spawned {
 		candidates, capability = tier.Matching(command.flags["--harness"], command.flags["--model"]), command.flags["--capability"]
 	}
-	choice, err := chooseCandidate(s.Config, tier.Name, candidates, readings, now, func(c Candidate) (string, error) {
+	var preferred []Candidate
+	if command.reuse {
+		var err error
+		if preferred, err = s.Store.reusableCandidates(ctx, command.flags["--alias"], candidates); err != nil {
+			return poolDispatch{}, err
+		}
+	}
+	choice, err := choosePreferred(s.Config, tier.Name, preferred, candidates, readings, now, func(c Candidate) (string, error) {
 		return s.Store.claimBlocker(ctx, host, Job{Capability: cmp.Or(capability, c.Capability)})
 	})
 	if err != nil {

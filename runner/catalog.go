@@ -815,8 +815,18 @@ func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time
 			return RetryDecision{}, err
 		}
 	}
+	dec.SeedPrompt = freshSeedPrompt(sessionID, dec.Reason, sess, message)
+	hc, err := BuildStartCommand(sess.Harness, model, level, dec.SeedPrompt, "", cfg)
+	if err != nil {
+		return RetryDecision{}, err
+	}
+	dec.Command = hc
+	return dec, nil
+}
+
+func freshSeedPrompt(sessionID, reason string, sess Session, message string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Continuing in a fresh session from %s (%s).\n", sessionID, dec.Reason)
+	fmt.Fprintf(&b, "Continuing in a fresh session from %s (%s).\n", sessionID, reason)
 	if sess.Outcome != "" {
 		fmt.Fprintf(&b, "Previous outcome: %s\n", sess.Outcome)
 	}
@@ -829,13 +839,7 @@ func DecideRetry(sess Session, cfg Config, message, effort string, now time.Time
 	if message != "" {
 		fmt.Fprintf(&b, "\nFollow-up:\n%s", message)
 	}
-	dec.SeedPrompt = b.String()
-	hc, err := BuildStartCommand(sess.Harness, model, level, dec.SeedPrompt, "", cfg)
-	if err != nil {
-		return RetryDecision{}, err
-	}
-	dec.Command = hc
-	return dec, nil
+	return b.String()
 }
 
 type ScannedSession struct {
