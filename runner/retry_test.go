@@ -31,7 +31,7 @@ func TestRetryJob(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			store, err := OpenStore(filepath.Join(t.TempDir(), "rel.db"))
+			store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "rel.db"))
 			if err != nil {
 				t.Fatal(err)
 			}

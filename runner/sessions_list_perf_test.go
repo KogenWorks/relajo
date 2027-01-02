@@ -85,7 +85,7 @@ func explainPlan(t *testing.T, store *Store, query string, args ...any) string {
 func TestSessionsListUsesIndexesAndPreservesOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "rel.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "rel.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

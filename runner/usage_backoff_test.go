@@ -17,7 +17,7 @@ func TestPollUsageBacksOffWhileNetworkIsUnreachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	store, err := runner.OpenStore(filepath.Join(dir, "relajo.db"))
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(filepath.Join(dir, "relajo.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

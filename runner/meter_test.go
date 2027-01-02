@@ -306,7 +306,7 @@ func TestServerTickSelectsAccountAndPollsUsage(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "rel.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

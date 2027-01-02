@@ -514,6 +514,9 @@ func TestOverlappingWritesKeepOneSearchRow(t *testing.T) {
 	for _, tc := range searchRowSessionIDs {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rel.db")
+			if err := runner.CopyCurrentSchemaDatabase(path); err != nil {
+				t.Fatalf("CopyCurrentSchemaDatabase: got %v, want nil", err)
+			}
 			stores := make([]*runner.Store, 4)
 			for i := range stores {
 				store, err := runner.OpenStore(path)
@@ -982,7 +985,7 @@ func TestScanIndexesEachAntigravityCLIConversationOnce(t *testing.T) {
 
 func TestSearchSessionsMatchesPointerValues(t *testing.T) {
 	ctx := context.Background()
-	store, err := runner.OpenStore(filepath.Join(t.TempDir(), "rel.db"))
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "rel.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

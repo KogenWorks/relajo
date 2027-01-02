@@ -36,7 +36,7 @@ func TestStatusPollsRemoteHostOnlyWhenTargeted(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store, err := OpenStore(filepath.Join(t.TempDir(), "status.db"))
+			store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "status.db"))
 			if err != nil {
 				t.Fatalf("got OpenStore error %v, want nil", err)
 			}
@@ -89,7 +89,7 @@ func TestStatusReadsShownStartTimeOfAnotherHost(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store, err := OpenStore(filepath.Join(t.TempDir(), "status.db"))
+			store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "status.db"))
 			if err != nil {
 				t.Fatalf("got OpenStore error %v, want nil", err)
 			}

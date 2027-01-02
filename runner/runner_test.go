@@ -43,9 +43,9 @@ func (s *stubWakeRunner) Calls() []runner.HarnessCommand {
 
 func openTestStore(t *testing.T) *runner.Store {
 	t.Helper()
-	store, err := runner.OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
-		t.Fatalf("OpenStore() error = %v", err)
+		t.Fatalf("OpenStoreOnCurrentSchemaCopy() error = %v", err)
 	}
 	t.Cleanup(func() {
 		if err := store.Close(); err != nil {

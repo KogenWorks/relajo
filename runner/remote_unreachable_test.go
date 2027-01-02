@@ -51,7 +51,7 @@ func TestRemoteJobsFollowHostReachability(t *testing.T) {
 	for _, tc := range polls {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+			store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 			if err != nil {
 				t.Fatalf("got OpenStore error %v, want nil", err)
 			}
@@ -95,7 +95,7 @@ func TestRemoteJobsFollowHostReachability(t *testing.T) {
 
 func TestWaitReturnsWhenOnlyUnreachableJobsArePending(t *testing.T) {
 	t.Parallel()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("got OpenStore error %v, want nil", err)
 	}

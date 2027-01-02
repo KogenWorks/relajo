@@ -170,7 +170,7 @@ func TestFindEligibleHostsForCapability(t *testing.T) {
 
 func TestHostSnapshotLoadMetricsRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestHostSnapshotLoadMetricsRoundTrip(t *testing.T) {
 func TestRouteSelectsHealthierHostFromFreshCacheWithoutSSHProbes(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1700000000, 0)
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestRouteSelectsHealthierHostFromFreshCacheWithoutSSHProbes(t *testing.T) {
 func TestRouteProbesStaleSnapshotsAndCachesResult(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1700000000, 0)
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestRouteProbesStaleSnapshotsAndCachesResult(t *testing.T) {
 
 func TestRouteSingleEligibleHostSkipsProbe(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -376,7 +376,7 @@ func TestRouteSingleEligibleHostSkipsProbe(t *testing.T) {
 func TestRoutePrefersReachableOverUnreachableHost(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1700000000, 0)
-	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}

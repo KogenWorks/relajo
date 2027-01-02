@@ -62,7 +62,7 @@ func TestPoolDispatchKeepsRelajoMCPRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(dir, "rel.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

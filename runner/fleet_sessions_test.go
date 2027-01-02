@@ -7,7 +7,7 @@ import (
 )
 
 func TestFleetSessionsQueryDoesNotScanSessionHistory(t *testing.T) {
-	store, err := OpenStore(filepath.Join(t.TempDir(), "rel.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "rel.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: got %v, want nil", err)
 	}

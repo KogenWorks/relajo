@@ -18,7 +18,7 @@ func TestAddJobSignalsListeningRunner(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	store, err := OpenStore(filepath.Join(dir, "q.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(dir, "q.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

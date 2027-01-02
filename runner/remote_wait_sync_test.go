@@ -44,7 +44,7 @@ func TestJobWaitSyncsRemoteCompletion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dbPath := filepath.Join(t.TempDir(), "remote-wait.db")
-			store, err := runner.OpenStore(dbPath)
+			store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 			if err != nil {
 				t.Fatalf("OpenStore error = %v", err)
 			}
@@ -112,7 +112,7 @@ func TestJobWaitSyncsRemoteCompletion(t *testing.T) {
 func TestSyncRemoteJobsHandlesUnconfiguredAndSSHErrors(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "sync.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}

@@ -18,7 +18,7 @@ const (
 func TestJobWaitWakesPromptlyOnFinish(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "wait.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}
@@ -69,7 +69,7 @@ func TestJobWaitWakesPromptlyOnFinish(t *testing.T) {
 func TestJobWaitWakesPromptlyAcrossStores(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "cross.db")
-	serverStore, err := runner.OpenStore(dbPath)
+	serverStore, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore server error = %v", err)
 	}
@@ -125,7 +125,7 @@ func TestJobWaitWakesPromptlyAcrossStores(t *testing.T) {
 func TestJobWaitDoesNotReapOrPollRemoteHosts(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "no-reap.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}
@@ -195,7 +195,7 @@ func TestJobWaitDoesNotReapOrPollRemoteHosts(t *testing.T) {
 
 func TestJobWaitReportsEachJobAsItEnds(t *testing.T) {
 	t.Parallel()
-	store, err := runner.OpenStore(filepath.Join(t.TempDir(), "stream.db"))
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "stream.db"))
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}

@@ -13,7 +13,7 @@ import (
 
 func TestFleetSnapshotBoundAndFull(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

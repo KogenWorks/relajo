@@ -65,7 +65,7 @@ type decodedRPCResponse struct {
 func newConcurrentTestMCP(t *testing.T, ssh runner.SSHRunner, timeout time.Duration) (*runner.Store, *runner.MCPServer) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}

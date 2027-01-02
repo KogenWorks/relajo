@@ -20,7 +20,7 @@ import (
 func TestServerConcurrentJobCompletionsPersistAllResults(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "relajo.db")
-	store, err := OpenStore(dbPath)
+	store, err := OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestServerConcurrentJobCompletionsPersistAllResults(t *testing.T) {
 func TestStoreFinishJobRetriesAfterExternalLock(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "relajo.db")
-	store, err := OpenStore(dbPath)
+	store, err := OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestStoreFinishJobRetriesAfterExternalLock(t *testing.T) {
 func TestServerStaysAliveOnTransientSQLiteBusy(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "relajo.db")
-	store, err := OpenStore(dbPath)
+	store, err := OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

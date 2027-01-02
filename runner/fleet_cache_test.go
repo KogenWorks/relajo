@@ -24,7 +24,7 @@ func (c *countingSSHRunner) RunSSH(_ context.Context, _ string, _ []string, _ io
 
 func TestFleetSnapshotCachedVsRefresh(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

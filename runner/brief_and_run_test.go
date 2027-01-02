@@ -15,7 +15,7 @@ func openBriefTestMCP(t *testing.T) (*MCPServer, *Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "rel.db")
-	store, err := OpenStore(dbPath)
+	store, err := OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

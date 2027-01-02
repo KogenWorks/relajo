@@ -34,7 +34,7 @@ func writeConfigWithMtime(t *testing.T, path, content string, mtime time.Time) {
 func newReloadTestMCP(t *testing.T, configPath, relBinary string) (*runner.Store, *runner.MCPServer) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore error = %v", err)
 	}

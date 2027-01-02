@@ -63,7 +63,7 @@ func (s stubResourceReader) ReadResources(_ context.Context, _ string) (HostReso
 
 func TestHostProberFiltersHealthyAndOverwritesSnapshot(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestHostProberFiltersHealthyAndOverwritesSnapshot(t *testing.T) {
 
 func TestHostScopedCapabilitiesDoNotCollide(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestDispatchHeadroomChecksAndRefusalOnlyRecording(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+			store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 			if err != nil {
 				t.Fatalf("OpenStore: %v", err)
 			}
@@ -422,7 +422,7 @@ func TestDefaultConfigContentHasNoOwnerSpecificCapabilities(t *testing.T) {
 
 func TestHostScopedCapabilityClaimRespectsHostLimit(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -489,7 +489,7 @@ func TestHostScopedCapabilityClaimRespectsHostLimit(t *testing.T) {
 
 func TestSaveHostProbeKeepsCustomLimitsAndAppliesDeclaredOnes(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
@@ -541,7 +541,7 @@ func (s *sequenceResourceReader) ReadResources(_ context.Context, _ string) (Hos
 
 func TestDispatchRecordsHeadroomWaitOnlyWhenViolatedFloorChanges(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "relajo.db"))
+	store, err := OpenStoreOnCurrentSchemaCopy(filepath.Join(t.TempDir(), "relajo.db"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}

@@ -19,9 +19,9 @@ func float64Ptr(v float64) *float64 { return &v }
 func openEventsTestStore(t *testing.T, now time.Time) *runner.Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "relajo.db")
-	store, err := runner.OpenStore(dbPath)
+	store, err := runner.OpenStoreOnCurrentSchemaCopy(dbPath)
 	if err != nil {
-		t.Fatalf("OpenStore() error = %v", err)
+		t.Fatalf("OpenStoreOnCurrentSchemaCopy() error = %v", err)
 	}
 	store.Now = func() time.Time { return now }
 	t.Cleanup(func() { _ = store.Close() })
