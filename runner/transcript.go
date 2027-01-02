@@ -24,6 +24,11 @@ const (
 const taskNoticeTag = "<task-notification>"
 
 const (
+	agyCheckpointType = "CHECKPOINT"
+	agyUserInputType  = "USER_INPUT"
+)
+
+const (
 	HarnessClaude = "claude"
 	HarnessCodex  = "codex"
 	HarnessAgy    = "agy"
@@ -50,6 +55,7 @@ type transcriptEvent struct {
 	Time          time.Time
 	Action        string
 	UserText      string
+	UserInput     bool
 	Compaction    bool
 	ToolCall      bool
 	ExecutedTool  bool
@@ -509,11 +515,12 @@ func extractAgyEvent(raw map[string]any) transcriptEvent {
 	if status != "" && typ != "" {
 		ev.Action = typ + ":" + status
 	}
-	if strings.Contains(strings.ToLower(typ), "compact") {
+	if typ == agyCheckpointType || strings.Contains(strings.ToLower(typ), "compact") {
 		ev.Compaction = true
 		ev.Action = "compaction"
 		return ev
 	}
+	ev.UserInput = typ == agyUserInputType
 	if typ == "user" || strings.ToLower(asString(raw["source"])) == "user" {
 		if txt := extractText(raw["content"]); txt != "" {
 			ev.UserText = txt

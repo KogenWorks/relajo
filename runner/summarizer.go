@@ -58,7 +58,7 @@ func CountUserTurnsInSlice(harness, slice string) int {
 			continue
 		}
 		ev := extractEvent(harness, raw)
-		if strings.TrimSpace(ev.UserText) != "" {
+		if ev.UserInput || strings.TrimSpace(ev.UserText) != "" {
 			count++
 		}
 	}

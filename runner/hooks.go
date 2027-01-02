@@ -663,6 +663,19 @@ func sessionFromHookInput(in HookInput, envSession, runtimeState string) Session
 	return sess
 }
 
+func withAgyTranscriptCounts(sess Session) (Session, error) {
+	if sess.Harness != HarnessAgy {
+		return sess, nil
+	}
+	checkpoints, err := ScanTranscriptCompactions(sess.Harness, sess.Transcript)
+	if err != nil {
+		return Session{}, err
+	}
+	sess.CompactionCount = checkpoints.Count
+	sess.UserTurnCount = CountUserTurnsInFile(sess.Harness, sess.Transcript)
+	return sess, nil
+}
+
 func (in HookInput) isClaudePayload() bool {
 	return !in.CamelCase && in.SessionID != "" && (in.Harness == "" || in.Harness == HarnessClaude)
 }
@@ -691,6 +704,13 @@ func RecordHookSessionActivity(ctx context.Context, store *Store, in HookInput, 
 	sess := sessionFromHookInput(in, envSession, RuntimeBusy)
 	if sess.ID == "" {
 		return nil
+	}
+	if sess.Harness == HarnessAgy {
+		incUserTurn = false
+	}
+	sess, err := withAgyTranscriptCounts(sess)
+	if err != nil {
+		return err
 	}
 	if err := store.RecordSessionHookEvent(ctx, sess, incUserTurn, isTool, false, false); err != nil {
 		return err
@@ -924,7 +944,10 @@ func AppendPostToolUseMessages(existing []byte, msgText string) ([]byte, error) 
 
 func HandleStop(ctx context.Context, store *Store, in HookInput) error {
 	if sessID := in.EffectiveSessionID(""); sessID != "" {
-		sess := sessionFromHookInput(in, "", RuntimeIdle)
+		sess, err := withAgyTranscriptCounts(sessionFromHookInput(in, "", RuntimeIdle))
+		if err != nil {
+			return err
+		}
 		if err := store.RecordSessionHookEvent(ctx, sess, false, false, true, false); err != nil {
 			return err
 		}

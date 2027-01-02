@@ -858,6 +858,10 @@ func ScanAndIndexSessions(ctx context.Context, store *Store, home, namespace, ho
 		if userTurns < 2 {
 			sess.Outcome = OutcomeTrivial
 		}
+		sess, err = withAgyTranscriptCounts(sess)
+		if err != nil {
+			return indexed, err
+		}
 		if err := store.UpsertSession(ctx, sess); err != nil {
 			return indexed, err
 		}
