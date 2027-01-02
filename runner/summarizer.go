@@ -195,6 +195,11 @@ func ShouldSummarizeIncremental(sess Session, cfg Config, trigger string, fileSi
 	return false
 }
 
+const (
+	summaryUserPrefix      = "User: "
+	summaryAssistantPrefix = "Assistant: "
+)
+
 type LocalSummarizer struct{}
 
 func (LocalSummarizer) Summarize(_ context.Context, req SummarizeRequest) (SummarizeResult, error) {
@@ -244,10 +249,10 @@ func extractKeyLinesFromSlice(harness, slice string) []string {
 		}
 		user, assistant := spokenText(raw, ev)
 		if txt := compactLine(user); txt != "" {
-			out = append(out, "User: "+txt)
+			out = append(out, summaryUserPrefix+txt)
 		}
 		if txt := compactLine(assistant); txt != "" {
-			out = append(out, "Assistant: "+txt)
+			out = append(out, summaryAssistantPrefix+txt)
 		}
 	}
 	if len(out) == 0 && len(tools) > 0 {

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -67,7 +68,13 @@ const (
 	DefaultRetryMessage       = "Retry the previous task."
 )
 
-const maxChildDigestLines = 10
+const (
+	maxChildDigestLines          = 10
+	maxChildDigestBytes          = 600
+	maxChildDigestPointerReserve = 200
+	childDigestPointerPrefix     = "Pointers: "
+	childDigestPointerSeparator  = ", "
+)
 
 func EffectiveRuntimeState(sess Session) string {
 	if sess.State == StateStuck || sess.RuntimeState == RuntimeStuck {
@@ -595,35 +602,101 @@ func FormatChildSummaryDigest(sess Session) string {
 	if outcome == "" {
 		outcome = OutcomeClaimedDone
 	}
-	lines := []string{
-		fmt.Sprintf("Child %s summary (outcome=%s, harness=%s)", sess.ID, outcome, sess.Harness),
+	header := fmt.Sprintf("Child %s summary (outcome=%s, harness=%s)", sess.ID, outcome, sess.Harness)
+	status := lastAssistantMessage(sess.Harness, sess.Transcript)
+	if status == "" {
+		status = summaryWithoutSupersededTurns(sess.Summary)
 	}
-	if summary := strings.TrimSpace(sess.Summary); summary != "" {
-		for _, ln := range strings.Split(summary, "\n") {
-			ln = strings.TrimSpace(ln)
-			if ln != "" {
-				lines = append(lines, ln)
-			}
+	maxStatusLines := maxChildDigestLines - 1
+	pointerReserve := 0
+	if len(sess.Pointers) > 0 {
+		maxStatusLines--
+		wholePointerLine := "\n" + childDigestPointerPrefix + strings.Join(sess.Pointers, childDigestPointerSeparator)
+		pointerReserve = min(len(wholePointerLine), maxChildDigestPointerReserve)
+	}
+	digest := header
+	status = firstNonBlankLines(strings.ToValidUTF8(status, ""), maxStatusLines)
+	status = strings.TrimSpace(cutAtRuneBoundary(status, maxChildDigestBytes-len(header)-len("\n")-pointerReserve))
+	if status != "" {
+		digest += "\n" + status
+	}
+	if pointerLine := wholePointersWithin(sess.Pointers, maxChildDigestBytes-len(digest)-len("\n")); pointerLine != "" {
+		digest += "\n" + pointerLine
+	}
+	return digest
+}
+
+func lastAssistantMessage(harness, transcript string) string {
+	data, _, err := ReadTranscriptFromOffset(transcript, 0)
+	if err != nil {
+		return ""
+	}
+	last := ""
+	for _, line := range strings.Split(data, "\n") {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			continue
+		}
+		_, assistant := spokenText(raw, extractEvent(harness, raw))
+		if assistant = strings.TrimSpace(assistant); assistant != "" {
+			last = assistant
 		}
 	}
-	var pointerLine string
-	if len(sess.Pointers) > 0 {
-		pointerLine = "Pointers: " + strings.Join(sess.Pointers, ", ")
+	return last
+}
+
+func summaryWithoutSupersededTurns(summary string) string {
+	var kept []string
+	lastAssistant := -1
+	for _, line := range strings.Split(summary, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, summaryUserPrefix) {
+			continue
+		}
+		if strings.HasPrefix(line, summaryAssistantPrefix) {
+			if lastAssistant >= 0 {
+				kept[lastAssistant] = ""
+			}
+			lastAssistant = len(kept)
+		}
+		kept = append(kept, line)
 	}
-	maxBody := maxChildDigestLines
-	if pointerLine != "" {
-		maxBody = maxChildDigestLines - 1
+	return strings.Join(kept, "\n")
+}
+
+func firstNonBlankLines(text string, limit int) string {
+	var kept []string
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" && len(kept) < limit {
+			kept = append(kept, line)
+		}
 	}
-	if len(lines) > maxBody {
-		lines = lines[:maxBody]
+	return strings.Join(kept, "\n")
+}
+
+func cutAtRuneBoundary(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
 	}
-	if pointerLine != "" {
-		lines = append(lines, pointerLine)
+	end := max(maxBytes, 0)
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
 	}
-	if len(lines) > maxChildDigestLines {
-		lines = lines[:maxChildDigestLines]
+	return text[:end]
+}
+
+func wholePointersWithin(pointers []string, maxBytes int) string {
+	line := ""
+	for _, pointer := range pointers {
+		next := line + childDigestPointerSeparator + pointer
+		if line == "" {
+			next = childDigestPointerPrefix + pointer
+		}
+		if len(next) <= maxBytes {
+			line = next
+		}
 	}
-	return strings.Join(lines, "\n")
+	return line
 }
 
 func EnqueueAndDeliverChildDigest(ctx context.Context, store *Store, cfg Config, wr ResumeRunner, child Session, now time.Time) (Message, bool, error) {

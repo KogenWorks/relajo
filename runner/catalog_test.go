@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KogenWorks/relajo/runner"
 )
@@ -628,6 +629,77 @@ func TestChildSummaryDigestAndParentDelivery(t *testing.T) {
 	undelivered, err := store.TakeUndeliveredMessages(ctx, "parent-codex")
 	if err != nil || len(undelivered) != 1 {
 		t.Fatalf("expected 1 queued message for hook fallback, got %d err=%v", len(undelivered), err)
+	}
+}
+
+func TestChildSummaryDigestCarriesLastAssistantMessageOfTranscript(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	lines := []string{`{"type":"user","message":{"content":"PARENTPROMPT rework"}}`}
+	for i := range 12 {
+		lines = append(lines, fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"text","text":"INTERMEDIATE %d"}]}}`, i))
+	}
+	lines = append(lines,
+		`{"type":"user","message":{"content":"PARENTFOLLOWUP finish"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"FINALSTATUS done"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}`,
+	)
+	transcript := filepath.Join(t.TempDir(), "child.jsonl")
+	if err := os.WriteFile(transcript, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSession(ctx, runner.Session{ID: "child-digest", Harness: runner.HarnessClaude, Transcript: transcript}); err != nil {
+		t.Fatal(err)
+	}
+	child, _, err := runner.SummarizeSession(ctx, store, runner.Config{}, runner.LocalSummarizer{}, "child-digest", runner.SummarizeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runner.FormatChildSummaryDigest(child)
+	want := "Child child-digest summary (outcome=claimed_done, harness=claude)\nFINALSTATUS done"
+	if got != want {
+		t.Fatalf("digest: got %q, want %q", got, want)
+	}
+}
+
+func TestChildSummaryDigestByteBoundKeepsWholePointers(t *testing.T) {
+	pointers := []string{"commit:1a2b3c4d5e"}
+	for i := range 20 {
+		pointers = append(pointers, fmt.Sprintf("artifact:runner/generated_source_file_number_%d.go", i))
+	}
+	got := runner.FormatChildSummaryDigest(runner.Session{
+		ID:       "child-long",
+		Harness:  runner.HarnessClaude,
+		Summary:  "FINALSTATUS " + strings.Repeat("é", 2000),
+		Pointers: pointers,
+	})
+	if len(got) > 600 || !utf8.ValidString(got) {
+		t.Fatalf("digest: got %d bytes, valid=%v, want at most 600 bytes of valid UTF-8", len(got), utf8.ValidString(got))
+	}
+	if !strings.Contains(got, "\nFINALSTATUS ééé") {
+		t.Fatalf("digest: got %q, want the start of the status", got)
+	}
+	_, listed, found := strings.Cut(got, "\nPointers: ")
+	if !found || !strings.HasPrefix(listed, "commit:1a2b3c4d5e, ") {
+		t.Fatalf("digest: got %q, want pointers starting with the commit", got)
+	}
+	for _, pointer := range strings.Split(listed, ", ") {
+		if !slices.Contains(pointers, pointer) {
+			t.Fatalf("pointer: got %q, want a whole one", pointer)
+		}
+	}
+}
+
+func TestChildSummaryDigestWithoutTranscriptDropsSupersededTurns(t *testing.T) {
+	got := runner.FormatChildSummaryDigest(runner.Session{
+		ID:         "child-gone",
+		Harness:    runner.HarnessClaude,
+		Transcript: filepath.Join(t.TempDir(), "missing.jsonl"),
+		Summary:    "User: PARENTPROMPT\nAssistant: INTERMEDIATE\nTests green\nUser: PARENTFOLLOWUP\nAssistant: FINALSTATUS done",
+	})
+	want := "Child child-gone summary (outcome=claimed_done, harness=claude)\nTests green\nAssistant: FINALSTATUS done"
+	if got != want {
+		t.Fatalf("digest: got %q, want %q", got, want)
 	}
 }
 
