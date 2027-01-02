@@ -94,7 +94,25 @@ func (s *Store) ExportAliasRows(ctx context.Context, since int64) ([]CatalogRow,
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(rows, func(row CatalogRow) bool { return len(row.AliasRecords) == 0 }), nil
+	rows = slices.DeleteFunc(rows, func(row CatalogRow) bool { return len(row.AliasRecords) == 0 })
+	for i, row := range rows {
+		rows[i] = aliasRoutingRow(row)
+	}
+	return rows, nil
+}
+
+func aliasRoutingRow(row CatalogRow) CatalogRow {
+	return CatalogRow{
+		ID:           row.ID,
+		Namespace:    row.Namespace,
+		Harness:      row.Harness,
+		Kind:         row.Kind,
+		Host:         row.Host,
+		Cwd:          row.Cwd,
+		Model:        row.Model,
+		SupersededBy: row.SupersededBy,
+		AliasRecords: row.AliasRecords,
+	}
 }
 
 func (s *Store) MergeAliasRows(ctx context.Context, rows []CatalogRow) (int, error) {

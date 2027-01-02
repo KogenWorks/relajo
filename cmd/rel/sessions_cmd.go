@@ -550,7 +550,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 	exportCmd.Flags().StringVar(&exportSince, "since", "", "only rows updated at or after this time (RFC 3339 or Unix seconds)")
 	exportCmd.Flags().StringVar(&exportID, "id", "", "only this session, if this machine owns it")
 
-	exportCmd.Flags().BoolVar(&exportAliases, "aliases", false, "only sessions that have or had an alias")
+	exportCmd.Flags().BoolVar(&exportAliases, "aliases", false, "only routing fields and alias records of sessions that have or had an alias")
 
 	importCmd := &cobra.Command{
 		Use:   "import",
