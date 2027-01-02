@@ -1080,7 +1080,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					}
 				}
 				if !live {
-					return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago)", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes))
+					return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago); resuming will send the whole history again without the prompt cache, to resume anyway run: rel sessions resume %s --force", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes, args[0]))
 				}
 			}
 			if message == "" {
