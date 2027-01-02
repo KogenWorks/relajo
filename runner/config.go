@@ -105,6 +105,7 @@ type Config struct {
 	StandingOrdersPointers     []string
 	Prefer                     []string
 	Tiers                      map[string]Tier
+	Profiles                   map[string]Profile
 	Hosts                      map[string]HostConfig
 	Accounts                   map[string]AccountConfig
 	CacheTTLs                  map[string]CacheTTLConfig
@@ -147,6 +148,7 @@ func LoadConfig(path string) (Config, error) {
 		CommitmentDeltaBytes: DefaultCommitmentDeltaBytes,
 		EventRetentionDays:   DefaultEventRetentionDays,
 		Tiers:                map[string]Tier{},
+		Profiles:             map[string]Profile{},
 		Hosts:                map[string]HostConfig{},
 		Accounts:             map[string]AccountConfig{},
 		CacheTTLs:            map[string]CacheTTLConfig{},
@@ -202,6 +204,17 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t := cfg.Tiers[tierName]
 				t.Name = tierName
 				cfg.Tiers[tierName] = t
+			} else if strings.HasPrefix(section, "profiles.") {
+				profileName := strings.TrimSpace(strings.TrimPrefix(section, "profiles."))
+				if profileName == "" {
+					return cfg, fmt.Errorf("%s:%d: empty profile name", cfg.Path, lineNum)
+				}
+				if cfg.Profiles == nil {
+					cfg.Profiles = map[string]Profile{}
+				}
+				profile := cfg.Profiles[profileName]
+				profile.Name = profileName
+				cfg.Profiles[profileName] = profile
 			} else if strings.HasPrefix(section, "hosts.") {
 				hostPart := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
 				if hostName, sub, hasSub := strings.Cut(hostPart, "."); hasSub && sub == "limits" {
@@ -432,6 +445,13 @@ func parseConfigTOML(cfg Config, content string) (Config, error) {
 				t.Description = s
 			}
 			cfg.Tiers[tierName] = t
+		} else if strings.HasPrefix(section, "profiles.") {
+			profileName := strings.TrimSpace(strings.TrimPrefix(section, "profiles."))
+			profile := cfg.Profiles[profileName]
+			if err := setProfileKey(&profile, key, val); err != nil {
+				return cfg, fmt.Errorf("%s:%d: %s.%s: %w", cfg.Path, lineNum, section, key, err)
+			}
+			cfg.Profiles[profileName] = profile
 		} else if strings.HasPrefix(section, "hosts.") {
 			hostPart := strings.TrimSpace(strings.TrimPrefix(section, "hosts."))
 			if cfg.Hosts == nil {

@@ -189,6 +189,9 @@ func (p poolCommand) resolve(candidate Candidate) []string {
 	if alias := p.flags["--alias"]; alias != "" {
 		command = append(command, "--alias", alias)
 	}
+	if profile := p.flags[profileFlag]; profile != "" {
+		command = append(command, profileFlag, profile)
+	}
 	if p.mcp {
 		command = append(command, mcpFlag)
 	}

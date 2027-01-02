@@ -58,6 +58,7 @@ func (m *MCPServer) tools(cfg Config) []mcpTool {
 				{name: "env", kind: "object"},
 				{name: "timeout", kind: "string"},
 				{name: "mcp", kind: "boolean"},
+				{name: "profile", kind: "string"},
 			},
 			call: m.spawn,
 		},
@@ -356,6 +357,21 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	if err != nil {
 		return "", err
 	}
+	withMCP, _ := args["mcp"].(bool)
+	profileName := stringArgument(args, "profile")
+	var poolHarnessFilter string
+	if profileName != "" {
+		harness := tier.Harness
+		if tier.IsPool() {
+			harness, poolHarnessFilter = HarnessClaude, HarnessClaude
+			if len(tier.Matching(poolHarnessFilter, "")) == 0 {
+				return "", fmt.Errorf("tier %q has no %s candidate for profile %q", tierName, HarnessClaude, profileName)
+			}
+		}
+		if _, err := cfg.LookupProfile(profileName, harness, withMCP); err != nil {
+			return "", err
+		}
+	}
 	effort, err := ValidateEffort(tier.Effort)
 	if err != nil {
 		return "", fmt.Errorf("tier %q has invalid effort in %s: %w", tierName, cfg.Path, err)
@@ -364,7 +380,6 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 	if err != nil {
 		return "", err
 	}
-	withMCP, _ := args["mcp"].(bool)
 	spawner := Spawner{
 		Store:           m.Store,
 		Config:          cfg,
@@ -384,11 +399,12 @@ func (m *MCPServer) spawn(ctx context.Context, cfg Config, args map[string]any) 
 		Env:     envArgument(args),
 		Timeout: jobTimeout,
 		MCP:     withMCP,
+		Profile: profileName,
 	}
 	var route Route
 	if tier.IsPool() {
 		request.Effort = ""
-		pool := PoolRequest{Tier: tier, Capability: stringArgument(args, "capability"), Host: stringArgument(args, "host")}
+		pool := PoolRequest{Tier: tier, Harness: poolHarnessFilter, Capability: stringArgument(args, "capability"), Host: stringArgument(args, "host")}
 		routed, routeErr := spawner.RoutePool(ctx, pool)
 		if routeErr == nil {
 			route, request = routed.Route, routed.SpawnRequest(pool, request)

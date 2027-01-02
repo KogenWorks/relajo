@@ -82,6 +82,20 @@ rel sessions start codex --mcp -- "delegate the parts of this task"
 
 A `claude` worker loads no other configured MCP server either way; a requested one gets the `relajo` server of the running `rel` binary and its database. A `codex` worker is started with `mcp_servers.relajo` disabled; a requested one uses the server that `rel init` registered. An `agy` worker runs as the custom agent `relajo-worker`, which `rel` writes to `~/.gemini/config/agents/relajo-worker.md` before the worker starts and which loads no configured MCP server; a requested one selects no agent.
 
+A named profile scopes one `claude` worker to its role. Define it in the config and select it with `rel sessions start claude --profile <name>` or with `"profile": "<name>"` in `relajo_spawn`:
+
+```toml
+[profiles.minimal]
+system_prompt = "Answer the task."
+tools = []
+disallowed_tools = ["Edit", "Write"]
+mcp = "none"
+skills = false
+setting_sources = []
+```
+
+Every key is optional. `system_prompt` becomes `--system-prompt`, `tools` becomes `--tools`, `disallowed_tools` is added to `--disallowedTools` (`Agent` is always there), `mcp = "none"` keeps `--strict-mcp-config` and refuses `--mcp`, `skills = false` passes `--disable-slash-commands`, and `setting_sources` (`user`, `project`, `local`, or `[]` for none) becomes `--setting-sources`. A key left out keeps the worker default, including no skills. Without `user`, `project` and `local` settings the worker also runs none of the hooks configured there. An unknown profile, a profile key `rel` does not know, and a profile for a `codex` or `agy` worker are refused before anything starts; a pool tier with a profile uses only its `claude` candidates. A job sent to another host reads the profile from that host's config too. A resumed session does not get the profile again.
+
 Do not poll workers on a timer. `rel job wait <job id>...` blocks until all listed jobs end and prints each job's status and final answer as soon as that job ends (`--any`: returns when the first one ends and prints the status of every listed job). `--timeout 90s` limits the wait; the default is the calling session's provider cache window minus 1 minute, after which it prints the progress so far. `relajo_status` accepts several ids, or none for active and recent jobs; the call without an id shows the stored state of remote jobs without SSH. A job's result is the worker's final answer, or its plain output when there is no structured answer.
 
 The MCP instructions ask callers to request this reply shape in each task, and ask a worker that reads them to answer that way. `rel` does not rewrite task text, so a leaf worker without the MCP server only knows the shape if its task says so:

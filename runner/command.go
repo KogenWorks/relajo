@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -26,6 +27,7 @@ const (
 	claudeBypassModeName   = "bypassPermissions"
 	codexBypassFlag        = "--dangerously-bypass-approvals-and-sandbox"
 	agySkipPermissionsFlag = "--dangerously-skip-permissions"
+	nativeSubagentTool     = "Agent"
 )
 
 func claudeBypassArgs() []string {
@@ -59,6 +61,7 @@ type StartOption func(*startOptions)
 
 type startOptions struct {
 	relajoMCP *relajoMCPServer
+	profile   *Profile
 }
 
 type relajoMCPServer struct {
@@ -70,6 +73,28 @@ func WithRelajoMCP(relBinary, dbPath string) StartOption {
 	return func(options *startOptions) {
 		options.relajoMCP = &relajoMCPServer{relBinary: relBinary, dbPath: dbPath}
 	}
+}
+
+func WithProfile(profile Profile) StartOption {
+	return func(options *startOptions) {
+		options.profile = &profile
+	}
+}
+
+func claudeScopeArgs(profile Profile) (tools, scope []string) {
+	toolList, systemPrompt := DefaultWorkerTools, cmp.Or(profile.SystemPrompt, DefaultWorkerSystemPrompt)
+	if profile.Tools != nil {
+		toolList = strings.Join(profile.Tools, ",")
+	}
+	if !profile.Skills {
+		scope = append(scope, "--disable-slash-commands")
+	}
+	if profile.SettingSources != nil {
+		scope = append(scope, "--setting-sources", strings.Join(profile.SettingSources, ","))
+	}
+	disallowed := append([]string{nativeSubagentTool}, profile.DisallowedTools...)
+	scope = append(scope, "--system-prompt", systemPrompt, "--disallowedTools", strings.Join(disallowed, ","))
+	return []string{"--tools", toolList}, scope
 }
 
 func (hc *HarnessCommand) disableRelajoMCP(harness string) {
@@ -338,6 +363,9 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 	for _, apply := range opts {
 		apply(&options)
 	}
+	if options.profile != nil && harness != HarnessClaude {
+		return HarnessCommand{}, fmt.Errorf("profile %q needs a %s worker, not %q", options.profile.Name, HarnessClaude, harness)
+	}
 	hc := HarnessCommand{
 		Env: []string{"RELAJO_ROLE=worker"},
 	}
@@ -351,13 +379,17 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 		if strings.Contains(strings.ToLower(model), "haiku") {
 			hc.Env = append(hc.Env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000")
 		}
-		hc.Args = []string{
+		var profile Profile
+		if options.profile != nil {
+			profile = *options.profile
+		}
+		toolArgs, scopeArgs := claudeScopeArgs(profile)
+		hc.Args = append([]string{
 			"claude",
 			"--print",
 			"--output-format", "stream-json",
 			"--verbose",
-			"--tools", DefaultWorkerTools,
-		}
+		}, toolArgs...)
 		hc.disableRelajoMCP(harness)
 		if options.relajoMCP != nil {
 			config, err := options.relajoMCP.claudeConfig()
@@ -366,11 +398,7 @@ func BuildStartCommand(harness, model, effort, prompt, sessionID string, cfg Con
 			}
 			hc.Args = append(hc.Args, "--mcp-config", config)
 		}
-		hc.Args = append(hc.Args,
-			"--disable-slash-commands",
-			"--system-prompt", DefaultWorkerSystemPrompt,
-			"--disallowedTools", "Agent",
-		)
+		hc.Args = append(hc.Args, scopeArgs...)
 		if cfg.AllowBypass {
 			hc.Env = append(hc.Env, claudeBypassEnv)
 			hc.Args = append(hc.Args, claudeBypassArgs()...)

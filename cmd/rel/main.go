@@ -1121,7 +1121,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
 	var startBackground bool
-	var startAlias string
+	var startAlias, startProfile string
 	var startMCP bool
 	var startPrint, startBypass, startDangerSandbox, startDangerSkip bool
 	startCmd := &cobra.Command{
@@ -1153,6 +1153,14 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				if err := runner.ValidateAliasName(startAlias); err != nil {
 					return opts.fail(h, err.Error())
 				}
+			}
+			var startOptions []runner.StartOption
+			if startProfile != "" {
+				profile, err := cfg.LookupProfile(startProfile, h, startMCP)
+				if err != nil {
+					return opts.fail(h, err.Error())
+				}
+				startOptions = append(startOptions, runner.WithProfile(profile))
 			}
 			var tier runner.Tier
 			if startTier != "" {
@@ -1217,6 +1225,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					Route:   route,
 					Alias:   startAlias,
 					MCP:     startMCP,
+					Profile: startProfile,
 				}
 				if tier.IsPool() {
 					request = pooled.SpawnRequest(pool, request)
@@ -1241,7 +1250,6 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 					return opts.fail(h, err.Error())
 				}
 			}
-			var startOptions []runner.StartOption
 			if startMCP {
 				option, err := opts.relajoMCPOption(cfg)
 				if err != nil {
@@ -1483,6 +1491,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	startCmd.Flags().StringVar(&startEffort, "effort", "", "reasoning effort (low, medium, high)")
 	startCmd.Flags().BoolVar(&startPrint, "print", false, "print command without running")
 	startCmd.Flags().BoolVar(&startMCP, "mcp", false, "load the Relajo MCP server in the worker")
+	startCmd.Flags().StringVar(&startProfile, "profile", "", "[profiles.<name>] scoping a claude worker's prompt, tools, skills and settings")
 	startCmd.Flags().BoolVar(&startBypass, "bypass", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSandbox, "dangerously-bypass-approvals-and-sandbox", false, "refused; use allow_bypass in config.toml")
 	startCmd.Flags().BoolVar(&startDangerSkip, "dangerously-skip-permissions", false, "refused; use allow_bypass in config.toml")
