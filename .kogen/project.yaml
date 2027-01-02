@@ -19,6 +19,6 @@ commands:
     - name: spec
       run: 'sh spec/check.sh'
   acceptance:
-    run: 'NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require ''features/steps/*.js'' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"'
+    run: 'set --; case "$KOGEN_ACCEPTANCE_FEATURES" in *.kogen/intents/*/*) slug="${KOGEN_ACCEPTANCE_FEATURES##*.kogen/intents/}"; slug="${slug%%/*}"; for file in "features/steps/$slug"*.js "features/steps/$(printf %s "$slug" | tr - _)"*.js; do if [ -f "$file" ]; then set -- "$@" --require "$file"; fi; done; if [ $# -eq 0 ]; then echo "no step files for $KOGEN_ACCEPTANCE_FEATURES" >&2; exit 1; fi;; *) set -- --require "features/steps/*.js";; esac; NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict "$@" --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"'
     steps_dir: 'features/steps'
 protect: ['.goreleaser.yaml', 'scripts/install-goreleaser.sh']
