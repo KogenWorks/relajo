@@ -1055,8 +1055,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 				return opts.fail(sessID, err.Error())
 			}
-			if resumeModel != "" {
+			switch {
+			case resumeModel != "":
 				sess.Model = resumeModel
+			case message == "" && sess.Harness == runner.HarnessAgy:
+				sess.Model = ""
 			}
 			hc, err := runner.BuildResumeCommand(cfg, sess, message, resumeEffort)
 			if err != nil {
@@ -1140,7 +1143,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 	resumeCmd.MarkFlagsMutuallyExclusive("mode", "message")
 	resumeCmd.Flags().BoolVar(&printOnly, "print", false, "print command without running")
 	resumeCmd.Flags().BoolVar(&resumeForce, "force", false, "resume even if the session prompt cache expired")
-	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model; with --message, else the [tiers.cheap] model, else the harness CLI default)")
+	resumeCmd.Flags().StringVar(&resumeModel, "model", "", "model name (default: the session model, but an interactive agy resume passes none; with --message, else the [tiers.cheap] model, else the harness CLI default)")
 	resumeCmd.Flags().StringVar(&resumeEffort, "effort", "", "reasoning effort (low, medium, high)")
 
 	var startModel, startEffort, startPermMode, startCwd, startCapability, startHost, startTier string
