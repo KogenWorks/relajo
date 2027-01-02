@@ -60,7 +60,7 @@ func sessionOpenCmd(opts *appOpts) *cobra.Command {
 			}
 			run := hc
 			if opts.runsOnTerminal() {
-				if run, err = inTmuxWhenInstalled(hc); err != nil {
+				if run, err = inTmuxWhenInstalled(hc, alias); err != nil {
 					return opts.fail(launch.Harness, err.Error())
 				}
 			}
@@ -123,7 +123,7 @@ func (o *appOpts) nameOpenedSession(ctx context.Context, hc runner.HarnessComman
 	return store.SetAlias(ctx, alias, hc.Session)
 }
 
-func inTmuxWhenInstalled(hc runner.HarnessCommand) (runner.HarnessCommand, error) {
+func inTmuxWhenInstalled(hc runner.HarnessCommand, alias string) (runner.HarnessCommand, error) {
 	tmux, installed, err := runner.FindTmux()
 	if err != nil || !installed {
 		return hc, err
@@ -132,7 +132,8 @@ func inTmuxWhenInstalled(hc runner.HarnessCommand) (runner.HarnessCommand, error
 		return hc, err
 	}
 	id := cmp.Or(hc.Session, uuid.NewString()[:shortSessionIDLength])
-	hc.Args = runner.TmuxAttachOrCreateArgs(tmux, runner.TmuxSessionName(hc.Args[0], id), hc.Args)
+	session := runner.TmuxSession{Name: runner.TmuxSessionName(hc.Args[0], id), Title: tmuxTitle(alias, hc.Session, hc.Args[0])}
+	hc.Args = runner.TmuxAttachOrCreateArgs(tmux, session, hc.Args)
 	return hc, nil
 }
 

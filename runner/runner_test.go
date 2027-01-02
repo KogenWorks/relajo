@@ -521,7 +521,7 @@ func TestResumeOnOwningHostKeepsBypassEnvInsideTmuxScript(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BuildResumeCommand error = %v", err)
 			}
-			hc, err := runner.ResumeOnOwningHost(t.Context(), nil, cfg, sess, resume, "rel-claude-s1")
+			hc, err := runner.ResumeOnOwningHost(t.Context(), nil, cfg, sess, resume, runner.TmuxSession{Name: "rel-claude-s1", Title: "s1 · claude (#H)"})
 			if err != nil {
 				t.Fatalf("ResumeOnOwningHost error = %v", err)
 			}

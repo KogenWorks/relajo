@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,11 @@ const (
 	tmuxSessionNamePrefix = "rel"
 	tmuxLiveMarker        = "relajo-tmux-session-live"
 )
+
+type TmuxSession struct {
+	Name  string
+	Title string
+}
 
 func TmuxSessionName(harness, sessionID string) string {
 	return strings.Map(func(r rune) rune {
@@ -31,13 +37,21 @@ func FindTmux() (path string, installed bool, err error) {
 	return path, err == nil, err
 }
 
-func TmuxAttachOrCreateArgs(tmux, name string, command []string) []string {
-	return append([]string{tmux, "-L", name, "new-session", "-A", "-s", name, "--"}, command...)
+func TmuxAttachOrCreateArgs(tmux string, session TmuxSession, command []string) []string {
+	return slices.Concat(
+		[]string{tmux, "-L", session.Name, "new-session", "-A", "-s", session.Name, "--"},
+		command,
+		[]string{
+			";", "set-option", "status", "off",
+			";", "set-option", "set-titles", "on",
+			";", "set-option", "set-titles-string", session.Title,
+		},
+	)
 }
 
-func tmuxAttachOrRunScript(name string, command HarnessCommand) string {
+func tmuxAttachOrRunScript(session TmuxSession, command HarnessCommand) string {
 	plain := command.Format()
-	wrapped := HarnessCommand{Args: TmuxAttachOrCreateArgs(tmuxProgram, name, command.Args)}.Format()
+	wrapped := HarnessCommand{Args: TmuxAttachOrCreateArgs(tmuxProgram, session, command.Args)}.Format()
 	script := fmt.Sprintf("if command -v %s >/dev/null 2>&1; then exec %s; else exec %s; fi", tmuxProgram, wrapped, plain)
 	return "exec /bin/sh -c " + shellQuote(script)
 }

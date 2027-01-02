@@ -1057,14 +1057,20 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err != nil {
 				return opts.fail(sessID, err.Error())
 			}
-			var tmuxName string
+			var alias string
+			if slices.Contains(aliases, args[0]) {
+				alias = args[0]
+			} else if len(aliases) > 0 {
+				alias = aliases[0]
+			}
+			var tmux runner.TmuxSession
 			if message == "" && opts.runsOnTerminal() {
-				tmuxName = runner.TmuxSessionName(sess.Harness, hc.Session)
+				tmux = runner.TmuxSession{Name: runner.TmuxSessionName(sess.Harness, hc.Session), Title: tmuxTitle(alias, hc.Session, sess.Harness)}
 			}
 			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone && !resumeForce {
 				var live bool
-				if tmuxName != "" {
-					if live, err = runner.TmuxSessionLive(cmd.Context(), nil, cfg, sess, tmuxName); err != nil {
+				if tmux.Name != "" {
+					if live, err = runner.TmuxSessionLive(cmd.Context(), nil, cfg, sess, tmux.Name); err != nil {
 						return opts.fail(sessID, err.Error())
 					}
 				}
@@ -1073,7 +1079,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				}
 			}
 			if message == "" {
-				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc, tmuxName); err != nil {
+				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc, tmux); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
 			}
@@ -1088,12 +1094,6 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				_ = store.Close()
 			}
 			if message == "" {
-				var alias string
-				if slices.Contains(aliases, args[0]) {
-					alias = args[0]
-				} else if len(aliases) > 0 {
-					alias = aliases[0]
-				}
 				if err := writeTerminalTitle(opts.out, alias, hc.Session, sess.Harness); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
