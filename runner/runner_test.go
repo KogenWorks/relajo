@@ -447,7 +447,8 @@ func TestResumeCommandBypass(t *testing.T) {
 		{"codex interactive refused", runner.HarnessCodex, "", false, "codex resume --model m1 s1"},
 		{"codex headless allowed", runner.HarnessCodex, "go", true, "codex exec resume --skip-git-repo-check --model m1 -c model_reasoning_effort=low --dangerously-bypass-approvals-and-sandbox s1 go"},
 		{"codex headless refused", runner.HarnessCodex, "go", false, "codex exec resume --skip-git-repo-check --model m1 -c model_reasoning_effort=low s1 go"},
-		{"agy interactive allowed", runner.HarnessAgy, "", true, "agy --conversation s1 --model m1"},
+		{"agy interactive allowed", runner.HarnessAgy, "", true, "agy --conversation s1 --model m1 --dangerously-skip-permissions"},
+		{"agy interactive refused", runner.HarnessAgy, "", false, "agy --conversation s1 --model m1"},
 		{"agy headless allowed", runner.HarnessAgy, "go", true, "agy --print go --conversation s1 --model m1 --effort low --dangerously-skip-permissions"},
 		{"agy headless refused", runner.HarnessAgy, "go", false, "agy --print go --conversation s1 --model m1 --effort low"},
 	}

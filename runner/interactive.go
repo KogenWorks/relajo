@@ -67,6 +67,9 @@ func BuildInteractiveCommand(launch InteractiveLaunch) (HarnessCommand, error) {
 		if orchestrator {
 			hc.Warnings = append(hc.Warnings, "agy has no switch to disable subagents")
 		}
+		if launch.AllowBypass {
+			hc.Args = append(hc.Args, agySkipPermissionsFlag)
+		}
 	}
 	return hc, nil
 }

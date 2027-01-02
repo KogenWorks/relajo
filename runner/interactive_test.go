@@ -53,7 +53,7 @@ func TestBuildInteractiveCommandBypass(t *testing.T) {
 		{"claude refused", runner.HarnessClaude, false, nil, false},
 		{"codex allowed", runner.HarnessCodex, true, []string{"--dangerously-bypass-approvals-and-sandbox"}, false},
 		{"codex refused", runner.HarnessCodex, false, nil, false},
-		{"agy allowed", runner.HarnessAgy, true, nil, false},
+		{"agy allowed", runner.HarnessAgy, true, []string{"--dangerously-skip-permissions"}, false},
 		{"agy refused", runner.HarnessAgy, false, nil, false},
 	}
 	for _, tc := range cases {
