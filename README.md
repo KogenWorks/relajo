@@ -47,7 +47,9 @@ For Claude Code the hooks are passed to that session only, so no settings file i
 
 When `rel sessions open` or `rel sessions resume` starts an interactive session on a terminal, it first sets the tab title to `<alias-or-short-id> · <harness> (<host>)`. A new `codex` or `agy` session has no id yet, so its label is `new`. `--print`, `--message` and output that is not a terminal get no title.
 
-The harness runs directly in your terminal, without `tmux`, so scrollback, search, selection and `Shift+Enter` are the terminal's own. A remote session is resumed with `ssh -t` and SSH keepalives (`ServerAliveInterval=10`, `ServerAliveCountMax=3`). When `ssh` exits with status `255`, which is a dropped or failed connection, `rel` resumes the same session id again after 2 seconds and keeps trying until the connection holds; press `Ctrl+C` during the pause to stop. Any other exit status ends `rel` without reconnecting.
+A session that is not live in `tmux` runs directly in your terminal, without `tmux`, so scrollback, search, selection and `Shift+Enter` are the terminal's own. A remote session is resumed with `ssh -t` and SSH keepalives (`ServerAliveInterval=10`, `ServerAliveCountMax=3`). When `ssh` exits with status `255`, which is a dropped or failed connection, `rel` resumes the same session id again after 2 seconds and keeps trying until the connection holds; press `Ctrl+C` during the pause to stop. Any other exit status ends `rel` without reconnecting.
+
+`rel sessions resume` first looks on the owning host for the session already running in `tmux` (any server socket of your user). If it finds it, `rel` prints a one-line note on how to detach and attaches to it instead of starting the harness again, even when the prompt cache has expired; detaching (`Ctrl-b`, then `d`) or closing the terminal leaves it running. The session is recognized by a `claude`, `codex` or `agy` process in a pane whose arguments carry its session id, so a harness started without one (a `claude` you typed yourself, a new `codex` or `agy` session) is not recognized. `--message` does not attach.
 
 ### Session aliases
 

@@ -498,6 +498,7 @@ func TestResumeOnOwningHostKeepsBypassEnvAndSkipsTmux(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMUX_TMPDIR", t.TempDir())
 			bin := t.TempDir()
 			seen := filepath.Join(t.TempDir(), "seen")
 			tmuxSeen := filepath.Join(t.TempDir(), "tmux")

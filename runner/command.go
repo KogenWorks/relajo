@@ -18,6 +18,7 @@ type HarnessCommand struct {
 	Warnings []string
 	Notes    []string
 	Session  string
+	Shown    string
 
 	UsesLeanAgent bool
 }

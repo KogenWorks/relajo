@@ -35,15 +35,17 @@ func TestSessionResumePrintTargetsOwningHost(t *testing.T) {
 		}
 	})
 
+	const remoteConnection = `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '`
 	cases := []struct {
-		name string
-		host string
-		cwd  string
-		want string
+		name     string
+		host     string
+		cwd      string
+		prefix   string
+		contains []string
 	}{
-		{name: "remote", host: "studio", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'env RELAJO_ROLE=orchestrator agy --conversation remote'"'"''`},
-		{name: "remote-cwd", host: "studio", cwd: "/srv/app", want: `ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 studio-ssh 'exec "$SHELL" -lic '"'"'cd /srv/app && env RELAJO_ROLE=orchestrator agy --conversation remote-cwd'"'"''`},
-		{name: "local", host: localHost, cwd: "/srv/app", want: "RELAJO_ROLE=orchestrator agy --conversation local"},
+		{name: "remote", host: "studio", prefix: remoteConnection, contains: []string{"exec env RELAJO_ROLE=orchestrator agy --conversation remote"}},
+		{name: "remote-cwd", host: "studio", cwd: "/srv/app", prefix: remoteConnection, contains: []string{"cd /srv/app && exec /bin/sh -c ", "exec env RELAJO_ROLE=orchestrator agy --conversation remote-cwd"}},
+		{name: "local", host: localHost, cwd: "/srv/app", prefix: "RELAJO_ROLE=orchestrator agy --conversation local"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,8 +56,14 @@ func TestSessionResumePrintTargetsOwningHost(t *testing.T) {
 			if code := run([]string{"--db", dbPath, "sessions", "resume", tc.name, "--print"}, &out, &errOut); code != 0 {
 				t.Fatalf("exit: got %d (%s%s), want 0", code, out.String(), errOut.String())
 			}
-			if got := strings.TrimSpace(out.String()); got != tc.want {
-				t.Fatalf("command: got %q, want %q", got, tc.want)
+			got := strings.TrimSpace(out.String())
+			if !strings.HasPrefix(got, tc.prefix) || len(tc.contains) == 0 && got != tc.prefix {
+				t.Fatalf("command: got %q, want %q", got, tc.prefix)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(got, want) {
+					t.Errorf("command: got %q, want it to contain %q", got, want)
+				}
 			}
 		})
 	}

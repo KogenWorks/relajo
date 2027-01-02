@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,16 +41,28 @@ func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, se
 		return HarnessCommand{}, err
 	}
 	if !isRemote {
+		live, err := SessionLive(ctx, sshRunner, cfg, sess, resume)
+		if err != nil || !live {
+			return resume, err
+		}
+		resume.Args = []string{"/bin/sh", "-c", attachOrRunScript(sess.Harness, resume.Session, RefuseRestart(resume))}
+		resume.Env = nil
+		resume.Shown = shownAttach
 		return resume, nil
 	}
-	script := resume.withEnvInArgs().Format()
-	if sess.Cwd != "" {
-		script = "cd " + shellQuote(sess.Cwd) + " && " + script
+	attaching := overSSH(host, sess.Cwd, "exec /bin/sh -c "+shellQuote(attachOrRunScript(sess.Harness, resume.Session, resume)))
+	attaching.Shown = cmp.Or(resume.Shown, overSSH(host, sess.Cwd, resume.withEnvInArgs().Format()).Format())
+	return attaching, nil
+}
+
+func overSSH(host HostConfig, cwd, script string) HarnessCommand {
+	if cwd != "" {
+		script = "cd " + shellQuote(cwd) + " && " + script
 	}
 	return HarnessCommand{Args: []string{
 		SSHProgram, "-t", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
 		host.SSH, `exec "$SHELL" -lic ` + shellQuote(script),
-	}}, nil
+	}}
 }
 
 func owningRemoteHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session) (HostConfig, bool, error) {

@@ -1074,14 +1074,27 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				alias = aliases[0]
 			}
 			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone && !resumeForce {
-				return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago); resuming will send the whole history again without the prompt cache, to resume anyway run: rel sessions resume %s --force", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes, args[0]))
+				var live bool
+				if message == "" {
+					if live, err = runner.SessionLive(cmd.Context(), nil, cfg, sess, hc); err != nil {
+						return opts.fail(sessID, err.Error())
+					}
+				}
+				if !live {
+					return opts.fail(sessID, fmt.Sprintf("session cache expired (last entry %s, over %d minutes ago); resuming will send the whole history again without the prompt cache, to resume anyway run: rel sessions resume %s --force", lastAt.UTC().Format(time.RFC3339), runner.DefaultCacheTTLMinutes, args[0]))
+				}
+				hc = runner.RefuseRestart(hc)
 			}
 			if message == "" {
 				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
 			}
-			if _, err := fmt.Fprintln(opts.out, hc.Format()); err != nil {
+			shown := hc.Format()
+			if !printOnly {
+				shown = cmp.Or(hc.Shown, shown)
+			}
+			if _, err := fmt.Fprintln(opts.out, shown); err != nil {
 				return err
 			}
 			if printOnly {
