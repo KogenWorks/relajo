@@ -76,3 +76,40 @@ func TestStatusPollsRemoteHostOnlyWhenTargeted(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusReadsShownStartTimeOfAnotherHost(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		startedAt string
+	}{
+		{name: "string", startedAt: `"2026-03-04T05:06:07Z"`},
+		{name: "integer", startedAt: `1772600767`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, err := OpenStore(filepath.Join(t.TempDir(), "status.db"))
+			if err != nil {
+				t.Fatalf("got OpenStore error %v, want nil", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			if err := store.UpsertSession(t.Context(), Session{ID: "sess-remote", Harness: HarnessClaude, Host: "mini"}); err != nil {
+				t.Fatalf("got UpsertSession error %v, want nil", err)
+			}
+			server := &MCPServer{
+				Store:     store,
+				Config:    Config{Hosts: map[string]HostConfig{"mini": {Name: "mini", SSH: "bot@mini.local"}}},
+				SSHRunner: &recordingStatusSSH{reply: `{"id":"sess-remote","harness":"claude","started_at":` + tc.startedAt + `}`},
+			}
+
+			text, isError, _ := server.callTool(t.Context(), toolStatus, map[string]any{"id": "sess-remote"})
+			if isError {
+				t.Fatalf("got tool error %q, want a status reply", text)
+			}
+			if !strings.HasPrefix(text, "session=sess-remote harness=claude ") {
+				t.Fatalf("got reply %q, want session=sess-remote harness=claude", text)
+			}
+		})
+	}
+}

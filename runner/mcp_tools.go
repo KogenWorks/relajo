@@ -732,7 +732,8 @@ func (m *MCPServer) describeOwningHost(ctx context.Context, cfg Config, sess Ses
 	}
 	var shown struct {
 		CatalogRow
-		LastAction string `json:"last_action"`
+		StartedAt  json.RawMessage `json:"started_at"`
+		LastAction string          `json:"last_action"`
 	}
 	if err := json.Unmarshal(out, &shown); err != nil {
 		return "", false, fmt.Errorf("parse session %q from host %q: %w", sess.ID, sess.Host, err)

@@ -82,6 +82,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			if listJSON {
 				type sessionListEntry struct {
 					runner.CatalogRow
+					StartedAt         string   `json:"started_at,omitempty"`
 					Aliases           []string `json:"aliases,omitempty"`
 					LastAction        string   `json:"last_action,omitempty"`
 					LastActionAt      string   `json:"last_action_at,omitempty"`
@@ -102,6 +103,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 					}
 					entries = append(entries, sessionListEntry{
 						CatalogRow:        row,
+						StartedAt:         formatStartedAt(row.StartedAt),
 						Aliases:           aliases[s.ID],
 						LastAction:        view.LastAction,
 						LastActionAt:      lastActionAt,
@@ -129,8 +131,8 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				if !compact || view.State != "" {
 					msg += " state=" + view.State
 				}
-				if !compact || s.StartedAt != 0 {
-					msg += fmt.Sprintf(" started_at=%d", s.StartedAt)
+				if startedAt := formatStartedAt(s.StartedAt); startedAt != "" {
+					msg += " started_at=" + startedAt
 				}
 				msg += fmt.Sprintf(" runtime_state=%s cache_state=%s", runner.EffectiveRuntimeState(s), runner.DeriveCacheState(s, cfg, now))
 				if view.LastAction != "" {
@@ -340,6 +342,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			row.State = view.State
 			payload := struct {
 				runner.CatalogRow
+				StartedAt         string   `json:"started_at,omitempty"`
 				Aliases           []string `json:"aliases,omitempty"`
 				LastAction        string   `json:"last_action,omitempty"`
 				LastActionAt      string   `json:"last_action_at,omitempty"`
@@ -347,6 +350,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				LiveRuntimeState  string   `json:"live_runtime_state"`
 			}{
 				CatalogRow:        row,
+				StartedAt:         formatStartedAt(row.StartedAt),
 				Aliases:           aliases,
 				LastAction:        view.LastAction,
 				LastActionAt:      lastActionAt,
@@ -622,6 +626,13 @@ func applyListLimit[T any](items []T, limit int, full bool, label string) ([]T, 
 		return items, "", nil
 	}
 	return items[:limit], truncationMessage(limit, len(items), label), nil
+}
+
+func formatStartedAt(unix int64) string {
+	if unix == 0 {
+		return ""
+	}
+	return time.Unix(unix, 0).UTC().Format(time.RFC3339)
 }
 
 func truncationMessage(shown, total int, label string) string {

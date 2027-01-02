@@ -117,3 +117,55 @@ func TestSessionsCLIScanFindListRetryAndShow(t *testing.T) {
 		t.Fatalf("sessions retry warm output = %q, want mode=resume", out)
 	}
 }
+
+func TestSessionsCLIPrintsStartedAtAsRFC3339UTC(t *testing.T) {
+	setCheapClaudeHome(t)
+	dbPath := filepath.Join(t.TempDir(), "rel.db")
+	store, err := runner.OpenStore(dbPath)
+	if err != nil {
+		t.Fatalf("got OpenStore error %v, want nil", err)
+	}
+	for id, startedAt := range map[string]int64{"sess-dated": 1772600767, "sess-undated": 0} {
+		if err := store.UpsertSession(t.Context(), runner.Session{ID: id, Harness: runner.HarnessClaude, StartedAt: startedAt}); err != nil {
+			_ = store.Close()
+			t.Fatalf("got UpsertSession error %v, want nil", err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("got Close error %v, want nil", err)
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "list text", args: []string{"list"}, want: "started_at=2026-03-04T05:06:07Z"},
+		{name: "list full text", args: []string{"list", "--full"}, want: "started_at=2026-03-04T05:06:07Z"},
+		{name: "list json", args: []string{"list", "--json"}, want: `"started_at":"2026-03-04T05:06:07Z"`},
+		{name: "list full json", args: []string{"list", "--json", "--full"}, want: `"started_at":"2026-03-04T05:06:07Z"`},
+		{name: "show", args: []string{"show", "sess-dated"}, want: `"started_at": "2026-03-04T05:06:07Z"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := runSessionsCLI(t, append([]string{"--db", dbPath, "sessions"}, tc.args...)...)
+			if err != nil {
+				t.Fatalf("got error %v with output %q, want nil", err, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("got output %q, want %s", out, tc.want)
+			}
+			if got := strings.Count(out, "started_at"); got != 1 {
+				t.Fatalf("got %d started_at fields in %q, want 1", got, out)
+			}
+		})
+	}
+
+	out, err := runSessionsCLI(t, "--db", dbPath, "sessions", "show", "sess-undated")
+	if err != nil {
+		t.Fatalf("got error %v with output %q, want nil", err, out)
+	}
+	if strings.Contains(out, "started_at") {
+		t.Fatalf("got output %q, want no started_at", out)
+	}
+}
