@@ -204,6 +204,7 @@ func (s Spawner) probeAndCacheHostSnapshot(ctx context.Context, host HostConfig,
 	snap := fleetHostSnapshot(host.Name, probed)
 	if s.Store != nil {
 		_ = s.Store.SaveHostSnapshot(ctx, snap)
+		_ = s.Store.rememberHostName(ctx, host.Name, host.SSH, probed.Name)
 	}
 	return snap, nil
 }

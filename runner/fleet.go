@@ -338,6 +338,7 @@ func (q FleetQuery) remoteHosts(ctx context.Context, localName string) []remoteF
 				host.RTTMillis = probed.RTTMillis
 				host.ProbedAt = q.Store.nowUnix()
 				_ = q.Store.SaveHostSnapshot(ctx, fleetHostSnapshot(name, host))
+				_ = q.Store.rememberHostName(ctx, name, config.SSH, probed.Name)
 				for _, capability := range capabilities {
 					if capability.Max != nil {
 						_ = q.Store.AddHostCapability(ctx, name, capability.Name, *capability.Max)

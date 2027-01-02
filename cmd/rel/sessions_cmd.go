@@ -324,7 +324,7 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 				}
 				return opts.fail(id, err.Error())
 			}
-			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, s, []string{"sessions", "show", s.ID}); handled {
+			if handled, err := opts.inspectOnOwningHost(cmd.Context(), store, cfg, s, []string{"sessions", "show", s.ID}); handled {
 				return err
 			}
 			now := time.Now()
@@ -609,6 +609,9 @@ func sessionsCmd(opts *appOpts) *cobra.Command {
 			pushed, pulled, err := runner.SyncCatalogWithHost(cmd.Context(), store, nil, hostCfg, syncPush, syncPull)
 			if err != nil {
 				return opts.fail(hostName, err.Error())
+			}
+			if err := runner.LearnHostName(cmd.Context(), store, nil, hostCfg); err != nil {
+				fmt.Fprintf(opts.errOut, "rel: hostname not cached: %v\n", err)
 			}
 			r := opts.report(opts.out)
 			r.Note(hostName, fmt.Sprintf("pushed=%d pulled=%d", pushed, pulled))

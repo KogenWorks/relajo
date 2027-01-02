@@ -49,7 +49,7 @@ func TestSessionLiveFindsHarnessInTmuxPane(t *testing.T) {
 			}
 			t.Setenv("PATH", root+":/usr/bin:/bin")
 			t.Setenv("TMUX_TMPDIR", ".")
-			got, err := runner.SessionLive(t.Context(), nil, runner.Config{}, runner.Session{Harness: runner.HarnessClaude}, runner.HarnessCommand{Session: "abc"})
+			got, err := runner.SessionLive(t.Context(), nil, nil, runner.Config{}, runner.Session{Harness: runner.HarnessClaude}, runner.HarnessCommand{Session: "abc"})
 			if err != nil {
 				t.Fatal(err)
 			}

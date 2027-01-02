@@ -40,7 +40,7 @@ const (
 	sqliteBusyMaxDelay     = 200 * time.Millisecond
 	sqliteBusyMaxAttempts  = 10
 
-	schemaVersion = 10
+	schemaVersion = 11
 )
 
 type CheckResult struct {
@@ -564,6 +564,11 @@ func applySchema(tx *sql.Tx) error {
 			result_message_id TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			completed_at INTEGER
+		)`,
+		`CREATE TABLE IF NOT EXISTS remote_host_names (
+			alias TEXT PRIMARY KEY,
+			ssh TEXT NOT NULL,
+			hostname TEXT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS promises (
 			id TEXT PRIMARY KEY,

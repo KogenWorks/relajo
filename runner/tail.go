@@ -48,7 +48,7 @@ func TailSession(ctx context.Context, store *Store, cfg Config, sshRunner SSHRun
 	if err != nil {
 		return "", err
 	}
-	out, remote, err := tailOnOwningHost(ctx, sshRunner, cfg, sess, turns)
+	out, remote, err := tailOnOwningHost(ctx, store, sshRunner, cfg, sess, turns)
 	if err != nil || remote {
 		return out, err
 	}
@@ -66,10 +66,10 @@ func TailSession(ctx context.Context, store *Store, cfg Config, sshRunner SSHRun
 	return renderTail(sess, recent, turns), nil
 }
 
-func tailOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, turns int) (string, bool, error) {
+func tailOnOwningHost(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sess Session, turns int) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
-	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	host, isRemote, err := owningRemoteHost(ctx, store, sshRunner, cfg, sess)
 	if err != nil || !isRemote {
 		return "", false, err
 	}

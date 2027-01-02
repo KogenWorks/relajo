@@ -372,7 +372,7 @@ func FormatHandoffEnvelope(h Handoff, proof string, pointers []string) string {
 	return b.String()
 }
 
-func IsRemoteSessionHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sessHost, localHost string) (HostConfig, bool, error) {
+func IsRemoteSessionHost(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sessHost, localHost string) (HostConfig, bool, error) {
 	if sessHost == "" {
 		return HostConfig{}, false, nil
 	}
@@ -384,7 +384,7 @@ func IsRemoteSessionHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	}
 	hostCfg, ok := cfg.Hosts[sessHost]
 	if !ok {
-		return findHostByRemoteHostname(ctx, sshRunner, cfg, sessHost)
+		return findHostByRemoteHostname(ctx, store, sshRunner, cfg, sessHost)
 	}
 	if hostCfg.SSH == "" {
 		return HostConfig{}, true, fmt.Errorf("host %q has no ssh destination", sessHost)
@@ -403,7 +403,10 @@ func (e unconfiguredHostError) Error() string {
 	return fmt.Sprintf("target host %q is not configured", e.hostname)
 }
 
-func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Config, hostname string) (HostConfig, bool, error) {
+func findHostByRemoteHostname(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, hostname string) (HostConfig, bool, error) {
+	if known, found, err := store.knownHostByName(ctx, cfg, hostname); err != nil || found {
+		return known, found, err
+	}
 	if sshRunner == nil {
 		sshRunner = ExecSSHRunner{}
 	}
@@ -417,6 +420,9 @@ func findHostByRemoteHostname(ctx context.Context, sshRunner SSHRunner, cfg Conf
 		if err != nil {
 			queryErrs = append(queryErrs, fmt.Errorf("query hostname of host %q: %w", alias, err))
 			continue
+		}
+		if err := store.rememberHostName(ctx, alias, hostCfg.SSH, string(out)); err != nil {
+			return HostConfig{}, false, err
 		}
 		if strings.TrimSpace(string(out)) == hostname {
 			hostCfg.Name = alias
@@ -465,7 +471,7 @@ func SendPeerMessage(ctx context.Context, store *Store, cfg Config, opts PeerMes
 	}
 	wake := opts.Wake || len(answered) > 0
 
-	hostCfg, isRemote, remoteErr := IsRemoteSessionHost(ctx, opts.SSHRunner, cfg, sess.Host, opts.LocalHost)
+	hostCfg, isRemote, remoteErr := IsRemoteSessionHost(ctx, store, opts.SSHRunner, cfg, sess.Host, opts.LocalHost)
 	if remoteErr != nil {
 		return PeerMessageResult{}, remoteErr
 	}

@@ -143,8 +143,8 @@ func (o *appOpts) selectLaunch(ctx context.Context, harness string, tierNames ..
 	return runner.SelectLaunch(cfg, harness, readings, time.Now(), tierNames...)
 }
 
-func (o *appOpts) inspectOnOwningHost(ctx context.Context, cfg runner.Config, sess runner.Session, remoteArgs []string) (bool, error) {
-	output, remote, err := runner.InspectOnOwningHost(ctx, nil, cfg, sess, remoteArgs)
+func (o *appOpts) inspectOnOwningHost(ctx context.Context, store *runner.Store, cfg runner.Config, sess runner.Session, remoteArgs []string) (bool, error) {
+	output, remote, err := runner.InspectOnOwningHost(ctx, store, nil, cfg, sess, remoteArgs)
 	if err != nil {
 		return true, o.fail(sess.ID, err.Error())
 	}
@@ -1048,7 +1048,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if err == nil {
 				aliases, err = store.SessionAliasNames(cmd.Context(), sessID)
 			}
-			_ = store.Close()
+			defer func() { _ = store.Close() }()
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return opts.fail(sessID, runner.MissingSessionMessage(sessID, "session not found"))
@@ -1079,7 +1079,7 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 			if gone, lastAt := runner.SessionCacheGone(sess, time.Now()); gone && !resumeForce {
 				var live bool
 				if message == "" {
-					if live, err = runner.SessionLive(cmd.Context(), nil, cfg, sess, hc); err != nil {
+					if live, err = runner.SessionLive(cmd.Context(), store, nil, cfg, sess, hc); err != nil {
 						return opts.fail(sessID, err.Error())
 					}
 				}
@@ -1089,10 +1089,11 @@ func sessionLifecycleCmds(opts *appOpts) []*cobra.Command {
 				hc = runner.RefuseRestart(hc)
 			}
 			if message == "" {
-				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), nil, cfg, sess, hc); err != nil {
+				if hc, err = runner.ResumeOnOwningHost(cmd.Context(), store, nil, cfg, sess, hc); err != nil {
 					return opts.fail(sessID, err.Error())
 				}
 			}
+			_ = store.Close()
 			shown := hc.Format()
 			if !printOnly {
 				shown = cmp.Or(hc.Shown, shown)
@@ -1725,7 +1726,7 @@ func checkCmd(opts *appOpts) *cobra.Command {
 			if opts.jsonl {
 				remoteArgs = append([]string{"--jsonl"}, remoteArgs...)
 			}
-			if handled, err := opts.inspectOnOwningHost(cmd.Context(), cfg, sess, remoteArgs); handled {
+			if handled, err := opts.inspectOnOwningHost(cmd.Context(), store, cfg, sess, remoteArgs); handled {
 				return err
 			}
 			if sess.Transcript == "" {

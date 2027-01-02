@@ -754,7 +754,7 @@ func (m *MCPServer) describeSession(ctx context.Context, sess Session) (string, 
 }
 
 func (m *MCPServer) describeOwningHost(ctx context.Context, cfg Config, sess Session) (string, bool, error) {
-	out, remote, err := InspectOnOwningHost(ctx, m.SSHRunner, cfg, sess, []string{"sessions", "show", sess.ID})
+	out, remote, err := InspectOnOwningHost(ctx, m.Store, m.SSHRunner, cfg, sess, []string{"sessions", "show", sess.ID})
 	if err != nil || !remote {
 		return "", false, err
 	}

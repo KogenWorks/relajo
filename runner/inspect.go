@@ -16,13 +16,13 @@ const (
 	remoteInspectTimeout = 15 * time.Second
 )
 
-func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, relArgs []string) ([]byte, bool, error) {
+func InspectOnOwningHost(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sess Session, relArgs []string) ([]byte, bool, error) {
 	if sshRunner == nil {
 		sshRunner = ExecSSHRunner{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
-	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	host, isRemote, err := owningRemoteHost(ctx, store, sshRunner, cfg, sess)
 	if err != nil || !isRemote {
 		return nil, false, err
 	}
@@ -33,15 +33,15 @@ func InspectOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, s
 	return out, true, nil
 }
 
-func ResumeOnOwningHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (HarnessCommand, error) {
+func ResumeOnOwningHost(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (HarnessCommand, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
-	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	host, isRemote, err := owningRemoteHost(ctx, store, sshRunner, cfg, sess)
 	if err != nil {
 		return HarnessCommand{}, err
 	}
 	if !isRemote {
-		live, err := SessionLive(ctx, sshRunner, cfg, sess, resume)
+		live, err := SessionLive(ctx, store, sshRunner, cfg, sess, resume)
 		if err != nil || !live {
 			return resume, err
 		}
@@ -65,8 +65,8 @@ func overSSH(host HostConfig, cwd, script string) HarnessCommand {
 	}}
 }
 
-func owningRemoteHost(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session) (HostConfig, bool, error) {
-	host, isRemote, err := IsRemoteSessionHost(ctx, sshRunner, cfg, sess.Host, "")
+func owningRemoteHost(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sess Session) (HostConfig, bool, error) {
+	host, isRemote, err := IsRemoteSessionHost(ctx, store, sshRunner, cfg, sess.Host, "")
 	if err != nil {
 		var unconfigured unconfiguredHostError
 		if !isRemote && (errors.As(err, &unconfigured) || fileExists(sess.Transcript)) {

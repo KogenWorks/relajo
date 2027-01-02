@@ -62,13 +62,13 @@ func RefuseRestart(resume HarnessCommand) HarnessCommand {
 	return resume
 }
 
-func SessionLive(ctx context.Context, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (bool, error) {
+func SessionLive(ctx context.Context, store *Store, sshRunner SSHRunner, cfg Config, sess Session, resume HarnessCommand) (bool, error) {
 	if sshRunner == nil {
 		sshRunner = ExecSSHRunner{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteInspectTimeout)
 	defer cancel()
-	host, isRemote, err := owningRemoteHost(ctx, sshRunner, cfg, sess)
+	host, isRemote, err := owningRemoteHost(ctx, store, sshRunner, cfg, sess)
 	if err != nil {
 		return false, err
 	}

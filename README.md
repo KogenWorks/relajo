@@ -232,7 +232,7 @@ ssh = "you@studio.local"
 capabilities = ["ollama"]
 ```
 
-The fleet commands ask each configured host for its own state, so `rel` there must be a version that has `rel fleet`. Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
+The fleet commands ask each configured host for its own state, so `rel` there must be a version that has `rel fleet`. Calls to the same host share one SSH connection, kept for 60 seconds after the last use. A session or worker job id that this machine does not have is looked up on the configured hosts when you check, show or message it, and the answer is remembered. A session recorded under a hostname is routed to the configured host whose SSH destination names that hostname, or whose hostname was learned by `rel sessions sync`, a `--refresh` probe or an earlier lookup; only when none matches does `rel` ask each host for its hostname over SSH. `rel sessions sync <host>` transfers only rows changed since the previous sync, and `rel sessions export --since <timestamp>` does the same by hand.
 
 ### Renaming from relay and `relay.env` transition
 
